@@ -313,6 +313,72 @@ TWO="$(printf '%s\n\n%s' "$(step '## Question 2 (of 7) — Topology' 'Option A. 
     "Option B: Standalone bin/a2a-agy-listen, forked from a2a-listen" \
     "Option C: Reuse a2a-listen itself, behind an A2A_HARNESS=agy switch"; } \
   | run_checker 29h-options-of-the-last-step-only 1 0
+# 29i. A reply cut by the compact transcript form (`<truncated N bytes>`) has lost headings: the
+# letter sequence is not judged (it failed falsely on 51 of 571 compact transcripts).
+TRUNC="$(printf '%s\n\n### Option A. Go (Recommended)\n\nPros and cons.\n\n<truncated 5200 bytes>\n\nIn the end.' "$QL")"
+{ user "/clarify listener"; reply_opts "$TRUNC" "Question 3 of 7" "(Recommended) Option A: Go" "Option B: Prepare" "Option C: Defer"; } \
+  | run_checker 29i-truncated-reply-not-judged 0 0
+# ... but a swapped name that survives in the visible part is still a failure.
+TRUNC2="$(printf '%s\n\n### Option A. Go (Recommended)\n\nx\n\n### Option B. Prepare\n\nx\n\n<truncated 5200 bytes>\n\nIn the end.' "$QL")"
+{ user "/clarify listener"; reply_opts "$TRUNC2" "Question 3 of 7" "(Recommended) Option A: Prepare" "Option B: Go" "Option C: Defer"; } \
+  | run_checker 29i2-truncated-reply-swap-still-fails 1
+# ... and the heading just before the cut may itself be cut mid-line, so its name is not trusted
+# (a picker "One shared ticket for everyone" is not the continuation of a cut "One shared").
+TRUNC3="$(printf '%s\n\n### Option A. Fresh ticket per request (Recommended)\n\nx\n\n### Option B. One shared\n<truncated 3100 bytes>\n\nIn the end.' "$QL")"
+{ user "/clarify listener"; reply_opts "$TRUNC3" "Question 3 of 7" "(Recommended) Option A: Fresh ticket per request" "Option B: One shared ticket per user" "Option C: One shared ticket for everyone"; } \
+  | run_checker 29i3-heading-cut-by-truncation-not-trusted 0
+# 29p. Judgement call pinned: a picker letter with no printed heading is a warning, not a failure
+# (probably a heading in a format the parser does not read), so it never fails or denies on its own.
+{ user "/clarify listener"; reply_opts "$(step "$QL" 'Option A. Go (Recommended)' 'Option B. Prepare')" "Question 3 of 7" "(Recommended) Option A: Go" "Option B: Prepare" "Option C: Defer"; } \
+  | run_checker 29p-picker-letter-without-heading-warns 0 1
+# 29q. Names that continue one another do not hide a swap: picker A is exactly the printed B.
+{ user "/clarify listener"; reply_opts "$(step "$QL" 'Option A. Redis (Recommended)' 'Option B. Redis cluster')" "Question 3 of 7" "(Recommended) Option A: Redis cluster" "Option B: Redis"; } \
+  | run_checker 29q-prefix-names-swapped 1
+{ user "/clarify listener"; reply_opts "$(step "$QL" 'Option A. Redis (Recommended)' 'Option B. Redis cluster')" "Question 3 of 7" "(Recommended) Option A: Redis" "Option B: Redis cluster (three nodes)"; } \
+  | run_checker 29q2-prefix-names-in-order 0 0
+# 29r. A heading the parser cannot read (no separator) does not silently skip the comparison: a warning says so.
+NOSEP="$(printf '%s\n\n### Option A Go\n\nx\n\n### Option B Prepare\n\nx' "$QL")"
+{ user "/clarify listener"; reply_opts "$NOSEP" "Question 3 of 7" "(Recommended) Option A: Go" "Option B: Prepare"; } \
+  | run_checker 29r-unparsed-headings-warn 0 1
+# 29j. Heading formats: the recommended marker before or after the letter, bold, numbered, and the
+# separators `. : ) - — –` all read as the same headings; none gives a false failure or skips.
+variant() { # <heading template with @L for the letter and @N for the name>
+  local fmt="$1" line
+  printf '%s' "$QL"
+  for pair in "A Go" "B Prepare"; do
+    line="${fmt//@L/${pair%% *}}"; line="${line//@N/${pair#* }}"
+    printf '\n\n%s\n\nPros.' "$line"
+  done
+}
+vi=0
+for fmt in '### Option @L. @N' '### (Recommended) Option @L. @N' '### Option @L (Recommended). @N' '### **Option @L.** @N' '### 1. Option @L. @N' '### Option @L - @N' '### Option @L: @N' '### Option @L) @N' '### Option @L — @N'; do
+  vi=$((vi + 1))
+  V="$(variant "$fmt")"
+  { user "/clarify listener"; reply_opts "$V" "Question 3 of 7" "(Recommended) Option A: Go" "Option B: Prepare"; } \
+    | run_checker "29j.$vi-heading-format" 0 0
+done
+# 29k. Only a real question heading ends or starts a step: a trailing "## Question 3 preview" line
+# is not a heading and must not reset the options that were just printed.
+TRAILING="$(printf '%s\n\n## Question 3 preview\n\nA recap line.' "$(step "$QL" 'Option A. Go (Recommended)' 'Option B. Prepare')")"
+{ user "/clarify listener"; reply_opts "$TRAILING" "Question 3 of 7" "(Recommended) Option A: Prepare" "Option B: Go"; } \
+  | run_checker 29k-trailing-question-line-is-not-a-heading 1
+# 29l. Option headings with no question heading in the reply are not compared (a warning for the missing prose only).
+NOQ="$(printf '### Option A. Alpha\n\nx\n\n### Option B. Beta\n\nx')"
+{ user "/clarify listener"; reply_opts "$NOQ" "Question 3 of 7" "(Recommended) Option A: Go" "Option B: Prepare"; } \
+  | run_checker 29l-no-question-heading-not-compared 0 1
+# 29m. A picker label with a line break is read whole (the pattern used to drop it, so a swap went unseen).
+{ user "/clarify listener"; reply_opts "$(step "$QL" 'Option A. Go (Recommended)' 'Option B. Prepare')" "Question 3 of 7" \
+    $'(Recommended) Option A: Prepare\nthe slow one' "Option B: Go"; } \
+  | run_checker 29m-multiline-label-swap 1
+# 29n. The recommendation: the picker must put it on Option A, and the printed step must agree.
+{ user "/clarify listener"; reply_opts "$(step "$QL" 'Option A. Go' 'Option B. Prepare (Recommended)')" "Question 3 of 7" "Option A: Go" "(Recommended) Option B: Prepare"; } \
+  | run_checker 29n-recommended-not-a 1
+{ user "/clarify listener"; reply_opts "$(step "$QL" 'Option A. Go' 'Option B. Prepare (Recommended)')" "Question 3 of 7" "(Recommended) Option A: Go" "Option B: Prepare"; } \
+  | run_checker 29n2-recommendation-differs-from-prose 1
+# 29o. Linear time: long whitespace in a heading and in a picker label must not stall the checker.
+LONG="$(printf '%s\n\n### Option A%4000s!\n\nx\n\n### Option B. Prepare' "$QL" ' ')"
+{ user "/clarify listener"; reply_opts "$LONG" "Question 3 of 7" "$(printf '(Recommended) Option A:%4000s!' ' ')" "Option B: Prepare"; } > "$tmp/long.jsonl"
+if timeout 10 bash "$checker" --format antigravity "$tmp/long.jsonl" > /dev/null 2>&1 || [ $? -ne 124 ]; then record ok "PASS checker-29o-long-whitespace-linear"; else record x "FAIL checker-29o-long-whitespace-linear: timed out"; fi
 
 pass="$(cat "$tmp/pass" 2>/dev/null | wc -l)"
 fail="$(cat "$tmp/fail" 2>/dev/null | wc -l)"

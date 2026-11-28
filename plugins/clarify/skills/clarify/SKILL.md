@@ -108,7 +108,7 @@ Example: `> Target resolved: **[plans/auth-service.md]** (Mode: Standard Archite
 
   > **Recommendation:** **Option A: <name>** — <one clause explaining why>.
 
-- **Then the tool call:** invoke the question tool in the same reply, straight after the Recommendation. Print no extra cue line.
+- **Then the tool call:** invoke the question tool in the same reply, straight after the Recommendation. Print no extra cue line. Dialog labels repeat the printed headings letter for letter. If the recommendation changes after printing, reprint the whole step with corrected headings; never patch only the dialog. A hook denies a mismatch.
 
 Mode B's full format (Door Type and Under the Hood header, 4-question framing, example option) is in `references/plain-mode.md`. Read it before the first question in Mode B.
 

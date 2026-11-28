@@ -179,6 +179,24 @@ def test_x_coord_again_counts_parked_rounds_not_attempts(listen, stub, hook_env)
     assert [q.headers["x-coord-again"] for q in reqs] == ["1", "1", "1", "1", "2", "3"]
 
 
+def test_a_5xx_after_a_parked_round_counts_and_an_immediate_failure_does_not(listen, stub, hook_env):
+    """A parked round that a server restart cut short (a 503 after at least `A2A_410_RETRY_S`) is a round: its
+    successor must not send 1 again and re-opt-in a session that `a2a_wake_off` cleared. A 503 or a 410 that came
+    back at once never parked and leaves the counter alone."""
+    stub.script(
+        "/wake/listen",
+        listen_reply(410, "", **{"X-Coord-Reason": "unregistered"}),  # at once, inside the start window
+        Reply(503, headers={"Retry-After": "1"}),  # at once
+        Reply(503, headers={"Retry-After": "1"}, delay=3),  # held 3 s >= 2 s: it had been parked
+        listen_reply(408),
+        listen_reply(200, "1"),
+    )
+    r = quiet(run_script(listen, [CONV], env=env_for(hook_env, stub.url, A2A_410_RETRY_S="2")))
+    assert r.stdout == wake_text(1)
+    reqs = stub.requests("/wake/listen")
+    assert [q.headers["x-coord-again"] for q in reqs] == ["1", "1", "1", "2", "3"]
+
+
 def test_410_stays_final_after_the_race_window(listen, stub, hook_env):
     stub.script("/wake/listen", listen_reply(410, "", **{"X-Coord-Reason": "unregistered"}))
     r = quiet(run_script(listen, [CONV], env=env_for(hook_env, stub.url, A2A_410_RETRY_S="3"), timeout=30))

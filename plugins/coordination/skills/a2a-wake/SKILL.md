@@ -15,7 +15,7 @@ metadata:
 
 # a2a-wake
 
-**Antigravity only.** This skill uses Antigravity tools (`manage_task`, `schedule`) and the agy listener. In Claude Code it does not apply: stop reading here and use the plugin's `a2a-listen` script instead.
+**Antigravity only.** This skill uses Antigravity tools (`manage_task`, `schedule`) and the agy listener. In Claude Code it does not apply: idle wake is automatic there (the `a2a-listen` hook); do nothing.
 
 An idle Antigravity session is not woken by an a2a message by itself. This skill arms two things that wake it, both started by the session itself (never by the server, never by a peer):
 

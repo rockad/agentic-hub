@@ -188,7 +188,8 @@ log "start owner=$OWNER round=${ROUND}s max=${MAXS}s"
 cr=$(printf '\r')
 n=0
 again=1 # X-Coord-Again: the number of the PARKED round (1 = first). The server opts the session in on 1, so a refused
-        # or failed attempt (410 inside the start window, 429, 5xx) must not use it up; only a round that ended 408 does.
+        # or failed attempt (410 inside the start window, 429, an immediate 5xx) must not use it up; a round that ended 408,
+        # or a 5xx or no answer after it had been parked for the start window or longer, does.
 backoff=1
 t_start=$(date +%s)
 
@@ -259,6 +260,11 @@ EOF
       log "http=$code is not in the status table, exit 0"; exit 0 ;;
   esac
 
+  # A 5xx or no answer after a round that had been parked (it lasted at least the start window, longer than
+  # curl's 10 s connect timeout at the default) is a parked round that the server's restart cut short: it counts,
+  # so its successor does not send 1 and re-opt-in a session that a2a_wake_off cleared. A refusal that came back at
+  # once (429, an immediate 5xx, a connect failure) never parked and does not count.
+  case $code in 5[0-9][0-9] | 000) [ "$dur" -ge "$RETRY410" ] && again=$((again + 1)) ;; esac
   # 429, 5xx, no answer: back off, never wake. A long call resets the backoff.
   [ "$dur" -ge "$RESET" ] && backoff=1
   ra=$(sed -n 's/^[Rr]etry-[Aa]fter:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$TMP.hdr" 2> /dev/null | head -n 1)

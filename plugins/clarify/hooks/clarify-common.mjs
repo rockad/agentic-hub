@@ -46,6 +46,7 @@ const PROSE_OPTION_RE = /^#{2,6} ?(?:\d+\. ?)?(?:\*\*)?(?:\( ?Recommended ?\) ?)
 const PICKER_OPTION_RE = /^\s*(?:\d+\.\s*)?(?:\(\s*Recommended\s*\)\s*)?Option\s+([A-Z])\s*:\s*([\s\S]*)$/;
 const RECOMMENDATION_RE = /\*\*Recommendation:?\*\*:? ?(?:\*\*)? ?Option ([A-Z])\b/;
 const TRUNCATED_RE = /^<truncated \d+ bytes>/;
+const UNPARSED_HEADING_RE = /^#{2,6} .*\bOption [A-Z]\b/;
 
 function str(v) {
   return typeof v === "string" ? v : "";
@@ -423,7 +424,7 @@ export function parseProse(text, n = null) {
     if (n === null || hm.n === n) from = i + 1;
   }
   if (from < 0) from = anyFrom;
-  const res = { options: [], recommendedLetter: null, truncated: false };
+  const res = { options: [], recommendedLetter: null, truncated: false, unparsed: 0 };
   if (from < 0) return res;
   const byLetter = new Map();
   let lastLetter = null;
@@ -448,6 +449,7 @@ export function parseProse(text, n = null) {
     }
     const r = RECOMMENDATION_RE.exec(line);
     if (r) res.recommendedLetter = r[1];
+    else if (UNPARSED_HEADING_RE.test(line)) res.unparsed += 1; // looks like an option heading, but not in a form we read
   }
   res.options = [...byLetter.values()].sort((a, b) => a.letter.localeCompare(b.letter));
   if (res.recommendedLetter === null) {
@@ -519,6 +521,9 @@ export function compareOptionsDetailed(prose, opts) {
   const why = [];
   const warn = [];
   const picked = parseDialog(opts).filter((d) => d.letter !== null);
+  if (prose.options.length === 0 && prose.unparsed > 0 && picked.length > 0) {
+    warn.push({ kind: "headings-not-parsed", text: "the step has Option headings the checker cannot read (use `### Option A. <name>`), so they were not compared with the picker" });
+  }
   if (prose.options.length === 0 || picked.length === 0) return { why, warn };
 
   const pickedLetters = picked.map((o) => o.letter);
@@ -543,6 +548,13 @@ export function compareOptionsDetailed(prose, opts) {
   }
   for (const p of picked) {
     const own = prose.options.find((o) => o.letter === p.letter);
+    // A picker name that is exactly another letter's printed name, and not exactly its own, is a
+    // swap even when the names continue one another ("Redis" / "Redis cluster").
+    const exactOther = prose.options.find((o) => o.letter !== p.letter && o.name === p.name);
+    if (exactOther !== undefined && (own === undefined || own.name !== p.name)) {
+      why.push({ kind: "name-swap", letter: p.letter, other: exactOther.letter, text: `picker Option ${p.letter} carries the prose name of Option ${exactOther.letter}` });
+      continue;
+    }
     if (own !== undefined && sameOption(own.name, p.name)) continue;
     const other = prose.options.find((o) => o.letter !== p.letter && sameOption(o.name, p.name));
     if (other !== undefined) {

@@ -4,7 +4,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "node ./hooks/clarify-stop-check.mjs",
+        "command": "bash ./hooks/clarify-stop-check.sh",
         "timeout": 5
       }
     ]
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ./hooks/clarify-labels.mjs agy-pre",
+            "command": "bash ./hooks/clarify-labels-agy.sh",
             "timeout": 5
           }
         ]

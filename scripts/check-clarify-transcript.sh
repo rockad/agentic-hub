@@ -258,9 +258,11 @@ summary="$(printf '%s\n' "$result" | tail -n 1)"
 checked="${summary#checked=}"; checked="${checked%% *}"
 failed="${summary##*failed=}"; failed="${failed%% *}"
 
-if [ "$checked" -eq 0 ]; then
-  exit 2
-elif [ "$failed" -gt 0 ]; then
+# A failure outranks "no clarify questions": a Claude Code call tagged [Question N of M] without
+# a Fork N/M header is not counted in `checked`, but its option labels can still fail.
+if [ "$failed" -gt 0 ]; then
   exit 1
+elif [ "$checked" -eq 0 ]; then
+  exit 2
 fi
 exit 0

@@ -327,6 +327,19 @@ TRUNC2="$(printf '%s\n\n### Option A. Go (Recommended)\n\nx\n\n### Option B. Pre
 TRUNC3="$(printf '%s\n\n### Option A. Fresh ticket per request (Recommended)\n\nx\n\n### Option B. One shared\n<truncated 3100 bytes>\n\nIn the end.' "$QL")"
 { user "/clarify listener"; reply_opts "$TRUNC3" "Question 3 of 7" "(Recommended) Option A: Fresh ticket per request" "Option B: One shared ticket per user" "Option C: One shared ticket for everyone"; } \
   | run_checker 29i3-heading-cut-by-truncation-not-trusted 0
+# 29p. Judgement call pinned: a picker letter with no printed heading is a warning, not a failure
+# (probably a heading in a format the parser does not read), so it never fails or denies on its own.
+{ user "/clarify listener"; reply_opts "$(step "$QL" 'Option A. Go (Recommended)' 'Option B. Prepare')" "Question 3 of 7" "(Recommended) Option A: Go" "Option B: Prepare" "Option C: Defer"; } \
+  | run_checker 29p-picker-letter-without-heading-warns 0 1
+# 29q. Names that continue one another do not hide a swap: picker A is exactly the printed B.
+{ user "/clarify listener"; reply_opts "$(step "$QL" 'Option A. Redis (Recommended)' 'Option B. Redis cluster')" "Question 3 of 7" "(Recommended) Option A: Redis cluster" "Option B: Redis"; } \
+  | run_checker 29q-prefix-names-swapped 1
+{ user "/clarify listener"; reply_opts "$(step "$QL" 'Option A. Redis (Recommended)' 'Option B. Redis cluster')" "Question 3 of 7" "(Recommended) Option A: Redis" "Option B: Redis cluster (three nodes)"; } \
+  | run_checker 29q2-prefix-names-in-order 0 0
+# 29r. A heading the parser cannot read (no separator) does not silently skip the comparison: a warning says so.
+NOSEP="$(printf '%s\n\n### Option A Go\n\nx\n\n### Option B Prepare\n\nx' "$QL")"
+{ user "/clarify listener"; reply_opts "$NOSEP" "Question 3 of 7" "(Recommended) Option A: Go" "Option B: Prepare"; } \
+  | run_checker 29r-unparsed-headings-warn 0 1
 # 29j. Heading formats: the recommended marker before or after the letter, bold, numbered, and the
 # separators `. : ) - — –` all read as the same headings; none gives a false failure or skips.
 variant() { # <heading template with @L for the letter and @N for the name>

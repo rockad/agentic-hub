@@ -138,6 +138,22 @@ cb() { # <name> <expect> <prompt_id>
   if [ "$got" = "$2" ]; then ok "$1"; else bad "$1: expected $2, got $got"; fi
 }
 cb claude-budget-prompt-1a deny pa; cb claude-budget-prompt-1b deny pa; cb claude-budget-prompt-1c allow pa; cb claude-budget-new-prompt deny pb
+# Judgement call pinned: a picker letter with no printed heading is a warning offline, never a live deny.
+run_agy agy-picker-letter-without-heading-not-denied allow '["(Recommended) Option A: Go","Option B: Prepare, merge on your word","Option C: Defer"]' $'## Question 3 (of 6) — x\n\n### Option A. Go (Recommended)\nx\n### Option B. Prepare, merge on your word\ny'
+# A heading the parser cannot read (no separator) is not compared and never denies.
+run_agy agy-unreadable-headings-not-denied allow '["(Recommended) Option A: Go","Option B: Prepare"]' $'## Question 3 (of 6) — x\n\n### Option A Go\n### Option B Prepare'
+# Exact name swap between names that continue one another ("Redis" / "Redis cluster") is denied live.
+run_agy agy-prefix-names-swapped deny '["(Recommended) Option A: Redis cluster","Option B: Redis"]' $'## Question 3 (of 6) — x\n\n### Option A. Redis (Recommended)\nx\n### Option B. Redis cluster\ny'
+# Both Antigravity hooks go through wrappers that exit 0 without node (a missing command exits 127,
+# and Antigravity's treatment of a non-zero PreToolUse exit is unverified); so do the Claude Code ones.
+mkdir -p "$tmp/emptybin"
+for w in clarify-labels-agy.sh clarify-labels.sh clarify-stop-check.sh; do
+  err="$(printf '{}' | PATH="$tmp/emptybin" /bin/bash "$root/plugins/clarify/hooks/$w" 2>&1 >"$tmp/nonode.out")"; rc=$?
+  if [ "$rc" -eq 0 ] && printf '%s' "$err" | rg -q 'node'; then ok "wrapper-$w-fails-open-without-node"; else bad "wrapper-$w-fails-open-without-node: rc=$rc err='$err'"; fi
+done
+if [ ! -s "$tmp/nonode.out" ] || [ "$(cat "$tmp/nonode.out")" = "{}" ]; then ok wrapper-without-node-prints-nothing-harmful; else bad "wrapper-without-node-prints-nothing-harmful: $(cat "$tmp/nonode.out")"; fi
+# The Antigravity manifest runs the wrappers, not node directly.
+if jq -e '[.. | objects | select(.command?) | .command] | all(startswith("bash ./hooks/"))' "$root/plugins/clarify/hooks.json" >/dev/null 2>&1; then ok agy-hooks-json-uses-wrappers; else bad agy-hooks-json-uses-wrappers; fi
 # Linear time: a 4000-space label and heading must not stall a hook (the pattern was cubic).
 LONGLABEL="$(printf 'Option A:%4000s!' ' ')"
 t0=$(date +%s)
@@ -172,6 +188,13 @@ if printf '%s' "$relabel_out" | rg -q '^PASS'; then bad checker-claude-no-pass-n
 mkdir -p "$tmp/fakebin" && printf '#!/bin/sh\nexit 1\n' > "$tmp/fakebin/node" && chmod +x "$tmp/fakebin/node"
 crash_err="$(PATH="$tmp/fakebin:$PATH" bash "$checker" "$tmp/c-relabel.jsonl" 2>&1 >/dev/null)"
 if printf '%s' "$crash_err" | rg -q 'label check failed to run.*NOT reported'; then ok checker-claude-node-crash-noted; else bad "checker-claude-node-crash-noted: '$crash_err'"; fi
+# A failure outranks "no clarify questions": a call tagged [Question 2 of 4] without a Fork N/M header is
+# not counted in `checked`, but its labels can fail, and the exit status must say 1, not 2.
+{ cuser; ctext $'## Question 2 (of 4) — x\n\n### Option A. Go\n### Option B. Prepare (Recommended)'
+  jq -nc '{type: "assistant", message: {role: "assistant", content: [{type: "tool_use", id: "z", name: "AskUserQuestion", input: {questions: [{question: "[Question 2 of 4] What?", options: [{label: "Option A: Go", description: "d"}, {label: "Option B: Prepare (Recommended)", description: "d"}]}]}}]}}'
+  cres z answered; } > "$tmp/c-noheader.jsonl"
+bash "$checker" "$tmp/c-noheader.jsonl" >/dev/null 2>&1; rc=$?
+if [ "$rc" -eq 1 ]; then ok checker-label-fail-without-header-exits-1; else bad "checker-label-fail-without-header-exits-1: exit $rc"; fi
 # A call the label hook denied is not judged; the retry with a reprinted step is.
 { cuser; ctext "$RELABEL_PROSE"; cask "$LB" a; cres a 'PreToolUse:AskUserQuestion hook error: clarify: the option labels of Question 3 need fixing'; ctext "$REPRINT"; cask "$LB" b; cres b answered; } > "$tmp/c-denied.jsonl"
 expect_summary checker-claude-denied-then-reprint 'checked=1 failed=0 warned=0 denied=1' "$tmp/c-denied.jsonl"

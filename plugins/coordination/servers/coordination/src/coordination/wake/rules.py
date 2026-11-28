@@ -4,6 +4,8 @@
   same pending set, wakes for that set stop until the set changes or one hour passes (spec 7.4).
   It is a pure function of the handle's newest `wakes` rows (each carries its `set_hash`), so it
   has no state of its own and a restart does not forget a stop (user decision 2026-11-20).
+- `reoffer_hold_remaining`: a pending set that was woken for and confirmed is not woken for again
+  until the re-offer window has run out (B4: the re-armed listener of the woken turn).
 - `Announcer`: the `announce` dedupe of `/wake/pending`: true only when the count is above zero
   and changed since the last announcement to the handle, or ten minutes passed (spec 7.5).
 - `ParkLimiter`: the `429` of spec 7.1 ("listener polling faster than allowed").
@@ -67,6 +69,29 @@ def anti_loop_blocked(
     if any(r.set_hash != key or r.confirmed_at is not None for r in run):
         return False
     return all(older.at + hold > newer.at for newer, older in zip(run, run[1:], strict=False))
+
+
+def reoffer_hold_remaining(
+    newest_first: Sequence[WakeRow], key: str, now: datetime, hold: timedelta
+) -> timedelta | None:
+    """How long a pending set `key` stays quiet after it was woken for and the session showed up,
+    or None when it may be woken for now (B4).
+
+    A wake that was confirmed (the session's hook or `a2a_inbox` reached the server) has delivered
+    the set once; waking again for the same set before the re-offer window (`hold`, the
+    `A2A_REOFFER_AFTER_S` of a task's first offer) has run out is the double wake of B4: the woken
+    turn re-arms a listener at once and the task is still unconfirmed (never listed). So the set is
+    held until `hold` after its newest confirmed wake. A wake for another set (a new task) is not
+    held, an unconfirmed wake is not a delivery (the 120 s redelivery of spec 7.5 stays), and the
+    hold is a pure function of the `wakes` rows, so it survives a restart like the anti-loop stop.
+    `newest_first` is the handle's recent rows; a row older than `hold` cannot hold anything.
+    """
+    for row in newest_first:
+        if now - row.at >= hold:
+            break  # rows are newest first: nothing older can hold
+        if row.set_hash == key and row.confirmed_at is not None:
+            return row.at + hold - now
+    return None
 
 
 class Announcer:

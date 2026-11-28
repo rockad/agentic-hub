@@ -100,7 +100,6 @@ Example: `> Target resolved: **[plans/auth-service.md]** (Mode: Standard Archite
 ## Question N (of Total) — <name of the fork, four to eight words>
 ````
 
-- **Decide first, then draft.** Before you write any `### Option X.` heading, settle which option you recommend and the order of the options: the recommended one is A. Write the headings, then "Your reading", in that order. Never relabel after the prose is printed.
 - **Context:** two to four sentences: what is decided, why it matters, what it constrains downstream.
 - **Recommendation first:** decide which option you recommend before writing any `### Option X.` heading, and make it Option A. If your view changes while drafting, rewrite the headings in place; never correct it in a later sentence or reorder only the picker.
 - **Options, argued** (two to four, mutually exclusive, genuinely different in consequence; merge cosmetic differences): for each, a technical block (ASCII diagram, snippet, DTO, schema or formula), **Pros** (two to four concrete points) and **Cons** (two to four). Four to eight lines of pros and cons per option is plenty.

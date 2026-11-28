@@ -222,22 +222,34 @@ else
   }
 fi
 
-# Option labels (issue #123): the dialog labels must repeat the printed `### Option X.` headings
-# (same letters, same options, recommended = A). Checked in node, shared with the live hooks.
-if command -v node >/dev/null 2>&1; then
-  labels_mode="--check-claude"; [ "$format" = "antigravity" ] && labels_mode="--check-agy"
-  labels="$(node "$(cd "$(dirname "$0")/.." && pwd)/plugins/clarify/hooks/clarify-labels.mjs" "$labels_mode" "$file" 2>/dev/null)" || labels=""
-  label_failed="${labels##*labelfailed=}"
-  case "$label_failed" in ''|*[!0-9]*) label_failed=0 ;; esac
-  if [ "$label_failed" -gt 0 ]; then
-    summary_line="$(printf '%s\n' "$result" | tail -n 1)"
-    body="$(printf '%s\n' "$result" | sed '$d')"
-    f0="${summary_line##*failed=}"; f0="${f0%% *}"
-    new_summary="${summary_line/failed=$f0/failed=$((f0 + label_failed))}"
-    result="$(printf '%s\n%s\n%s' "$body" "$(printf '%s\n' "$labels" | sed '/^labelfailed=/d')" "$new_summary")"
+# Option labels (issue #123), Claude Code format: the dialog labels must repeat the printed
+# `### Option X.` headings (same letters, same options, recommended = A). The Antigravity format
+# does this inside clarify-common.mjs (rule 6). Checked in node, shared with the live hooks.
+if [ "$format" = "claude" ]; then
+  if command -v node >/dev/null 2>&1; then
+    labels=""
+    if ! labels="$(node "$(cd "$(dirname "$0")/.." && pwd)/plugins/clarify/hooks/clarify-labels.mjs" --check-claude "$file")"; then
+      echo "note: the option-label check failed to run (node error); label problems are NOT reported" >&2
+      labels=""
+    fi
+    label_failed="${labels##*labelfailed=}"
+    case "$label_failed" in ''|*[!0-9]*) label_failed=0 ;; esac
+    if [ "$label_failed" -gt 0 ]; then
+      summary_line="$(printf '%s\n' "$result" | tail -n 1)"
+      body="$(printf '%s\n' "$result" | sed '$d')"
+      # A question that fails on its labels shows the FAIL line, not also a PASS line.
+      while IFS= read -r label_line; do
+        label_at="${label_line##*(line }"; label_at="${label_at%)*}"
+        case "$label_at" in ''|*[!0-9]*) continue ;; esac
+        body="$(printf '%s\n' "$body" | sed "/^PASS .*(line ${label_at})\$/d")"
+      done < <(printf '%s\n' "$labels" | sed '/^labelfailed=/d')
+      f0="${summary_line##*failed=}"; f0="${f0%% *}"
+      new_summary="${summary_line/failed=$f0/failed=$((f0 + label_failed))}"
+      result="$(printf '%s\n%s\n%s' "$body" "$(printf '%s\n' "$labels" | sed '/^labelfailed=/d')" "$new_summary")"
+    fi
+  else
+    echo "note: node is not installed, the option-label check was skipped" >&2
   fi
-else
-  echo "note: node is not installed, the option-label check was skipped" >&2
 fi
 
 printf '%s\n' "$result"

@@ -103,6 +103,49 @@ run_agy agy-budget-3 allow '["(Recommended) Option A: Prepare, merge on your wor
 if out="$(jq -nc '{conversationId: "c", transcriptPath: "/nonexistent", toolCall: {args: {questions: [{question: "[Question 3 of 6] x", options: ["(Recommended) Option A: a", "Option B: b"]}]}}}' | PLUGIN_DATA="$tmp" node "$mjs" agy-pre 2>/dev/null)" && [ -z "$out" ]; then ok agy-missing-transcript-fails-open; else bad "agy-missing-transcript-fails-open: $out"; fi
 if out="$(printf 'not json' | PLUGIN_DATA="$tmp" node "$mjs" agy-pre 2>/dev/null)" && [ -z "$out" ]; then ok agy-malformed-fails-open; else bad agy-malformed-fails-open; fi
 
+# Heading formats: the live hook must not deny a correct question whatever style the heading uses
+# (the Opus review found "(Recommended)" before/after the letter, numbered and dash headings denied).
+hv=0
+for fmt in '### (Recommended) Option @L. @N' '### Option @L (Recommended). @N' '### **Option @L.** @N' '### 1. Option @L. @N' '### Option @L - @N' '### Option @L: @N' '### Option @L) @N'; do
+  hv=$((hv + 1)); P="## Question 3 (of 6) — x"
+  for pair in "A Go" "B Prepare" "C Defer"; do line="${fmt//@L/${pair%% *}}"; line="${line//@N/${pair#* }}"; P+=$'\n\n'"$line"$'\n\nPros.'; done
+  run_agy "agy-heading-format-$hv" allow '["(Recommended) Option A: Go","Option B: Prepare","Option C: Defer"]' "$P"
+done
+# A printed option the picker does not offer is reported offline but not denied live.
+run_agy agy-dropped-option-not-denied allow '["(Recommended) Option A: Go","Option B: Prepare"]' "$HAPPY_PROSE"
+# A trailing "## Question 3 preview" line is not a heading and does not change which step is compared.
+run_agy agy-trailing-question-line deny '["(Recommended) Option A: Prepare, merge on your word","Option B: Go","Option C: Defer"]' "$RELABEL_PROSE"$'\n\n## Question 3 preview\n\nrecap'
+# Budget: a new user prompt starts a fresh budget; no conversation id means no deny at all.
+bud() { # <name> <expect> <prompt text> -- one USER_INPUT per call, so the prompt count differs
+  local name="$1" expect="$2" prompts="$3" out got=allow
+  { for i in $(seq 1 "$prompts"); do user_in "p$i"; done; planner "$RELABEL_PROSE"; } > "$tmp/$name.jsonl"
+  out="$(jq -nc --arg q "$Q" --arg p "$tmp/$name.jsonl" --argjson o '["(Recommended) Option A: Prepare, merge on your word","Option B: Go","Option C: Defer"]' \
+    '{conversationId: "c-reset", transcriptPath: $p, toolCall: {name: "ask_question", args: {questions: [{question: $q, options: $o}]}}}' | PLUGIN_DATA="$tmp" node "$mjs" agy-pre 2>/dev/null)"
+  [ "$(printf '%s' "$out" | jq -r '.decision // ""' 2>/dev/null)" = deny ] && got=deny
+  if [ "$got" = "$expect" ]; then ok "$name"; else bad "$name: expected $expect, got $got"; fi
+}
+bud agy-budget-reset-1 deny 1; bud agy-budget-reset-2 deny 1; bud agy-budget-reset-3 allow 1
+bud agy-budget-reset-new-prompt deny 2
+out="$(jq -nc --arg q "$Q" --argjson o '["Option A: Go","(Recommended) Option B: Prepare"]' '{transcriptPath: "/nonexistent", toolCall: {args: {questions: [{question: $q, options: $o}]}}}' | PLUGIN_DATA="$tmp" node "$mjs" agy-pre 2>/dev/null)"
+if [ -z "$out" ]; then ok agy-no-conversation-id-no-deny; else bad "agy-no-conversation-id-no-deny: $out"; fi
+out="$(jq -nc --arg q "$Q" --argjson o "$(claude_opts '["Option A: Go","Option B: Prepare (Recommended)"]')" '{tool_input: {questions: [{question: $q, options: $o}]}}' | PLUGIN_DATA="$tmp" bash "$wrapper" 2>/dev/null)"
+if [ -z "$out" ]; then ok claude-no-session-id-no-deny; else bad "claude-no-session-id-no-deny: $out"; fi
+# Claude Code: a new prompt (prompt_id) starts a fresh budget.
+cb() { # <name> <expect> <prompt_id>
+  local out got=allow
+  out="$(jq -nc --arg q "$Q" --arg pid "$3" --argjson o "$(claude_opts '["Option A: Go","Option B: Prepare (Recommended)"]')" '{session_id: "s-cb", prompt_id: $pid, tool_input: {questions: [{question: $q, options: $o}]}}' | PLUGIN_DATA="$tmp" bash "$wrapper" 2>/dev/null)"
+  [ "$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecision // ""' 2>/dev/null)" = deny ] && got=deny
+  if [ "$got" = "$2" ]; then ok "$1"; else bad "$1: expected $2, got $got"; fi
+}
+cb claude-budget-prompt-1a deny pa; cb claude-budget-prompt-1b deny pa; cb claude-budget-prompt-1c allow pa; cb claude-budget-new-prompt deny pb
+# Linear time: a 4000-space label and heading must not stall a hook (the pattern was cubic).
+LONGLABEL="$(printf 'Option A:%4000s!' ' ')"
+t0=$(date +%s)
+jq -nc --arg q "$Q" --arg l "$LONGLABEL" '{session_id: "s-long", tool_input: {questions: [{question: $q, options: [{label: $l}, {label: "Option B: x"}]}]}}' | PLUGIN_DATA="$tmp" bash "$wrapper" >/dev/null 2>&1
+{ user_in "x"; planner "$(printf '## Question 3 (of 6) — x\n\n### Option A%4000s!\n\n### Option B. y' ' ')"; } > "$tmp/long.jsonl"
+jq -nc --arg q "$Q" --arg p "$tmp/long.jsonl" '{conversationId: "c-long", transcriptPath: $p, toolCall: {args: {questions: [{question: $q, options: ["(Recommended) Option A: a", "Option B: y"]}]}}}' | PLUGIN_DATA="$tmp" node "$mjs" agy-pre >/dev/null 2>&1
+if [ $(( $(date +%s) - t0 )) -le 3 ]; then ok hooks-linear-on-long-whitespace; else bad hooks-linear-on-long-whitespace; fi
+
 # ---- offline checker (transcripts) --------------------------------------------------------------
 D="Pros and cons of this option in two sentences, long enough to pass the description length floor of the checker, which is 120 characters."
 cuser() { jq -nc '{type: "user", message: {role: "user", content: "go"}}'; }
@@ -123,6 +166,12 @@ expect_summary checker-claude-happy 'checked=1 failed=0 warned=0 denied=0' "$tmp
 expect_summary checker-claude-relabel 'checked=1 failed=1 warned=0 denied=0' "$tmp/c-relabel.jsonl"
 relabel_out="$(bash "$checker" "$tmp/c-relabel.jsonl" 2>&1)"
 if printf '%s' "$relabel_out" | rg -q 'option labels:.*recommends Option B'; then ok checker-claude-relabel-message; else bad checker-claude-relabel-message; fi
+# A question that fails on its labels shows the FAIL line only, not also a PASS line.
+if printf '%s' "$relabel_out" | rg -q '^PASS'; then bad checker-claude-no-pass-next-to-label-fail; else ok checker-claude-no-pass-next-to-label-fail; fi
+# A crash of the label pass is reported on stderr, not read as "no label problems".
+mkdir -p "$tmp/fakebin" && printf '#!/bin/sh\nexit 1\n' > "$tmp/fakebin/node" && chmod +x "$tmp/fakebin/node"
+crash_err="$(PATH="$tmp/fakebin:$PATH" bash "$checker" "$tmp/c-relabel.jsonl" 2>&1 >/dev/null)"
+if printf '%s' "$crash_err" | rg -q 'label check failed to run.*NOT reported'; then ok checker-claude-node-crash-noted; else bad "checker-claude-node-crash-noted: '$crash_err'"; fi
 # A call the label hook denied is not judged; the retry with a reprinted step is.
 { cuser; ctext "$RELABEL_PROSE"; cask "$LB" a; cres a 'PreToolUse:AskUserQuestion hook error: clarify: the option labels of Question 3 need fixing'; ctext "$REPRINT"; cask "$LB" b; cres b answered; } > "$tmp/c-denied.jsonl"
 expect_summary checker-claude-denied-then-reprint 'checked=1 failed=0 warned=0 denied=1' "$tmp/c-denied.jsonl"

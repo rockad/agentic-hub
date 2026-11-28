@@ -76,32 +76,67 @@ class FakeWakeStore:
 class FakeTask:
     offer_count: int = 0
     next_offer_at: datetime | None = None
+    changed_at: datetime = T0  # the task's status timestamp: moves on every write, not on a listing
+    state: str = "submitted"  # submitted | input | working
+    unread: int = 0
 
 
 @dataclass
 class FakeTasks:
-    """Own `SUBMITTED` tasks of one handle, with the index columns the wake rule reads."""
+    """Own tasks of one handle, with the index columns and the status timestamp the wake rule reads."""
 
     clock: FakeClock
     tasks: dict[str, FakeTask] = field(default_factory=dict)
 
     def send(self, task_id: str) -> None:
         # a routed task: not offered yet, `next_offer_at` is the end of its first window (service.py)
-        self.tasks[task_id] = FakeTask(0, self.clock.now() + timedelta(seconds=BASE))
+        now = self.clock.now()
+        self.tasks[task_id] = FakeTask(0, now + timedelta(seconds=BASE), now)
+
+    def ask(self, task_id: str) -> None:
+        """The agent listed the task and asked the originator a question (INPUT_REQUIRED)."""
+        t = self.tasks[task_id]
+        t.state, t.changed_at = "input", self.clock.now()
+
+    def answer(self, task_id: str) -> None:
+        """The originator answered: back to SUBMITTED, offered again (`_follow_up`)."""
+        now = self.clock.now()
+        self.tasks[task_id] = FakeTask(0, now + timedelta(seconds=BASE), now)
+
+    def accept(self, task_id: str) -> None:
+        t = self.tasks[task_id]
+        t.state, t.unread, t.changed_at = "working", 0, self.clock.now()
+
+    def follow_up(self, task_id: str) -> None:
+        t = self.tasks[task_id]
+        t.unread, t.changed_at = t.unread + 1, self.clock.now()
+
+    def read_followups(self, task_id: str) -> None:
+        """The agent handled the follow-ups (a write to the task clears the unread count)."""
+        t = self.tasks[task_id]
+        t.unread, t.changed_at = 0, self.clock.now()
 
     async def wake_snapshot(self, handle: str) -> WakeSnapshot:
         now = self.clock.now()
         ids = {
             tid
             for tid, t in self.tasks.items()
-            if t.offer_count == 0 or ((t.next_offer_at is None or t.next_offer_at <= now) and t.offer_count < MAX)
+            if (t.state == "working" and t.unread > 0)
+            or (
+                t.state == "submitted"
+                and (t.offer_count == 0 or ((t.next_offer_at is None or t.next_offer_at <= now) and t.offer_count < MAX))
+            )
         }
-        return WakeSnapshot(frozenset(ids), len(self.tasks))
+        changed = max((self.tasks[i].changed_at for i in ids), default=None)
+        return WakeSnapshot(frozenset(ids), len(self.tasks), changed)
 
     def inbox(self) -> None:
-        """`a2a_inbox`: list every task, recording an offer as `CoordinationService.inbox` does."""
+        """`a2a_inbox`: list every task, recording an offer as `CoordinationService.inbox` does.
+        A listing changes the index row only, never the task's status timestamp."""
         now = self.clock.now()
         for t in self.tasks.values():
+            if t.state != "submitted":
+                continue
             offered = offers.on_listing(t.offer_count, t.next_offer_at, now, BASE, MAX)
             if offered is not None:
                 t.offer_count, t.next_offer_at = offered
@@ -320,6 +355,68 @@ def test_a_confirmed_wake_ends_the_anti_loop_streak_and_three_unconfirmed_ones_s
         return await e.round()
 
     assert run(after_window()) is True
+
+
+# -- the hold must not delay a task that came back ----------------------------------------------------------
+
+
+def test_a_question_answered_after_a_confirmed_wake_wakes_at_once():
+    """Scenario A: the same task id comes back (INPUT_REQUIRED, then answered), so the set hash is
+    the same as the wake 60 s ago; the set changed after that wake, so nothing is held."""
+
+    async def go():
+        env = Env()
+        env.tasks.send("t1")
+        first = await env.round()
+        await env.woken_turn()
+        env.clock.advance(5)
+        env.tasks.inbox()  # the woken turn lists the task ...
+        env.tasks.ask("t1")  # ... and asks the originator a question
+        env.clock.advance(55)  # t = 60: the originator answers
+        env.tasks.answer("t1")
+        env.clock.advance(1)
+        answered = await env.round()
+        await env.woken_turn()
+        env.clock.advance(20)
+        again = await env.round()  # nothing changed since this wake: B4's hold applies
+        return first, answered, again, len(env.store.rows)
+
+    assert run(go()) == (True, True, False, 2)
+
+
+def test_a_second_follow_up_after_a_confirmed_wake_wakes_at_once():
+    """Scenario B: a WORKING task, the first unread follow-up woke the session and was confirmed,
+    the agent handled it, and a second follow-up two minutes later is on the same task id."""
+
+    async def go():
+        env = Env()
+        env.tasks.send("t1")
+        env.tasks.accept("t1")
+        env.clock.advance(1)
+        env.tasks.follow_up("t1")
+        first = await env.round()
+        await env.woken_turn()
+        env.clock.advance(20)
+        held = await env.round()  # the same unread follow-up, nothing changed: B4's hold applies
+        env.clock.advance(20)
+        env.tasks.read_followups("t1")
+        env.clock.advance(80)  # t = 120
+        env.tasks.follow_up("t1")
+        second = await env.round()
+        return first, held, second, len(env.store.rows)
+
+    assert run(go()) == (True, False, True, 2)
+
+
+def test_changed_at_is_what_separates_a_task_that_came_back_from_one_waiting_to_be_listed():
+    hold = timedelta(seconds=BASE)
+    now = T0 + timedelta(seconds=60)
+    rows = [row(T0, "k", True)]
+    assert reoffer_hold_remaining(rows, "k", now, hold, changed_at=T0) == timedelta(seconds=BASE - 60)  # no change
+    assert reoffer_hold_remaining(rows, "k", now, hold, changed_at=T0 + timedelta(seconds=30)) is None  # came back
+    assert reoffer_hold_remaining(rows, "k", now, hold, changed_at=None) == timedelta(seconds=BASE - 60)  # unknown
+    newer_other = [row(T0 + timedelta(seconds=40), "other", True), *rows]
+    assert reoffer_hold_remaining(newer_other, "k", now, hold, changed_at=T0 + timedelta(seconds=30)) is None
 
 
 # -- the rule itself --------------------------------------------------------------------------------------

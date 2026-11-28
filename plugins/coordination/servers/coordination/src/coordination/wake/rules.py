@@ -72,7 +72,11 @@ def anti_loop_blocked(
 
 
 def reoffer_hold_remaining(
-    newest_first: Sequence[WakeRow], key: str, now: datetime, hold: timedelta
+    newest_first: Sequence[WakeRow],
+    key: str,
+    now: datetime,
+    hold: timedelta,
+    changed_at: datetime | None = None,
 ) -> timedelta | None:
     """How long a pending set `key` stays quiet after it was woken for and the session showed up,
     or None when it may be woken for now (B4).
@@ -83,12 +87,21 @@ def reoffer_hold_remaining(
     turn re-arms a listener at once and the task is still unconfirmed (never listed). So the set is
     held until `hold` after its newest confirmed wake. A wake for another set (a new task) is not
     held, an unconfirmed wake is not a delivery (the 120 s redelivery of spec 7.5 stays), and the
-    hold is a pure function of the `wakes` rows, so it survives a restart like the anti-loop stop.
-    `newest_first` is the handle's recent rows; a row older than `hold` cannot hold anything.
+    hold is a pure function of the `wakes` rows and the set's `changed_at`, so it survives a
+    restart like the anti-loop stop. `newest_first` is the handle's recent rows; a row older than
+    `hold` cannot hold anything.
+
+    `changed_at` is the newest time any task of the set was written. A task id stays the same when
+    the same task comes back (a question answered, a second follow-up), so the hash alone cannot
+    tell that; a confirmed wake older than `changed_at` was for an earlier state of the set and
+    holds nothing. A listing in `a2a_inbox` does not write the task, so the B4 case (nothing
+    changed between wake 1 and the re-armed listener) is still held. None means unknown: hold.
     """
     for row in newest_first:
         if now - row.at >= hold:
             break  # rows are newest first: nothing older can hold
+        if changed_at is not None and row.at < changed_at:
+            break  # the set changed after this wake and after every older one
         if row.set_hash == key and row.confirmed_at is not None:
             return row.at + hold - now
     return None

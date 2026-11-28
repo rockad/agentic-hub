@@ -89,6 +89,31 @@ def test_reads_inside_the_window_are_not_offers_and_cannot_stop_the_wakes(config
     assert index.next_offer_at > first_window
 
 
+def test_wake_snapshot_changed_at_moves_on_a_write_and_not_on_a_listing(config):
+    """B4: the snapshot says when the wake set last changed. A listing in `a2a_inbox` is not a change;
+    a question answered on the same task id is."""
+
+    async def go():
+        async with service_env(config, reoffer_after_s=600, reoffer_max=5) as env:
+            await env.add_session(H_A1)
+            sender, me = local(CARD_B, H_B1), local(CARD_A, H_A1)
+            task = await env.service.send_message(sender, CARD_A, msg("work"), metadata=to_meta(H_A1))
+            sent_at = env.clock.now()
+            first = await env.service.wake_snapshot(H_A1)
+            env.clock.advance(seconds=30)
+            await env.service.inbox(me)  # listed: an offer, not a change to the task
+            await env.service.respond(me, task.id, "input_required", text="which one?")
+            env.clock.advance(seconds=30)
+            await env.service.send_message(sender, CARD_A, msg("the blue one", task_id=task.id))
+            answered_at = env.clock.now()
+            second = await env.service.wake_snapshot(H_A1)
+            return task, sent_at, first, answered_at, second
+
+    task, sent_at, first, answered_at, second = run(go())
+    assert first.ids == {task.id} and first.changed_at == sent_at
+    assert second.ids == {task.id} and second.changed_at == answered_at  # the same id, a newer change
+
+
 def test_offer_arithmetic_is_the_formula():
     from datetime import UTC, datetime
 

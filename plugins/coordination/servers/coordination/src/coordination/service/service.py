@@ -600,7 +600,8 @@ class CoordinationService:
                     handle, card, self._clock.now(), self._s.reoffer_max, include_queued=include_queued
                 )
             )
-        return WakeSnapshot(frozenset(ids), counts.own_submitted + counts.queued_card + len(unread))
+        changed_at = await self._store.last_changed(ids) if ids else None
+        return WakeSnapshot(frozenset(ids), counts.own_submitted + counts.queued_card + len(unread), changed_at)
 
     async def wake_pending_set(self, handle: str) -> frozenset[str]:
         """The ids of the tasks that make a wake pending for `handle` (see `wake_snapshot`)."""

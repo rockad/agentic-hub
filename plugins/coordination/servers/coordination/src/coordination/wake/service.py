@@ -185,7 +185,8 @@ class WakeService:
                     log.warning("wakes stopped for an unconfirmed pending set")  # no handle in the log, as in identity
                 return None
             self._stopped.discard((handle, key))
-            held = reoffer_hold_remaining(rows, key, now, min(timedelta(seconds=self._config.reoffer_after_s), BUDGET_WINDOW))
+            window = min(timedelta(seconds=self._config.reoffer_after_s), BUDGET_WINDOW)
+            held = reoffer_hold_remaining(rows, key, now, window, snapshot.changed_at)
             if held is not None:
                 return held.total_seconds()  # woken for, confirmed, not yet due for a re-offer (B4)
             count = min(max(snapshot.pending, len(wake_set)), MAX_COUNT)

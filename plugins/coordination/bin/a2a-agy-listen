@@ -48,7 +48,7 @@
 #   A2A_POLL_S          owner-watch tick in whole seconds, default 1
 #   A2A_BACKOFF_MAX_S   default 60
 #   A2A_BACKOFF_RESET_S a call that lasted at least this long resets the backoff, default 10
-#   A2A_410_RETRY_S     window for retrying a 410 after start, default 15
+#   A2A_410_RETRY_S     window for retrying a 410 after start, default 15; keep it above curl's 10 s connect timeout (a 5xx or no answer after at least this long counts as a parked round, see below)
 #   A2A_PROC_DIR        where the owner's /proc/<pid>/status is read; default /proc (a test seam)
 #
 # A number in the environment is taken only as digits without a leading zero (dash reads 08 and 09

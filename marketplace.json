@@ -97,7 +97,7 @@
       "name": "clarify",
       "displayName": "Architecture & Plain-English Clarifier",
       "description": "Walk non-trivial designs through their forks one question at a time. Deep technical architecture (/clarify, /grill-me) and plain-English mental models (/clarify:plain, /clarify:eli5).",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "path": "plugins/clarify",
       "skills": [
         "plugins/clarify/skills/clarify"

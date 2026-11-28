@@ -68,13 +68,18 @@ user_in() { jq -nc --arg c "$1" '{type: "USER_INPUT", content: $c}'; }
 planner() { jq -nc --arg c "$1" '{type: "PLANNER_RESPONSE", content: $c}'; }
 answer_ev() { jq -nc --arg c "$1" '{type: "GENERIC", content: ("Created At: x\nA1: " + $c)}'; }
 ag_opts() { jq -nc --argjson l "$1" '$l'; }
+# agy_hook: the Antigravity hook as Antigravity runs it. AGY_VIA=wrapper goes through
+# hooks/clarify-labels-agy.sh (what hooks.json runs); the default calls the node entry point directly.
+agy_hook() {
+  if [ "${AGY_VIA:-node}" = wrapper ]; then bash "$root/plugins/clarify/hooks/clarify-labels-agy.sh"; else node "$mjs" agy-pre; fi
+}
 # run_agy <name> <expect deny|allow> <labels json array> <prose> [conversation]
 run_agy() {
   local name="$1" expect="$2" labels="$3" prose="$4" cid="${5:-c-$1}" out got=allow
   { user_in "/clarify storage"; planner "$prose"; } > "$tmp/$name.jsonl"
   if ! out="$(jq -nc --arg q "$Q" --arg c "$cid" --arg p "$tmp/$name.jsonl" --argjson o "$(ag_opts "$labels")" \
       '{conversationId: $c, transcriptPath: $p, toolCall: {name: "ask_question", id: "tc1", args: {questions: [{question: $q, options: $o}]}}}' \
-    | PLUGIN_DATA="$tmp" node "$mjs" agy-pre 2>/dev/null)"; then bad "$name: exit"; return; fi
+    | PLUGIN_DATA="$tmp" agy_hook 2>/dev/null)"; then bad "$name: exit"; return; fi
   [ "$(printf '%s' "$out" | jq -r '.decision // ""' 2>/dev/null)" = deny ] && got=deny
   # Antigravity treats `{}` from a PreToolUse hook as a denial: the pass-through must be empty stdout.
   if [ "$expect" = allow ] && [ -n "$out" ]; then bad "$name: pass-through must be empty stdout, got $out"; return; fi
@@ -144,14 +149,35 @@ run_agy agy-picker-letter-without-heading-not-denied allow '["(Recommended) Opti
 run_agy agy-unreadable-headings-not-denied allow '["(Recommended) Option A: Go","Option B: Prepare"]' $'## Question 3 (of 6) — x\n\n### Option A Go\n### Option B Prepare'
 # Exact name swap between names that continue one another ("Redis" / "Redis cluster") is denied live.
 run_agy agy-prefix-names-swapped deny '["(Recommended) Option A: Redis cluster","Option B: Redis"]' $'## Question 3 (of 6) — x\n\n### Option A. Redis (Recommended)\nx\n### Option B. Redis cluster\ny'
+# The same live cases through the wrapper that hooks.json actually runs (hooks/clarify-labels-agy.sh),
+# not only through the node entry point: the wrapper must pass the payload and the answer through
+# unchanged (a deny stays a deny, a pass stays empty stdout).
+AGY_VIA=wrapper
+run_agy agy-wrapper-happy allow '["(Recommended) Option A: Go","Option B: Prepare, merge on your word","Option C: Defer"]' "$HAPPY_PROSE"
+run_agy agy-wrapper-relabel deny '["(Recommended) Option A: Prepare, merge on your word","Option B: Go","Option C: Defer"]' "$RELABEL_PROSE"
+run_agy agy-wrapper-swapped-meaning deny '["(Recommended) Option A: Standalone bin/a2a-agy-listen forked from a2a-listen","Option B: Shared loop in a2a-lib.sh plus thin wrappers","Option C: Reuse a2a-listen behind an A2A_HARNESS=agy switch"]' "$SWAP_PROSE"
+run_agy agy-wrapper-dropped-option-not-denied allow '["(Recommended) Option A: Go","Option B: Prepare"]' "$HAPPY_PROSE"
+run_agy agy-wrapper-budget-1 deny '["(Recommended) Option A: Prepare, merge on your word","Option B: Go","Option C: Defer"]' "$RELABEL_PROSE" c-wbudget
+run_agy agy-wrapper-budget-2 deny '["(Recommended) Option A: Prepare, merge on your word","Option B: Go","Option C: Defer"]' "$RELABEL_PROSE" c-wbudget
+run_agy agy-wrapper-budget-3 allow '["(Recommended) Option A: Prepare, merge on your word","Option B: Go","Option C: Defer"]' "$RELABEL_PROSE" c-wbudget
+if out="$(printf 'not json' | PLUGIN_DATA="$tmp" agy_hook 2>/dev/null)" && [ -z "$out" ]; then ok agy-wrapper-malformed-fails-open; else bad "agy-wrapper-malformed-fails-open: $out"; fi
+AGY_VIA=node
 # Both Antigravity hooks go through wrappers that exit 0 without node (a missing command exits 127,
 # and Antigravity's treatment of a non-zero PreToolUse exit is unverified); so do the Claude Code ones.
 mkdir -p "$tmp/emptybin"
 for w in clarify-labels-agy.sh clarify-labels.sh clarify-stop-check.sh; do
-  err="$(printf '{}' | PATH="$tmp/emptybin" /bin/bash "$root/plugins/clarify/hooks/$w" 2>&1 >"$tmp/nonode.out")"; rc=$?
+  err="$(printf '{}' | PATH="$tmp/emptybin" /bin/bash "$root/plugins/clarify/hooks/$w" 2>&1 >"$tmp/nonode-$w.out")"; rc=$?
   if [ "$rc" -eq 0 ] && printf '%s' "$err" | rg -q 'node'; then ok "wrapper-$w-fails-open-without-node"; else bad "wrapper-$w-fails-open-without-node: rc=$rc err='$err'"; fi
+  # What each wrapper prints on stdout without node, checked for every wrapper: the two PreToolUse
+  # wrappers must print NOTHING (Antigravity reads `{}` from a PreToolUse hook as a denial, and an
+  # empty reply is the pass-through); the Stop wrapper prints `{}` (the documented Stop pass-through).
+  stdout_nonode="$(cat "$tmp/nonode-$w.out")"
+  case "$w" in
+    clarify-stop-check.sh) want_out='{}' ;;
+    *) want_out='' ;;
+  esac
+  if [ "$stdout_nonode" = "$want_out" ]; then ok "wrapper-$w-stdout-without-node"; else bad "wrapper-$w-stdout-without-node: expected '$want_out', got '$stdout_nonode'"; fi
 done
-if [ ! -s "$tmp/nonode.out" ] || [ "$(cat "$tmp/nonode.out")" = "{}" ]; then ok wrapper-without-node-prints-nothing-harmful; else bad "wrapper-without-node-prints-nothing-harmful: $(cat "$tmp/nonode.out")"; fi
 # The Antigravity manifest runs the wrappers, not node directly.
 if jq -e '[.. | objects | select(.command?) | .command] | all(startswith("bash ./hooks/"))' "$root/plugins/clarify/hooks.json" >/dev/null 2>&1; then ok agy-hooks-json-uses-wrappers; else bad agy-hooks-json-uses-wrappers; fi
 # Linear time: a 4000-space label and heading must not stall a hook (the pattern was cubic).

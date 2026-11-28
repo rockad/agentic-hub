@@ -4,8 +4,23 @@
     "Stop": [
       {
         "type": "command",
-        "command": "node ./hooks/clarify-stop-check.mjs",
+        "command": "bash ./hooks/clarify-stop-check.sh",
         "timeout": 5
+      }
+    ]
+  },
+  "clarify-option-labels": {
+    "enabled": true,
+    "PreToolUse": [
+      {
+        "matcher": "ask_question",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash ./hooks/clarify-labels-agy.sh",
+            "timeout": 5
+          }
+        ]
       }
     ]
   }

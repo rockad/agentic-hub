@@ -107,9 +107,14 @@ def test_wake_snapshot_changed_at_moves_on_a_write_and_not_on_a_listing(config):
             await env.service.send_message(sender, CARD_A, msg("the blue one", task_id=task.id))
             answered_at = env.clock.now()
             second = await env.service.wake_snapshot(H_A1)
-            return task, sent_at, first, answered_at, second
+            env.clock.advance(seconds=10)
+            other = await env.service.send_message(sender, CARD_A, msg("later"), metadata=to_meta(H_A1))
+            newest = await env.store.last_changed([task.id, other.id, "no-such-task"])
+            nothing = (await env.store.last_changed([]), await env.store.last_changed(["no-such-task"]))
+            return task, sent_at, first, answered_at, second, env.clock.now(), newest, nothing
 
-    task, sent_at, first, answered_at, second = run(go())
+    task, sent_at, first, answered_at, second, other_at, newest, nothing = run(go())
+    assert newest == other_at and newest.tzinfo is not None and nothing == (None, None)  # the max, aware UTC
     assert first.ids == {task.id} and first.changed_at == sent_at
     assert second.ids == {task.id} and second.changed_at == answered_at  # the same id, a newer change
 

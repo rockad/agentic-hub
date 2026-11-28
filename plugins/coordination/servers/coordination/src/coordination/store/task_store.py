@@ -680,18 +680,18 @@ class CoordTaskStore:
         `transition`) among `task_ids`, timezone-aware UTC; None if there are none or none is
         stamped. A listing in `a2a_inbox` changes only the index row, so it does not move this.
         The wake rule (B4) uses it to tell a task that came back (a question answered, a follow-up)
-        from one that is only waiting to be listed."""
+        from one that is only waiting to be listed.
+
+        One aggregate over the `last_updated` column, no row is loaded or decoded (this runs on
+        every wake decision). The pinned SDK writes that column from `status.timestamp.ToDatetime()`
+        (naive UTC, microseconds) on every save (`DatabaseTaskStore._to_orm`), which is the same
+        value, and `expired` and the retention sweep already rely on it."""
         if not task_ids:
             return None
-        stmt = sa.select(self._tm).where(self._tm.id.in_(list(task_ids)))
+        stmt = sa.select(sa.func.max(self._tm.last_updated)).where(self._tm.id.in_(list(task_ids)))
         async with self._maker() as session:
-            rows = list((await session.execute(stmt)).scalars())
-        stamps = [
-            t.status.timestamp.ToDatetime().replace(tzinfo=UTC)
-            for t in (self._db._from_orm(r) for r in rows)  # noqa: SLF001 - SDK helper, pinned version
-            if t.status.HasField("timestamp")
-        ]
-        return max(stamps, default=None)
+            newest = (await session.execute(stmt)).scalar_one_or_none()
+        return newest.replace(tzinfo=UTC) if newest is not None else None
 
     async def working_for_handle(self, handle: str) -> list[pb.Task]:
         """`WORKING` tasks bound to `handle` (a small set); the caller reads the unread flags."""

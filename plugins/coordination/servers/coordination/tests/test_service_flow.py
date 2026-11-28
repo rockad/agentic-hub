@@ -63,6 +63,62 @@ def test_reoffer_schedule_matches_the_formula_for_n_1_to_5(config):
     assert pending == 1 and wake is False
 
 
+def test_reads_inside_the_window_are_not_offers_and_cannot_stop_the_wakes(config):
+    """B11: three `a2a_inbox` reads in a row leave `offer_count` at 1 and the task wakeable once due."""
+    base = 600
+
+    async def go():
+        async with service_env(config, reoffer_after_s=base, reoffer_max=5) as env:
+            await env.add_session(H_A1)
+            sender, me = local(CARD_B, H_B1), local(CARD_A, H_A1)
+            task = await env.service.send_message(sender, CARD_A, msg("work"), metadata=to_meta(H_A1))
+            counts = []
+            for _ in range(3):
+                await env.service.inbox(me)
+                counts.append((await env.store.get_index(task.id)).offer_count)
+                env.clock.advance(seconds=5)
+            first_window = (await env.store.get_index(task.id)).next_offer_at
+            env.clock.advance(seconds=base)  # past the first window: due again
+            due = await env.service.has_wake_pending(H_A1)
+            await env.service.inbox(me)  # the second real offer
+            return counts, first_window, due, await env.store.get_index(task.id)
+
+    counts, first_window, due, index = run(go())
+    assert counts == [1, 1, 1]
+    assert due is True and index.offer_count == 2
+    assert index.next_offer_at > first_window
+
+
+def test_wake_snapshot_changed_at_moves_on_a_write_and_not_on_a_listing(config):
+    """B4: the snapshot says when the wake set last changed. A listing in `a2a_inbox` is not a change;
+    a question answered on the same task id is."""
+
+    async def go():
+        async with service_env(config, reoffer_after_s=600, reoffer_max=5) as env:
+            await env.add_session(H_A1)
+            sender, me = local(CARD_B, H_B1), local(CARD_A, H_A1)
+            task = await env.service.send_message(sender, CARD_A, msg("work"), metadata=to_meta(H_A1))
+            sent_at = env.clock.now()
+            first = await env.service.wake_snapshot(H_A1)
+            env.clock.advance(seconds=30)
+            await env.service.inbox(me)  # listed: an offer, not a change to the task
+            await env.service.respond(me, task.id, "input_required", text="which one?")
+            env.clock.advance(seconds=30)
+            await env.service.send_message(sender, CARD_A, msg("the blue one", task_id=task.id))
+            answered_at = env.clock.now()
+            second = await env.service.wake_snapshot(H_A1)
+            env.clock.advance(seconds=10)
+            other = await env.service.send_message(sender, CARD_A, msg("later"), metadata=to_meta(H_A1))
+            newest = await env.store.last_changed([task.id, other.id, "no-such-task"])
+            nothing = (await env.store.last_changed([]), await env.store.last_changed(["no-such-task"]))
+            return task, sent_at, first, answered_at, second, env.clock.now(), newest, nothing
+
+    task, sent_at, first, answered_at, second, other_at, newest, nothing = run(go())
+    assert newest == other_at and newest.tzinfo is not None and nothing == (None, None)  # the max, aware UTC
+    assert first.ids == {task.id} and first.changed_at == sent_at
+    assert second.ids == {task.id} and second.changed_at == answered_at  # the same id, a newer change
+
+
 def test_offer_arithmetic_is_the_formula():
     from datetime import UTC, datetime
 
@@ -98,7 +154,7 @@ def test_inbox_lists_in_the_spec_order_and_never_a_held_task(config):
         (card_task.id, "card", "new"),
     ]
     assert inbox.held_for_review == 1 and inbox.pending_total == 2
-    assert [i.offer_count for i in inbox.items] == [1, 1] and [i.offer_count for i in again.items] == [2, 2]
+    assert [i.offer_count for i in inbox.items] == [1, 1] and [i.offer_count for i in again.items] == [1, 1]  # a repeat read is no offer
     # `limit` cuts the list. By now the queued task was claimed by the first call, so both are this
     # session's own and, on a frozen clock, their order is not defined: only the count is.
     assert len(small.items) == 1 and small.items[0].task.id in {own.id, card_task.id}

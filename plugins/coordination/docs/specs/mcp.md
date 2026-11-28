@@ -63,7 +63,7 @@ Results: `structuredContent` and one JSON text block of the same object. A failu
 | tool | as built |
 | --- | --- |
 | `a2a_hello` | spec 4.2. Output as spec. `pending` is `pending_count`; `held_for_review` is the count of held tasks of the card. |
-| `a2a_inbox` | spec 4.3, framed. Lists through `service.inbox`, so each listed task records an offer and a queued card task is claimed. Held tasks are counted only: `held_for_review` plus a constant `held_hint` when it is above 0. |
+| `a2a_inbox` | spec 4.3, framed. Lists through `service.inbox`, so a listed task records an offer only when it is really (re-)offered (never offered, or its window ran out; a repeat read inside the window leaves `offer_count` unchanged, B11) and a queued card task is claimed. Held tasks are counted only: `held_for_review` plus a constant `held_hint` when it is above 0. |
 | `a2a_get` | spec 4.4, framed, with artifacts. `history_length` default 20. [design] The frame has `tasks` with one entry, so every framed result parses the same way. |
 | `a2a_wait` | spec 4.5. See section 6. |
 | `a2a_peers` | spec 4.6, not framed: handle names built by the server and liveness. Ended sessions are not listed, nor is the caller's own handle (it is in `self`) [design]. `listening` comes from the `ListenerView` (none until WAKE). |

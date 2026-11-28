@@ -6,8 +6,9 @@ What it does, in one place, behind the HTTP routes and the notifier the service 
   round end, or whatever ends it first (superseded, key revoked, session ended, shutdown);
 - decides a wake (`try_wake`): the handle must have a wake pending (spec 7.4), no wake of its own
   may be in flight (sent and neither confirmed nor older than 120 s), it must be inside the budget
-  of `A2A_WAKE_BUDGET_PER_H` per rolling hour (spec 7.3), and the anti-loop rule must not have
-  stopped this pending set (spec 7.4);
+  of `A2A_WAKE_BUDGET_PER_H` per rolling hour (spec 7.3), the anti-loop rule must not have
+  stopped this pending set (spec 7.4), and the set must not have been woken for and confirmed
+  within the re-offer window (B4, `reoffer_hold_remaining`);
 - confirms a wake (`confirm`, spec 7.5) when the same handle shows up;
 - answers `/wake/pending` with the count and the `announce` dedupe (spec 7.5).
 
@@ -52,6 +53,7 @@ from coordination.wake.rules import (
     ParkLimiter,
     anti_loop_blocked,
     fingerprint,
+    reoffer_hold_remaining,
 )
 from coordination.wake.store import BUDGET_WINDOW, WakeStore
 from coordination.wake.table import ListenerTable, Parked
@@ -183,6 +185,10 @@ class WakeService:
                     log.warning("wakes stopped for an unconfirmed pending set")  # no handle in the log, as in identity
                 return None
             self._stopped.discard((handle, key))
+            window = min(timedelta(seconds=self._config.reoffer_after_s), BUDGET_WINDOW)
+            held = reoffer_hold_remaining(rows, key, now, window, snapshot.changed_at)
+            if held is not None:
+                return held.total_seconds()  # woken for, confirmed, not yet due for a re-offer (B4)
             count = min(max(snapshot.pending, len(wake_set)), MAX_COUNT)
             if entry.done:
                 return None

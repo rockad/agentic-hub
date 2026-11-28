@@ -304,7 +304,7 @@ def test_inbox_lists_tasks_records_offers_and_never_lists_held(env):
     assert "a2a-coord review" in first.data["held_hint"]
     assert "held body" not in first.text and held.id not in first.text  # counted, never shown
     second = c.call(env.keys.claude, "a2a_inbox")
-    assert second.tasks[0]["offer_count"] == 2  # each listing is one offer
+    assert second.tasks[0]["offer_count"] == 1  # a repeat read inside the offer window is not an offer (B11)
     got = c.call(env.keys.claude, "a2a_get", {"task_id": held.id})
     assert got.is_error and got.data["error"] == "task_not_found"  # the recipient side cannot read it either
 

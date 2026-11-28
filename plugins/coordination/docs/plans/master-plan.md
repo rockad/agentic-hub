@@ -644,7 +644,7 @@ All S1 work lands under `servers/coordination/` unless stated. Keys issued at S1
   - Claude-card test: after a server restart a tool call from a Claude-card key returns the constant "Not bound" error; after `a2a_hello` it works.
   - agy test: after a server restart a `tools/call` from an `antigravity@` key carrying a registered `conversation_id` works without `a2a_hello`; an unknown `conversation_id` is registered per [api 5.4.1][api] (D30).
   - Result frame test: a body containing ANSI escapes, a 100 KiB part and text that claims approval comes back stripped, truncated, flagged and inside `untrusted: true`; the notice is byte-identical to the source constant.
-  - `a2a_inbox` never lists held tasks; it reports only the held count; each listed task increments `offer_count`.
+  - `a2a_inbox` never lists held tasks; it reports only the held count; a listed task increments `offer_count` only when it is really (re-)offered (never offered, or its window ran out; a repeat read inside the window does not).
   - `a2a_respond` rules: `working` on `SUBMITTED` confirms; any other state confirms and moves; `canceled` and `auth_required` not offered; non-bound caller refused.
   - `a2a_send` to own handle refused; `wait_seconds` caps at `A2A_MAX_WAIT_S` (default 50; the text said 240 before decision Z15, 2026-11-15).
   - `a2a_wait` default 30 s and maximum are inside the effective tool timeout recorded by SP2 C8 and A7 (BP8).

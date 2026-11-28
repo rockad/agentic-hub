@@ -618,10 +618,10 @@ def test_a_confirmed_wake_never_trips_the_anti_loop(wk):
         await two_sessions(wk)
         await wk.send(H_CLAUDE, "stuck")
         async with wk.client() as http:
-            for _ in range(6):  # the same set every time, but the session answers each wake
+            for _ in range(6):  # the same set every time, one window apart, and the session answers each wake
                 assert (await wk.settle(wk.listen(http, wk.keys.claude, HS_CLAUDE), 8)).status_code == 200
                 await wk.wake.confirm(H_CLAUDE)
-                wk.clock.advance(seconds=5)
+                wk.clock.advance(seconds=601)  # past the re-offer window: a confirmed wake holds its set until then (B4)
             assert len(await wk.wake_rows(H_CLAUDE)) == 6
 
     run_wake(wk, scenario)
@@ -696,6 +696,7 @@ def test_a_confirmation_after_a_restart_ends_the_streak(wk):
         again = wk.restarted()
         try:
             assert await again.wake.confirm(H_CLAUDE) == 1  # the handle shows up, on the new process
+            again.clock.advance(seconds=601)  # past the re-offer window of the confirmed wake (B4)
             async with again.client() as http:
                 r = await again.settle(again.listen(http, again.keys.claude, HS_CLAUDE), 8)
                 assert r.status_code == 200  # the same set wakes again

@@ -18,7 +18,8 @@ Where each rule of the spec lives:
   `listening` session, then the newest `active` one, else it waits in the card queue; a
   card-routed task whose offer window runs out unconfirmed goes back to the queue, and the first
   session whose `inbox` sees it claims it (an atomic compare-and-set on `task_index.to_handle`).
-- Offers (6.3): see `offers`. Listing a task in `inbox` records an offer.
+- Offers (6.3): see `offers`. Listing a task in `inbox` records an offer only when it is really
+  (re-)offered: never offered, or its window ran out (a repeat read inside the window is idempotent).
 - Visibility (3.3.3): originator or recipient card; a held task is never visible to the recipient
   side; a remote peer sees only its own; `coord.origin = import` is visible to local keys only.
   Enforced in SQL by `CoordTaskStore`, the one place a viewer filter lives.
@@ -474,7 +475,8 @@ class CoordinationService:
 
     async def inbox(self, caller: Caller, *, limit: int = 10, include_followups: bool = True) -> InboxResult:
         """`a2a_inbox` (spec 4.3): this session's `SUBMITTED` tasks, then the card queue, then
-        unread follow-ups. Listing a new task records an offer; listing a queued card task claims
+        unread follow-ups. Listing a new task records an offer only when it is really (re-)offered (`offers.offer_due`:
+        never offered, or its window ran out), so a repeat read is idempotent; listing a queued card task claims
         it first (D29: the first session to call `a2a_inbox` claims it). Held tasks are never
         listed, only counted."""
         handle, card = await self._live_session(caller)
@@ -495,15 +497,22 @@ class CoordinationService:
                 break
             kind = "followup" if task.status.state == S.TASK_STATE_WORKING else "new"
             if kind == "new":
-                n, next_at = offers.after_offer(index.offer_count, now, self._s.reoffer_after_s, self._s.reoffer_max)
-                values: dict[str, Any] = {"offer_count": n, "last_offered_at": now, "next_offer_at": next_at}
+                values: dict[str, Any] = {}
                 expect: dict[str, Any] = {"offer_count": index.offer_count, "hold": None}
+                offered = offers.on_listing(
+                    index.offer_count, index.next_offer_at, now, self._s.reoffer_after_s, self._s.reoffer_max
+                )
+                if offered is not None:
+                    # A real (re-)offer. A listing inside the offer window changes no count (B11).
+                    n, next_at = offered
+                    values.update({"offer_count": n, "last_offered_at": now, "next_offer_at": next_at})
+                    index = replace(index, offer_count=n, last_offered_at=now, next_offer_at=next_at)
                 if index.to_handle is None:
                     values["to_handle"] = handle  # the claim
                     expect["to_handle"] = None
-                if not await self._store.update_index(task.id, values, expect=expect):
+                    index = replace(index, to_handle=handle)
+                if values and not await self._store.update_index(task.id, values, expect=expect):
                     continue  # another session claimed it or recorded the offer first
-                index = replace(index, offer_count=n, last_offered_at=now, next_offer_at=next_at, to_handle=handle)
             items.append(
                 InboxItem(
                     task=await self._view(task, index),
@@ -591,7 +600,8 @@ class CoordinationService:
                     handle, card, self._clock.now(), self._s.reoffer_max, include_queued=include_queued
                 )
             )
-        return WakeSnapshot(frozenset(ids), counts.own_submitted + counts.queued_card + len(unread))
+        changed_at = await self._store.last_changed(ids) if ids else None
+        return WakeSnapshot(frozenset(ids), counts.own_submitted + counts.queued_card + len(unread), changed_at)
 
     async def wake_pending_set(self, handle: str) -> frozenset[str]:
         """The ids of the tasks that make a wake pending for `handle` (see `wake_snapshot`)."""

@@ -142,10 +142,15 @@ class InboxResult:
 @dataclass(frozen=True)
 class WakeSnapshot:
     """What one wake decision needs (S1-WAKE): the ids of the tasks that make a wake pending (empty:
-    nothing is wakeable) and the pending count. Ids and a number only, never content."""
+    nothing is wakeable), the pending count and when the set last changed. Ids, a number and a
+    time only, never content."""
 
     ids: frozenset[str]
     pending: int
+    #: The newest time any task in `ids` was written (a new task, a question answered, a follow-up).
+    #: A confirmed wake older than this was for an earlier state of the set, so it holds nothing (B4).
+    #: None: not known, or `ids` is empty.
+    changed_at: datetime | None = None
 
 
 @dataclass(frozen=True)

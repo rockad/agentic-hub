@@ -1077,7 +1077,7 @@ Trust rules, all enforced by the server and not by the model:
 
 Offered until confirmed [D10, with the schedule as design]:
 
-- "Offered": the server has listed the task in `a2a_inbox` for a bound session. State stays `SUBMITTED`.
+- "Offered": the server has listed the task in `a2a_inbox` for a bound session and the listing was a real (re-)offer: the task had not been offered, or its `next_offer_at` had passed. A repeat read inside the window is not an offer and does not change `offer_count`. State stays `SUBMITTED`.
 - "Confirmed": `SUBMITTED` to `WORKING` through `a2a_respond`. Only a tool call confirms. Reading is not confirmation.
 - Unconfirmed tasks are re-offered. `next_offer_at` after the n-th offer is `last_offered_at + A2A_REOFFER_AFTER_S * 3^(n-1)`. A re-offer means the task becomes wakeable again (7.4) and stays in every `a2a_inbox` result.
 - After `A2A_REOFFER_MAX` offers the task stops causing wakes. It stays `SUBMITTED`, stays in the inbox and in the pending count, and shows as a stale offer in the admin `status` view.
@@ -1161,6 +1161,8 @@ A handle has a wake pending when at least one of these holds:
 Held tasks, orphaned tasks and expired tasks are never wakeable.
 
 Anti-loop rule: after three consecutive wakes of a handle that were not confirmed (7.5) for the same pending set, wakes for that set stop until the set changes or one hour passes.
+
+Re-offer hold: a pending set that was woken for, with the wake confirmed, is not woken for again until `A2A_REOFFER_AFTER_S` after that wake (a set that changed after that wake, whether by a new task or by a write to a task already in it, such as a question answered or a further follow-up, is not held and wakes at once), so the woken turn's re-armed listener is not released a second time for a task it has not listed yet.
 
 ### 7.5 Wake confirmation and the pending-count endpoint
 

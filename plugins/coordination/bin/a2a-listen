@@ -25,6 +25,9 @@
 # Configuration (environment, all optional; A2A_SERVER_URL, A2A_KEY_FILE and A2A_CARD may also be set
 # in ${XDG_CONFIG_HOME:-~/.config}/a2a-coord/settings as KEY=value lines, read by bin/a2a-lib.sh, the
 # environment wins):
+#   A2A_LISTEN_BACKGROUND  exactly 1 lets a background session (CLAUDE_CODE_SESSION_ATTENDED=0) run
+#                       the listener (decision Z24); any other value keeps the guard. Also read from
+#                       the settings file; an environment value that is not empty wins over it
 #   A2A_SERVER_URL      default http://127.0.0.1:8120
 #   A2A_KEY_FILE        default ~/.config/a2a-coord/keys/claude-code.key, falling back to
 #                       ~/.config/a2a-coord/api-key (first line is the key, decision D34)
@@ -133,9 +136,15 @@ esac
 
 # ---- guards ------------------------------------------------------------------------------------
 
+# Decision Z24: the exact value A2A_LISTEN_BACKGROUND=1 (environment or settings file) lets a
+# background session run the listener; any other value, or none, keeps the guard.
 if [ "${CLAUDE_CODE_SESSION_ATTENDED:-}" = "0" ]; then
-  log "guard: CLAUDE_CODE_SESSION_ATTENDED=0 (a non-interactive or background session), exit 0"
-  exit 0
+  if [ "${A2A_LISTEN_BACKGROUND:-}" = "1" ]; then
+    log "background session: A2A_LISTEN_BACKGROUND=1, the attended guard does not apply"
+  else
+    log "guard: CLAUDE_CODE_SESSION_ATTENDED=0 (a non-interactive or background session), exit 0"
+    exit 0
+  fi
 fi
 
 case $event in

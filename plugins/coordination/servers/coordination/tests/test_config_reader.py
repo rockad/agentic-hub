@@ -353,6 +353,32 @@ def test_it_runs_no_external_command(tmp_path):
     assert (rc, err) == (0, "") and values["A2A_CARD"] == "claude-code@box"
 
 
+def _sub(base: Path, i: int) -> Path:
+    path = base / f"c{i}"
+    path.mkdir()
+    return path
+
+
+BG_DRIVER = '. "$1"\na2a_load_config\nif [ "${A2A_LISTEN_BACKGROUND+x}" ]; then echo "A2A_LISTEN_BACKGROUND=<$A2A_LISTEN_BACKGROUND>"; else echo "A2A_LISTEN_BACKGROUND unset"; fi\n'
+
+
+def test_a2a_listen_background_is_a_setting_read_like_the_others(tmp_path):
+    """Decision Z24: the lib carries the value (the Claude scripts act only on exactly 1); the
+    environment wins when set and not empty; an empty or missing line leaves it unset."""
+    cases = [
+        (lines("A2A_LISTEN_BACKGROUND=1"), {}, "1"),
+        (lines("A2A_LISTEN_BACKGROUND=true"), {}, "true"),  # carried as is: only the scripts decide
+        (lines("A2A_LISTEN_BACKGROUND=1"), {"A2A_LISTEN_BACKGROUND": "0"}, "0"),
+        (lines("A2A_LISTEN_BACKGROUND=1"), {"A2A_LISTEN_BACKGROUND": ""}, "1"),
+        (lines("A2A_LISTEN_BACKGROUND="), {}, None),
+        (lines("export A2A_LISTEN_BACKGROUND=1"), {}, None),
+    ]
+    for i, (content, env, want) in enumerate(cases):
+        out, err, rc, values = run_lib(_sub(tmp_path, i), content, env=env, driver=BG_DRIVER)
+        assert (rc, err) == (0, "")
+        assert values["A2A_LISTEN_BACKGROUND"] == want, (content, env)
+
+
 def test_it_leaves_no_variable_behind_but_the_five_names(tmp_path):
     driver = '. "$1"\na2a_load_config\nset | while IFS= read -r l; do case $l in a2a_cfg_*) echo "LEFT $l";; esac; done\necho end\n'
     out, _e, _rc, _v = run_lib(tmp_path, lines("A2A_CARD=claude-code@box"), driver=driver)

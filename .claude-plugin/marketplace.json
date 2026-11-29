@@ -52,7 +52,7 @@
       "name": "coordination",
       "source": "./plugins/coordination",
       "description": "A2A coordination for side-by-side Claude Code and Antigravity sessions: session registration, idle wake and pending counts",
-      "version": "0.2.0"
+      "version": "0.2.1"
     },
     {
       "name": "clarify",

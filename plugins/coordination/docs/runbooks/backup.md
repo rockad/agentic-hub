@@ -6,8 +6,8 @@ Stream S1-BKP of the implementation plan (decision 37; round-2 R4 to R6; round-3
 
 ## What is backed up
 
-- **The dump is the backup.** A nightly `pg_dump -Fc` (custom format) of the whole `coordination` database: every schema and table, one consistent snapshot, taken by the sidecar container `dump` as the read-only role `dump_ro`.
-- **Loss window: up to about one day.** The dump runs once a night (default 02:00 in the sidecar's time zone), so a failure just before the next dump loses what was written since the previous one. WAL archiving and point-in-time restore are not adopted.
+- **The dump is the backup.** A `pg_dump -Fc` (custom format) of the whole `coordination` database: every schema and table, one consistent snapshot, taken by the sidecar container `dump` as the read-only role `dump_ro`. The sidecar runs it nightly (`loop` mode, for an always-on host) or on demand (`once` mode). On `<workstation>` there is **no nightly loop** (decision Z29, 2026-11-29): dumps are taken by hand with `once`, and `a2a-coord status` shows the age of the last one.
+- **Loss window: up to about one day with the nightly loop** (default 02:00 in the sidecar's time zone), so a failure just before the next dump loses what was written since the previous one; with dumps on demand it is everything since your last dump. WAL archiving and point-in-time restore are not adopted.
 - **A copy of the Postgres data directory is not a backup.** Copying the `a2a-pgdata` volume (or `/var/lib/postgresql/data`) from a running container gives a torn, possibly unrestorable copy. Only the dump files count.
 - **The `a2a-data` volume is out of backup scope.** It holds go-live import run artefacts only (`/data/imports/<run_id>/`), not the database.
 - **Not in the dump:** the secret files, the compose project, the images. Those come from the host (secrets directory) and the repo.
@@ -38,9 +38,9 @@ docker compose exec coordination cat /var/lib/a2a-backup/last_ok
 
 - The `dump` service has `profiles: ["backup"]`. A plain `docker compose up` does not start it and does not need the file `pg_dump_password` (S1 dev on `<workstation>`).
 - On `<storage-host>` the stack runs with `COMPOSE_PROFILES=backup` (S2-DEPLOY). **A mis-set profile means backups silently off.** It shows up as `dump_age_h` null or stale (below).
-- Prerequisites for the sidecar: the secret file `pg_dump_password` exists (see the server README), and `a2a-coord db init-dump-role` has been run against the running Postgres.
+- Prerequisites for the sidecar: the secret file `pg_dump_password` exists ([`setup.md`](setup.md) section 5), and `a2a-coord db init-dump-role` has been run against the running Postgres ([`setup.md`](setup.md) section 8; the role and secret were created on `<workstation>` on 2026-11-29 [reported by the PM]).
 - Settings (all optional): `A2A_DUMP_DIR` (host directory), `A2A_TZ` (time zone of the nightly time, default `UTC`), `A2A_BACKUP_AT` (`HH:MM`, default `02:00`), `A2A_UID` / `A2A_GID` (as for the server: the owner of the 0600 secret file; rootless Docker `0` and `0`).
-- One dump right now, for a test or before an upgrade: `docker compose --profile backup run --rm dump once`.
+- One dump right now (the routine on `<workstation>`, a test, or before an upgrade): `docker compose --profile backup run --rm --no-deps dump once`. `--no-deps` leaves the running Postgres untouched; `A2A_UID` and `A2A_GID` must be the stack's own. [verified 2026-11-29 by the PM: the command wrote a dump and `last_ok` on the running stack.]
 - The sidecar's modes: `loop` (the service's default command: wait for the next 02:00, dump, prune, repeat; a failed dump logs an `ERROR` line and the loop continues), `once` (one dump, exit non-zero on failure, never prunes), `prune` (retention only).
 
 ## What a dump does and what failure looks like
@@ -57,7 +57,7 @@ A failed dump, or a file that fails the verification, removes the partial file, 
 The server derives `dump_age_h` from `last_ok` (`coordination.backup_status`); `a2a-coord status` prints it on its `backup:` line (the HTTP `POST /status` for the status client carries it too, and logs a warning when it is stale). [verified 2026-11-24: `null` before the first dump, `0.0` right after one.] A number is the age of the last good dump in hours.
 
 - **`null`**: no good dump yet (file absent, empty or unreadable). Expected before the first dump. After that, it means the profile is not on, `init-dump-role` was not run, or the secret is wrong. Check `docker compose logs dump`.
-- **Up to 36**: healthy for a nightly dump.
+- **Up to 36**: healthy for a nightly dump. With no nightly loop (Z29) the number only grows until the next dump by hand, so a value above 36 is then expected and `expose check` fails `backup_dump_fresh` until you dump again.
 - **Above 36: stale.** One night was missed. Look at `docker compose logs dump` for `ERROR` lines.
 - `null` is unknown, not stale; a status display must show it on its own.
 
@@ -83,7 +83,7 @@ docker run -d --name a2a-restore-scratch --network none -e POSTGRES_USER=coordin
 # wait until the log shows "ready to accept connections" twice (the init run, then the real start)
 DUMP=a2a-<UTC timestamp>.dump
 docker exec -i a2a-restore-scratch pg_restore -U coordination -d coordination --exit-on-error < "${A2A_DUMP_DIR:-$HOME/.local/share/a2a-coord/dumps}/$DUMP"
-docker exec a2a-restore-scratch psql -U coordination -d coordination -c '\dt'   # the 14 tables of schema v4; compare counts, for example SELECT count(*) FROM api_keys
+docker exec a2a-restore-scratch psql -U coordination -d coordination -c '\dt'   # 14 tables (the same at schema v7, verified 2026-11-29 by the PM on a dump of the running stack); compare counts, for example SELECT count(*) FROM api_keys
 docker rm -f a2a-restore-scratch
 ```
 
@@ -105,13 +105,13 @@ An upgrade is deliberate: take a dump, change the pinned image and the sidecar's
 
 1. Put a new value in `pg_dump_password` (mode 0600, different from `a2a_db_password`), for example `(umask 077; openssl rand -hex 32 | tr -d '\n' > "${A2A_SECRETS_DIR:-$HOME/.config/a2a-coord/secrets}/pg_dump_password")`, and check with `ls -l` that the file is 64 bytes, mode 0600 and just written: `init-dump-role` prints "role ready" for whatever the file holds.
 2. Run `a2a-coord db init-dump-role` again (it sets the role's password from the file; the old password stops working).
-3. Restart the sidecar so it reads the file again: `docker compose --profile backup restart dump` (a one-off `run --rm dump once` always reads the current file).
+3. Restart the sidecar so it reads the file again: `docker compose --profile backup restart dump` (a one-off `run --rm --no-deps dump once` always reads the current file).
 
 The value is never put in an argument, an environment variable or a log by either step.
 
 ## The second restic job (USER-INSTALLED in S2-DEPLOY)
 
-**This section is text only.** S1-BKP does not install anything on `<storage-host>`, and the installer never edits its crontab. The user installs the script and the crontab line in S2-DEPLOY and checks there, read-only, that the job collects the dump directory; the label of that check (verified or not) is recorded in S2-DEPLOY. It is a new job beside the existing knowledge-archive job (05:30), not an addition to it.
+**This section is text and a reference script.** S1-BKP does not install anything on `<storage-host>`, and nothing in this repository edits its crontab (the old installer is gone, Z20 to Z22). Decision Z29 (2026-11-29) defers the job: it waits for a restic repository and a 0600 password file that the user creates, at S1-GATE or before any data that cannot be regenerated. The user installs the script and the crontab line in S2-DEPLOY and checks there, read-only, that the job collects the dump directory; the label of that check (verified or not) is recorded in S2-DEPLOY. It is a new job beside the existing knowledge-archive job (05:30), not an addition to it.
 
 Values (placeholders; the real ones are filled in by the user on `<storage-host>`):
 

@@ -14,9 +14,9 @@ Labels used in this guide:
 - One Docker Compose project with two services and, optionally, a third:
   - `postgres`: the database. No published port, password from a secret file.
   - `coordination`: the server. One Python process, port 8120 on host loopback (`127.0.0.1`) only.
-  - `dump`: the nightly backup sidecar, in the compose profile `backup`. Off unless you ask for it.
-- Two plugin installs, one per harness, from the remote `main` of `rockad/agentic-hub`. The plugin brings the hook scripts; it does not carry a key.
-- Two small files of your own outside the repo: a key file per harness, and an optional settings file.
+  - `dump`: the backup sidecar, in the compose profile `backup`. Off unless you ask for it. It can run a nightly loop (an always-on host) or take one dump on demand with `once` (this workstation has no nightly loop, decision Z29; [`operations.md`](operations.md) section 5).
+- Two plugin installs, one per harness, from the remote `main` of `rockad/agentic-hub`. The plugin brings the hook scripts, the Claude MCP entry and its key helper (`bin/a2a-mcp-headers`); it does not carry a key. There is no installer command any more: the plugin installs replaced `a2a-coord install` (decisions Z20 to Z22), and `bin/a2a-doctor` checks the result.
+- Small files of your own outside the repo: a key file per harness (`~/.config/a2a-coord/keys/<harness>.key`) and an optional settings file (`~/.config/a2a-coord/settings`).
 
 Nothing here starts, drives or wraps `claude` or `agy`. Sessions talk to the server over HTTP; the server never launches a harness.
 
@@ -145,7 +145,7 @@ curl -fsS http://127.0.0.1:8120/healthz  # {"ok":true}
 docker compose exec -T coordination a2a-coord status
 ```
 
-`status` on a fresh stack shows `stage s1, env dev`, zero sessions, `schema: coordination v4` (the number grows with migrations) and `backup: last good dump null h ago` [verified 2026-11-24]. `null` is "unknown", expected before the first dump.
+`status` on a fresh stack shows `stage s1, env dev`, zero sessions, a `schema: coordination v<N>` line (the number grows with migrations; v4 in the walk-through of 2026-11-24, v7 on the 0.2.4 stack read on 2026-11-29) and `backup: last good dump null h ago` [verified 2026-11-24]. Since server 0.2.4 the first line is `version: coordination <version>` (B22), which tells a rebuilt server from an old one [verified 2026-11-29, read-only on the running stack: `version: coordination 0.2.4`, `schema: coordination v7`]. `null` is "unknown", expected before the first dump.
 
 If the server container does not become healthy, read its log: `docker compose logs coordination`. A start-up check that fails prints one line starting `coordination:` that names the variable and never a secret [verified, `tests/test_auth_startup.py`].
 
@@ -185,16 +185,20 @@ claude plugin install coordination@agentic-hub
 
 [unverified: `claude` was not run in this stream. The commands are the ones in the plugin README and printed by `a2a-doctor`.] The plugin installs from the remote `main`, never from a copied or symlinked folder.
 
-Then the key, which the hooks read from a file:
+Then the key, which both the hooks and the MCP entry read from one file (decision Z22, [`../specs/harness-keys.md`](../specs/harness-keys.md)):
 
 ```sh
-install -d -m 700 ~/.config/a2a-coord
-(umask 077; : > ~/.config/a2a-coord/api-key)
-${EDITOR:-vi} ~/.config/a2a-coord/api-key       # one line: the claude-code@<machine> key, nothing else
+install -d -m 700 ~/.config/a2a-coord/keys
+(umask 077; : > ~/.config/a2a-coord/keys/claude-code.key)
+${EDITOR:-vi} ~/.config/a2a-coord/keys/claude-code.key       # one line: the claude-code@<machine> key, nothing else
 ```
 
-- The file is `~/.config/a2a-coord/api-key`, one line (the key), mode 0600.
-- The MCP entry of the plugin sends `Authorization: Bearer ${A2A_API_KEY}`, and Claude Code expands that from the environment. This line holds no secret, so it may live in a shell profile (including a chezmoi-managed one): `export A2A_API_KEY="$(cat "$HOME/.config/a2a-coord/api-key")"`. Start `claude` from a shell that has it. Without it the `a2a_` tools answer 401, and the registration hook says so at session start. A Claude Code started from a desktop launcher or an IDE does not have your shell's variable; the hooks still work (they read the file) but the `a2a_` tools do not [unverified, a live check, see [`../specs/claude-hooks.md`](../specs/claude-hooks.md) section 9, L4].
+- The file is `~/.config/a2a-coord/keys/claude-code.key`, one line (the key), mode 0600, in a directory of mode 0700. Override the path with `A2A_KEY_FILE` in the settings file (section 11), not in the shell: Claude Code strips credential-named variables when it runs the helper.
+- The plugin's MCP entry (`claude/mcp.json`) takes its header from a `headersHelper`, `bin/a2a-mcp-headers`, which prints `{"Authorization":"Bearer <key>"}` from that same file. Claude has no second copy of its key. **There is no `A2A_API_KEY` to export, nothing reads it, and nothing needs a shell profile line.** A Claude Code started from a desktop launcher or an IDE needs nothing from your shell [reported: a `headersHelper` that read a key file delivered its header and a real `a2a_hello` bound with no `A2A_API_KEY` in the environment, Claude Code 2.1.331, 2026-11-24; a GUI launch is not recorded, [`s1-gate-live-checklist.md`](s1-gate-live-checklist.md) G5b].
+- Rotating: write the new key to the same file. The hooks read it on their next call and the helper runs again at connect and after a 401, with no restart [by the harness-keys spec; the helper's behaviour is pinned by `tests/test_mcp_headers.py`].
+- The old file `~/.config/a2a-coord/api-key` is still read for one release when `keys/claude-code.key` is missing, and `a2a-doctor` warns and prints the migration commands. New installs do not create it.
+- First use in each Claude Code session (B17): the `a2a_*` tools are deferred tools there, so call ToolSearch once (for example `select:mcp__plugin_coordination_a2a-coord__a2a_hello,mcp__plugin_coordination_a2a-coord__a2a_inbox,mcp__plugin_coordination_a2a-coord__a2a_peers`, or search for `a2a`) before the first `a2a_` call; a direct call fails until the schemas are loaded [reported, field test 2026-11-28 and 2026-11-29; the plugin cannot change it].
+- A resumed or background session must call `a2a_hello` (with `name=` when it has no handle line) once before the other `a2a_` tools work, because its MCP session is new and unbound (B23) [reported, field test; the "Not bound. Call a2a_hello." answer is pinned by `tests/test_mcp_transport.py`, see [`../specs/mcp.md`](../specs/mcp.md) section 3].
 
 ## 11. Install the plugin in agy, and the settings file
 
@@ -202,9 +206,17 @@ ${EDITOR:-vi} ~/.config/a2a-coord/api-key       # one line: the claude-code@<mac
 agy plugin install https://github.com/rockad/agentic-hub/tree/main/plugins/coordination
 ```
 
-[unverified: `agy` was not run, and installing from a GitHub tree URL has never been run; a local-path install was verified by the A8c spike. See the plugin README.]
+[`agy` was not run in this stream. The user installed the plugin in agy from `main` on 2026-11-29 (installed 0.2.3, the `a2a-wake` skill present, the copy's doctor 0 FAIL) [reported by the PM, verified from disk]; `agy plugin validate --strict` on current `main` is still open. See the plugin README.]
 
-agy's plugin brings the hooks but **no MCP entry and no key**: agy does not expand environment variables in a plugin's MCP config. You add one entry to your global agy MCP file, `~/.gemini/config/mcp_config.json`, by hand, with the `antigravity@<machine>` key as a literal header. Merge this into the existing `mcpServers` object (do not replace the file):
+agy's plugin brings the hooks and the skill `a2a-wake`, but **no MCP entry and no key**: agy does not expand environment variables in a plugin's MCP config. You do two things by hand. First the key file for the hooks, same shape as Claude's:
+
+```sh
+install -d -m 700 ~/.config/a2a-coord/keys
+(umask 077; : > ~/.config/a2a-coord/keys/antigravity.key)
+${EDITOR:-vi} ~/.config/a2a-coord/keys/antigravity.key       # one line: the antigravity@<machine> key, nothing else
+```
+
+Then one entry in your global agy MCP file, `~/.gemini/config/mcp_config.json`, with the same key as a literal header. Merge this into the existing `mcpServers` object (do not replace the file):
 
 ```json
 {
@@ -224,22 +236,31 @@ agy's plugin brings the hooks but **no MCP entry and no key**: agy does not expa
 chmod 600 ~/.gemini/config/mcp_config.json
 ```
 
-- The agy hooks read the key from the first `a2ak_` token in that same file. Keep the file out of any dotfiles repository and out of chezmoi.
+- The agy hooks and the doctor read `~/.config/a2a-coord/keys/antigravity.key`. The literal in `mcp_config.json` is a **documented second copy** of the same key, because agy's MCP client takes only a literal header: `a2a-doctor` hash-compares the two without printing either, and warns when they differ. When you rotate the key, replace both inside the grace window ([`operations.md`](operations.md) section 11). For one release, a missing key file falls back to the first `a2ak_` token in `mcp_config.json`, with a doctor warning.
+- Keep both files out of any dotfiles repository and out of chezmoi.
 - The entry is outside the plugin, so `agy plugin uninstall` does not remove it.
 - `"type": "http"` in a global `mcp_config.json` was not verified against agy (the spikes verified `url` and `headers`). [unverified]
 
-The **settings file** is optional and holds no secret: `~/.config/a2a-coord/settings`, plain `KEY=value` lines, mode 0600, read by the hooks and by `a2a-doctor`. Only five names are read:
+The **settings file** is optional and holds no secret: `~/.config/a2a-coord/settings`, plain `KEY=value` lines (read line by line, never sourced), mode 0600, read by the hooks and by `a2a-doctor`. Only six names are read:
 
 ```sh
 A2A_SERVER_URL=http://127.0.0.1:8120
 A2A_CARD=claude-code@<machine>
 A2A_AGY_CARD=antigravity@<machine>
-A2A_KEY_FILE=/home/user/.config/a2a-coord/api-key
-A2A_AGY_KEY_FILE=/home/user/.gemini/config/mcp_config.json
+A2A_KEY_FILE=/home/user/.config/a2a-coord/keys/claude-code.key
+A2A_AGY_KEY_FILE=/home/user/.config/a2a-coord/keys/antigravity.key
+# optional, off by default (Z24): let a background Claude session run the listener
+# A2A_LISTEN_BACKGROUND=1
 ```
 
-- Use absolute paths; `~` and `$HOME` are not expanded. Set `A2A_CARD` and `A2A_AGY_CARD` only when your card names differ from the host-name default of section 4.
+- Use absolute paths; `~` and `$HOME` are not expanded. Set `A2A_CARD` and `A2A_AGY_CARD` only when your card names differ from the host-name default of section 4. Set `A2A_KEY_FILE` and `A2A_AGY_KEY_FILE` only to move a key file away from the canonical path shown.
 - It is not `~/.config/a2a-coord/config/`; that is the cards directory of section 6.
+- `A2A_LISTEN_BACKGROUND=1` is read from the environment or this file, and only the exact value `1` counts. A line here covers every non-interactive Claude run of your user (`claude -p`, SDK, cron, CI), not only background jobs; prefer the environment of one session ([`../specs/claude-hooks.md`](../specs/claude-hooks.md) section 4, "Background listener").
+
+Two opt-in wakes, both off by default and not needed for the first exchange:
+
+- **agy idle wake (Z23).** An agy session is woken while idle only when you ask it to arm the listener (skill `a2a-wake`, which runs `bin/a2a-agy-listen` as a background command of that session). `a2a_wake_off` switches it off ([`../specs/agy-hooks.md`](../specs/agy-hooks.md) section 11). Without it agy sees a pending task at its next model call, at session start and on `a2a_wait`.
+- **Background Claude sessions (Z24).** With `A2A_LISTEN_BACKGROUND=1` in the environment of `claude --bg`, such a session registers and is woken like an attended one. The live check of the real listener in a background job is still open ([`s1-gate-live-checklist.md`](s1-gate-live-checklist.md) L8).
 
 ## 12. Verify with `a2a-doctor`
 
@@ -250,9 +271,9 @@ bin/a2a-doctor              # every check
 bin/a2a-doctor --no-network # skip the server section
 ```
 
-It ends with `a2a-doctor: N FAIL, M WARN`. Exit status 0 when there is no FAIL, 1 when there is at least one, 2 for a usage error. A healthy install ends `0 FAIL, 0 WARN` [verified 2026-11-24: with a temporary `HOME` holding the key file, the settings file and an agy file, against the throwaway stack, plus `A2A_API_KEY` exported].
+It ends with `a2a-doctor: N FAIL, M WARN`. Exit status 0 when there is no FAIL, 1 when there is at least one, 2 for a usage error. A healthy install ends `0 FAIL, 0 WARN` [verified 2026-11-24 with the layout of that date: a temporary `HOME` holding the key file, the settings file and an agy file, against the throwaway stack. Since Z22 the layout is the one of sections 10 and 11 and `A2A_API_KEY` is neither needed nor checked; the install-commands, plugin-files, settings and harness sections were read again on 2026-11-29 with a temporary `HOME` and `--no-network`].
 
-The server section registers a probe session per key (`doctor-<pid>`) and ends it again; the server records both in its audit trail. A fresh stack with a probe shows `sessions: ... ended` counts in `a2a-coord status` afterwards [verified 2026-11-24].
+The server section registers a probe session per key (`doctor-<pid>`) and ends it again; the server records both in its audit trail. A fresh stack with a probe shows `ended` counts in the `sessions:` line of `a2a-coord status` afterwards [verified 2026-11-24].
 
 ### 12.1 What each line means and how to fix it
 
@@ -263,13 +284,18 @@ The server section registers a probe session per key (`doctor-<pid>`) and ends i
 | `WARN config directory ... mode 755 is wider than 700` | `~/.config/a2a-coord` is readable by others | `chmod 700 ~/.config/a2a-coord` [verified 2026-11-24 that this WARN appears for a mode-755 directory; the `chmod` fix itself was not run] |
 | `WARN settings file ... mode` | The settings file is wider than 0600, or you do not own it (the hooks ignore a file you do not own) | `chmod 600` it, or recreate it as yourself |
 | `FAIL settings ... is a directory` | A directory sits at the settings path | Remove it; the file is `settings`, not `config` |
-| `FAIL Claude key file ... is missing` | No `~/.config/a2a-coord/api-key` | Create it (section 10) [verified 2026-11-24] |
-| `WARN Claude key file ... mode` | Mode wider than 0600 | `chmod 600` it |
-| `FAIL ... does not look like an a2a key` | First line is empty, has a space, quote or CR, or is not `a2ak_...` | Rewrite the file with the key only; the line is not printed |
-| `WARN A2A_API_KEY is not set in this shell` | The MCP header of Claude Code needs it | Export it from the key file (section 10), restart Claude Code [verified 2026-11-24] |
+| `FAIL claude-code canonical key file ... is missing` (or `antigravity`) | No `~/.config/a2a-coord/keys/<harness>.key` and no fallback | Create it (sections 10 and 11) [verified 2026-11-29: temporary `HOME`, `--no-network`] |
+| `WARN ... canonical key file ... is missing; using one-release fallback ...` | Only the old `~/.config/a2a-coord/api-key` (Claude) or the literal in `mcp_config.json` (agy) exists | Run the migration commands the doctor prints, or [`../specs/harness-keys.md`](../specs/harness-keys.md) section 9 |
+| `WARN ... keys directory ... mode ... is wider than 700` | `~/.config/a2a-coord/keys` is readable by others | `chmod 700 ~/.config/a2a-coord/keys` |
+| `WARN ... key file ... mode` | Mode wider than 0600 | `chmod 600` it |
+| `FAIL ... first line does not look like an a2a key` or `... has more than one line` | First line is empty, has a space, quote or CR, is not `a2ak_...`, or the file holds a second line | Rewrite the file with the key only; the line is not printed |
+| `FAIL claude/mcp.json does not declare headersHelper ...`, `FAIL bin/a2a-mcp-headers is missing` or `is not executable` | The plugin copy is broken | Reinstall the plugin from `main` |
+| `WARN bin/a2a-mcp-headers is executable but mode ... is not 0755` | A group-writable copy (mode 775 was seen on the agy install of 2026-11-29) | Harmless; `chmod 755` it if you want a clean run [reported by the PM] |
+| `WARN A2A_KEY_FILE is set in the shell environment without matching ~/.config/a2a-coord/settings` | Claude Code strips `*KEY*` variables from the helper, so a shell-only override does not reach it | Put the `A2A_KEY_FILE` line in the settings file |
 | `WARN agy entry not set up` | No `a2a-coord` entry in the agy file | Add the snippet of section 11 [verified 2026-11-24] |
 | `FAIL ... has an a2a-coord entry but no a2ak_ key`, or the placeholder `a2ak_REPLACE_WITH_YOUR_KEY` | The snippet was pasted without a key | Put the `antigravity@<machine>` key in the header |
 | `WARN agy entry url is not <server url>/mcp` | The entry points elsewhere | Fix the `url` to the server URL plus `/mcp` |
+| `WARN antigravity key file and mcp_config.json literal differ` | The hooks and the MCP entry hold different keys (a half-done rotation): one works and the other answers 401 | Copy the current key to both places |
 | `WARN` orphan `~/.gemini/config/plugins/coordination/mcp_config.json`, or another `a2a-` server | Leftovers from the older install layout | Delete the old file by hand; the doctor never does |
 | `FAIL GET <url>/healthz: no answer` | The server is not running, or the URL is wrong | `docker compose ps`; `docker compose up -d`; check `A2A_SERVER_URL` [verified 2026-11-24] |
 | `FAIL Claude registration failed with status 421` (or agy) | The server refused the `Host` header | Use the default port 8120, or set `A2A_ALLOWED_HOSTS` in an override file (note: before `s2` only loopback hosts are allowed; at `s2` loopback or `*.ts.net`) [verified 2026-11-24] |

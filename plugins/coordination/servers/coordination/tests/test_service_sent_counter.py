@@ -32,6 +32,11 @@ async def sent_task(env, *, to: str = H_B1, sender=None, text: str = "work") -> 
     return await env.service.send_message(sender, to.split("/", 1)[0], msg(text), metadata=to_meta(to))
 
 
+async def answered(env, handle: str) -> int:
+    """The count half of `sent_counter` (the number of answered, unread tasks `handle` sent)."""
+    return (await env.service.sent_counter(handle)).count
+
+
 async def setup(env) -> None:
     for handle in (H_A1, H_A2, H_B1):
         await env.add_session(handle)
@@ -43,14 +48,14 @@ def test_an_answer_counts_once_for_the_sender_and_only_for_the_sender(config, st
         async with service_env(config) as env:
             await setup(env)
             task = await sent_task(env)
-            before = await env.service.sent_answered_count(H_A1)
+            before = await answered(env, H_A1)
             await env.service.respond(local(CARD_B, H_B1), task.id, state, text="answer")
             return (
                 before,
-                await env.service.sent_answered_count(H_A1),
-                await env.service.sent_answered_count(H_A1),  # asking again changes nothing
-                await env.service.sent_answered_count(H_B1),  # the recipient sent nothing
-                await env.service.sent_answered_count(H_A2),  # a sibling of the same card did not send it
+                await answered(env, H_A1),
+                await answered(env, H_A1),  # asking again changes nothing
+                await answered(env, H_B1),  # the recipient sent nothing
+                await answered(env, H_A2),  # a sibling of the same card did not send it
             )
 
     before, first, again, recipient, sibling = run(go())
@@ -62,11 +67,11 @@ def test_working_and_submitted_are_not_an_answer(config):
         async with service_env(config) as env:
             await setup(env)
             task = await sent_task(env)
-            submitted = await env.service.sent_answered_count(H_A1)
+            submitted = await answered(env, H_A1)
             await env.service.respond(local(CARD_B, H_B1), task.id, "working")
-            working = await env.service.sent_answered_count(H_A1)
+            working = await answered(env, H_A1)
             await env.service.respond(local(CARD_B, H_B1), task.id, "working", text="progress")
-            return submitted, working, await env.service.sent_answered_count(H_A1)
+            return submitted, working, await answered(env, H_A1)
 
     assert run(go()) == (0, 0, 0)
 
@@ -79,7 +84,7 @@ def test_several_tasks_count_one_each(config):
                 task = await sent_task(env, text=f"t{i}")
                 await env.service.respond(local(CARD_B, H_B1), task.id, state)
             await sent_task(env, text="still open")
-            return await env.service.sent_answered_count(H_A1)
+            return await answered(env, H_A1)
 
     assert run(go()) == 3
 
@@ -91,9 +96,9 @@ def test_a_cancel_by_another_session_counts_and_a_cancel_by_the_sender_does_not(
             mine = await sent_task(env, text="mine")
             theirs = await sent_task(env, text="theirs")
             await env.service.cancel_task(local(CARD_A, H_A1), mine.id)
-            after_own = await env.service.sent_answered_count(H_A1)
+            after_own = await answered(env, H_A1)
             await env.service.cancel_task(local(CARD_A, H_A2), theirs.id)  # a sibling: same card, same principal
-            return after_own, await env.service.sent_answered_count(H_A1)
+            return after_own, await answered(env, H_A1)
 
     assert run(go()) == (0, 1)
 
@@ -109,7 +114,7 @@ def test_an_expired_task_is_an_answer_for_its_sender(config):
                     await env.touch_session(handle)
             await env.service.sweep()
             view = await env.service.get_task(local(CARD_A, H_A1), task.id)
-            return view.status.state, await env.service.sent_answered_count(H_A1)
+            return view.status.state, await answered(env, H_A1)
 
     assert run(go()) == (S.TASK_STATE_REJECTED, 1)
 
@@ -121,17 +126,17 @@ def test_reading_it_as_the_sender_clears_it_and_nothing_else_does(config):
             task = await sent_task(env)
             await env.service.respond(local(CARD_B, H_B1), task.id, "completed", text="done")
             me, sibling = local(CARD_A, H_A1), local(CARD_A, H_A2)
-            counts = [await env.service.sent_answered_count(H_A1)]
+            counts = [await answered(env, H_A1)]
             await env.service.get_task(me, task.id)  # a plain read: not marked
-            counts.append(await env.service.sent_answered_count(H_A1))
+            counts.append(await answered(env, H_A1))
             await env.service.get_task(sibling, task.id, mark_seen=True)  # not the sender session
-            counts.append(await env.service.sent_answered_count(H_A1))
+            counts.append(await answered(env, H_A1))
             await env.service.get_task(local(CARD_B, H_B1), task.id, mark_seen=True)  # the recipient
-            counts.append(await env.service.sent_answered_count(H_A1))
+            counts.append(await answered(env, H_A1))
             await env.service.get_task(me, task.id, mark_seen=True)
-            counts.append(await env.service.sent_answered_count(H_A1))
+            counts.append(await answered(env, H_A1))
             await env.service.get_task(me, task.id, mark_seen=True)  # idempotent
-            counts.append(await env.service.sent_answered_count(H_A1))
+            counts.append(await answered(env, H_A1))
             return counts
 
     assert run(go()) == [1, 1, 1, 1, 0, 0]
@@ -146,15 +151,15 @@ def test_a_later_change_of_state_counts_again_after_the_sender_read_the_question
             me, them = local(CARD_A, H_A1), local(CARD_B, H_B1)
             task = await sent_task(env)
             await env.service.respond(them, task.id, "input_required", text="which one?")
-            counts = [await env.service.sent_answered_count(H_A1)]
+            counts = [await answered(env, H_A1)]
             await env.service.get_task(me, task.id, mark_seen=True)
-            counts.append(await env.service.sent_answered_count(H_A1))
+            counts.append(await answered(env, H_A1))
             await env.service.send_message(me, CARD_B, msg("the blue one", task_id=task.id))  # back to SUBMITTED
-            counts.append(await env.service.sent_answered_count(H_A1))
+            counts.append(await answered(env, H_A1))
             await env.service.respond(them, task.id, "completed", text="done")
-            counts.append(await env.service.sent_answered_count(H_A1))
+            counts.append(await answered(env, H_A1))
             await env.service.get_task(me, task.id, mark_seen=True)
-            counts.append(await env.service.sent_answered_count(H_A1))
+            counts.append(await answered(env, H_A1))
             return counts
 
     assert run(go()) == [1, 0, 0, 1, 0]
@@ -176,11 +181,11 @@ def test_a_mark_made_from_an_older_read_never_hides_a_newer_state(config):
             from coordination.store.task_store import version_number
 
             changed = await env.store.mark_sender_seen(task.id, version_number(stale))
-            after_stale = await env.service.sent_answered_count(H_A1)
+            after_stale = await answered(env, H_A1)
             fresh = (await env.store.get(task.id)).version
             changed_fresh = await env.store.mark_sender_seen(task.id, version_number(fresh))
             backwards = await env.store.mark_sender_seen(task.id, version_number(stale))  # never moves back
-            return changed, after_stale, changed_fresh, backwards, await env.service.sent_answered_count(H_A1)
+            return changed, after_stale, changed_fresh, backwards, await answered(env, H_A1)
 
     changed, after_stale, changed_fresh, backwards, final = run(go())
     assert (changed, after_stale) == (True, 1)  # the stale mark moved the mark, but the finish is newer
@@ -196,7 +201,7 @@ def test_an_answer_does_not_wake_anybody_and_is_not_pending_for_either_side(conf
             notified = list(env.notifier.calls)
             await env.service.respond(local(CARD_B, H_B1), task.id, "completed", text="done")
             return (
-                await env.service.sent_answered_count(H_A1),
+                await answered(env, H_A1),
                 env.notifier.calls == notified,
                 await env.service.has_wake_pending(H_A1),
                 await env.service.wake_pending_set(H_A1),
@@ -222,8 +227,8 @@ def test_only_tasks_a_session_itself_sent_count(config):
             held = await env.service.send_message(remote(), CARD_A, msg("from a peer"))
             return (
                 held.status.state,
-                await env.service.sent_answered_count(H_A1),
-                await env.service.sent_answered_count(H_B1),  # B1 sent `incoming` and it is completed
+                await answered(env, H_A1),
+                await answered(env, H_B1),  # B1 sent `incoming` and it is completed
             )
 
     held_state, mine, theirs = run(go())
@@ -237,9 +242,9 @@ def test_an_ended_or_unknown_session_has_none(config):
             await setup(env)
             task = await sent_task(env)
             await env.service.respond(local(CARD_B, H_B1), task.id, "completed")
-            live = await env.service.sent_answered_count(H_A1)
+            live = await answered(env, H_A1)
             await env.end_session(H_A1)
-            return live, await env.service.sent_answered_count(H_A1), await env.service.sent_answered_count("nope")
+            return live, await answered(env, H_A1), await answered(env, "nope")
 
     assert run(go()) == (1, 0, 0)
 
@@ -261,7 +266,7 @@ def test_the_sent_listing_shows_state_and_unseen_and_changes_nothing(config):
             await sent_task(env, to=H_A1, sender=local(CARD_B, H_B1), text="not mine")
             first = await env.service.sent_tasks(me)
             second = await env.service.sent_tasks(me)  # read only: asking twice is the same
-            count_after = await env.service.sent_answered_count(H_A1)
+            count_after = await answered(env, H_A1)
             await env.service.get_task(me, done.id, mark_seen=True)
             third = await env.service.sent_tasks(me)
             limited = await env.service.sent_tasks(me, limit=1)

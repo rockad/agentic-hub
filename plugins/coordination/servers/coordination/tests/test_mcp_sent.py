@@ -267,10 +267,16 @@ def test_a_new_question_with_an_unchanged_state_during_a_wait_is_not_hidden(env)
     assert after.data["sent_answered"] == 1 and after.tasks[0]["answer_unseen"] is True
 
 
-def test_sent_refuses_include_followups(env):
+def test_sent_accepts_the_schema_default_of_include_followups_and_refuses_any_other_value(env):
     c = bound(env)
-    for value in (True, False):
-        result = sent(env, c, include_followups=value)
-        assert result.is_error and result.data["error"] == "invalid_params"
-        assert "include_followups" in result.data["message"]
+    env.add_session(H_AGY)
+    done = send_and_answer(env, c)
+    # a client that fills schema defaults sends include_followups: true next to sent: true
+    ok_default = sent(env, c, include_followups=True)
+    assert not ok_default.is_error and ok_default.data["sent"] is True
+    assert [t["task_id"] for t in ok_default.tasks] == [done]
+    assert ok_default.data == sent(env, c).data  # the same answer as leaving it out
+    result = sent(env, c, include_followups=False)
+    assert result.is_error and result.data["error"] == "invalid_params"
+    assert "include_followups" in result.data["message"]
     assert not sent(env, c).is_error

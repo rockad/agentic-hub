@@ -658,27 +658,22 @@ class CoordinationService:
     # Sender: the update counter (WS2 of Z25)
     # ======================================================================================
 
-    async def sent_answered_count(self, handle: str) -> int:
+    async def sent_counter(self, handle: str) -> SentCounter:
         """How many tasks `handle` sent have an answer it has not read (completed, failed, rejected,
         input_required or cancelled; `a2a_get` or `a2a_wait` on the task, or cancelling it, clears
-        it; a later change of state brings the task back). A number only: no ids, no text, no
-        wake. An unknown or ended session has none."""
-        card = card_of(handle)
-        session = await self._dir.session(handle) if card else None
-        if card is None or session is None or session.ended:
-            return 0
-        return await self._store.count_sent_answered(handle, card)
-
-    async def sent_counter(self, handle: str) -> SentCounter:
-        """`sent_answered_count` plus a fingerprint of the unread set (its (task id, version) pairs), so the
-        announce memory can tell a NEW answer from the same one even when the count is unchanged: the
-        sender read task A, then task B was answered, and the count is still 1. The fingerprint is never
-        shown to anybody."""
+        it; a later change of state brings the task back), plus a fingerprint of the unread set (its
+        (task id, version) pairs), so the announce memory can tell a NEW answer from the same one even
+        when the count is unchanged: the sender read task A, then task B was answered, and the count is
+        still 1. A number and a hash only: no ids, no text, no wake, and the fingerprint is never shown
+        to anybody. An unknown or ended session has none."""
         card = card_of(handle)
         session = await self._dir.session(handle) if card else None
         if card is None or session is None or session.ended:
             return SentCounter(0, "")
         limit = 1000
+        # Above 1000 unread answers the fingerprint covers only the first 1000 by task id; the count stays
+        # exact. Acceptable: a new answer still raises the count, so only a swap, or a re-answer of an unread task, past the first 1000 goes
+        # unannounced, and a session holding a thousand unread answers is not a real case.
         pairs = await self._store.sent_unseen(handle, card, limit)
         count = len(pairs) if len(pairs) < limit else await self._store.count_sent_answered(handle, card)
         digest = hashlib.sha256(";".join(f"{task_id}:{version}" for task_id, version in pairs).encode())

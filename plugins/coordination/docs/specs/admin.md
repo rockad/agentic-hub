@@ -1,6 +1,6 @@
 # Admin socket and `a2a-coord` as built (S1-ADMIN)
 
-Status 2026-11-16: built on branch `feat/coordination-admin`, stacked on S1-AUTH, S1-STATE, S1-MCP and S1-A2A; not on `main` until the user merges it. Source: [`server-api.md`](https://github.com/rockad/agentic-hub/blob/main/plugins/coordination/docs/specs/server-api.md) 3.7 and 8.3; master plan section 4.2, heading S1-ADMIN; decisions D15, D17, D18, D19, D23, D24, Z14.
+Status 2026-11-29: built and merged to `main` (first build 2026-11-16) and current at server 0.2.4. Later changes: `expose check` is built (PR #127, section 3 and 12), `status` gained the `version:` line and per-card lines (B22, 0.2.4, section 7), and `a2a-coord install` was dropped (section 12). Source: [`server-api.md`](https://github.com/rockad/agentic-hub/blob/main/plugins/coordination/docs/specs/server-api.md) 3.7 and 8.3; master plan section 4.2, heading S1-ADMIN; decisions D15, D17, D18, D19, D23, D24, Z14.
 
 Labels: **spec** is written in `server-api.md`. **[design]** is a choice made where the spec is silent; any of it can change without reopening a decision. **[unverified]** was not run or read. **verified** means the test named next to it ran and passed.
 
@@ -53,7 +53,8 @@ No table and no migration changed. Migration numbers m0003 to m0005 are unused b
 | `status [--json]` | no | section 7 |
 | `card check [--json]` | no | section 8 |
 | `db init-dump-role` | no | host command, unchanged |
-| `expose check`, `admin-apply` | no | say "not available at this stage" (S3-EXPOSE-CHECK, GL-IMPORT) and exit 2 |
+| `expose check [--json]` | no | read-only S3 exposure preconditions: an itemised `PASS`, `FAIL`, `INFO` and `MANUAL` report, then one `PROBLEM:` line per failure; exit 0 all met, 1 at least one unmet, 2 could not evaluate (PR #127) [verified 2026-11-29: run read-only against the running stack at stage `s1`, exit 1 with three `FAIL`s, `tests/test_expose_check.py`] |
+| `admin-apply` | no | says "not available at this stage" (GL-IMPORT) and exits 2 [verified 2026-11-29] |
 
 Exit codes: 0 done; 1 refused or failed; 2 the server could not be reached, the database did not answer (`unavailable`), the command is not available yet, or the arguments are wrong. `card check` exits 0 with no problem and 1 with at least one, like `expose check`. `key revoke` exits 1 if a revoke hook failed (the key is revoked anyway).
 
@@ -99,12 +100,12 @@ Counts and identifiers only; no body, no secret, no hash. Fields, and what is fi
 
 | field | source | today |
 | --- | --- | --- |
-| `sessions` | `sessions` table (registered, active within 15 min, ended, by card); `mcp_bound` is the in-memory `Mcp-Session-Id` map | real; the table stays empty until S1-ID registers sessions |
+| `sessions` | `sessions` table (registered, active within 15 min, ended, by card); `mcp_bound` is the in-memory `Mcp-Session-Id` map | real; one indented line per card is printed under the totals [verified 2026-11-29] |
 | `listeners.parked` | the parked-listener table | real since S1-WAKE (`null` only where `build_admin` is given no `listener_count`, as in the admin tests) |
 | `pending` | `task_index` joined to the SDK `tasks` table: submitted, in a card queue, held, working, submitted by card | real |
 | `budgets` | `wakes` table, last hour, against `A2A_WAKE_BUDGET_PER_H`, per handle | real; has rows since S1-WAKE writes one per wake |
 | `stale_offers` | `SUBMITTED` tasks offered `A2A_REOFFER_MAX` times and still unconfirmed **[design: the meaning of "stale"]**, count and up to 20 ids | real |
-| `server_version` | `coordination.__version__`: the server package version, equal to the plugin version (B22, 0.2.4; `a2a-coord status` prints it as `version:`) | real |
+| `server_version` | `coordination.__version__`: the server package version, equal to the plugin version (B22, 0.2.4; `a2a-coord status` prints it as `version:`, its first line) | real [verified 2026-11-29: `version: coordination 0.2.4`] |
 | `schema` | `coord_schema_version` and the SDK's Alembic revision | real |
 | `backup` | `dump_age_h` from the sidecar's `last_ok` file (`null` = unknown) **[design: an addition]** | real |
 
@@ -148,7 +149,7 @@ Run from the host that runs the stack, with the stack up. Use a throwaway `--age
 6. Whether `/dev/tty` opens inside `docker compose exec -it`: **verified 2026-11-17**. The prompt appears there and the typed phrase is read.
 7. `key rotate <key-id>` prints a new secret once; both keys work until the grace ends. `key revoke <key-id>`: the next call with that key is `401`, and an open `/mcp` session of that key is gone.
 8. `docker compose exec coordination ls -l /run/a2a` shows `srw-------`; no port is published for the admin socket.
-9. `a2a-coord expose check` says it is not available and exits 2.
+9. `a2a-coord expose check` said it was not available and exited 2 at the time of this hand run (2026-11-17). It is built now (PR #127): it prints the itemised report and exits 1 at stage `s1` (three `FAIL`s), see [`../runbooks/operations.md`](../runbooks/operations.md) section 13.
 
 **Hand run, 2026-11-17 (the user, rootless Docker, stage s1):** steps 1 to 9 all passed.
 - The marker refusal names the variable.
@@ -161,7 +162,7 @@ Run from the host that runs the stack, with the stack up. Use a throwaway `--age
 ## 12. Not done here
 
 - Closing parked `/wake/listen` requests on revoke, and the parked count in `status`: done by S1-WAKE (section 6). `cli/render.py` no longer prints "(null until S1-WAKE)" beside the count (removed with Z18).
-- `expose check` (S3-EXPOSE-CHECK) and `admin-apply` (GL-IMPORT): named, not built.
+- `expose check` (S3-EXPOSE-CHECK): built since this stream, PR #127 (section 3). `admin-apply` (GL-IMPORT): named, not built.
 - `--tailnet-login`: waits for the real identity source (S2-TS, Z14).
-- `a2a-coord install` (S1-INST).
+- `a2a-coord install` (S1-INST): not built and dropped; each harness installs the plugin itself and `bin/a2a-doctor` checks the result (decisions Z20 to Z22, [`doctor.md`](doctor.md)).
 - The compose file is unchanged: `/run/a2a` was already a tmpfs.

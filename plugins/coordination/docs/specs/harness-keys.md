@@ -6,7 +6,7 @@ Tags used below:
 
 - **[verified]** names the experiment or test that backs the point.
 - **[documented]** is a statement of the Claude Code documentation, fetched 2026-11-24, not re-run here.
-- **[design]** is what the implementation stream builds from this contract; it is not yet backed by a test or an observation in this document.
+- **[design]** is what the implementation stream built from this contract and no test or observation named here backs. The contract is built (plugin 0.2.4, 2026-11-29); points that a named test pins are labelled **[verified]** below, and the rest keep **[design]**.
 - **[unverified]** was not run.
 
 ## 1. Purpose
@@ -19,7 +19,7 @@ Before this design a harness's key could sit in up to three places: a key file f
 
 ## 2. The table
 
-Harness ids are `claude-code` and `antigravity`. The table in this spec is mirrored by a table in `bin/a2a-lib.sh` and in the doctor, one row per harness **[design]**; a test requires every row there to have a section in this file whose `Second copy:` line is present (section 8).
+Harness ids are `claude-code` and `antigravity`. The table in this spec is mirrored by a table in `bin/a2a-lib.sh` and in the doctor, one row per harness [verified by reading `a2a_harness_table` in `bin/a2a-lib.sh` and the table in `bin/a2a-doctor`, 2026-11-29]. A test that requires every row there to have a section in this file with a `Second copy:` line (section 8) was designed and **[unverified]**: none was found in `tests/` on 2026-11-29.
 
 | Harness id | Card | Hook key file | MCP mechanism | Second copy | Rotation step |
 | --- | --- | --- | --- | --- | --- |
@@ -34,7 +34,7 @@ One key per card: one per harness per machine, shared by every session of that h
 
 - One file per harness: `~/.config/a2a-coord/keys/<harness>.key`, containing **exactly one line** (the key and nothing else — no trailing comment lines, no CRLF, no trailing whitespace), mode 0600. Both `a2a-mcp-headers` and `a2a-doctor` strictly enforce this single-line rule.
 - The directory `~/.config/a2a-coord/keys` has mode 0700 (the parent `~/.config/a2a-coord` stays 0700 as the doctor already checks).
-- The hooks, the doctor and Claude's MCP helper read this file. The plugin never creates, edits or deletes it **[design]**; you create it with the commands of section 9.
+- The hooks, the doctor and Claude's MCP helper read this file. The plugin never creates, edits or deletes it [verified: the doctor writes nothing, `tests/test_doctor.py::test_the_doctor_writes_nothing_and_changes_nothing_under_the_temporary_tree`; the helper only reads]; you create it with the commands of section 9.
 
 ### 3.2 Overrides
 
@@ -45,11 +45,11 @@ The settings file `~/.config/a2a-coord/settings` (see the README, Settings file)
 | `claude-code` | `A2A_KEY_FILE` |
 | `antigravity` | `A2A_AGY_KEY_FILE` |
 
-A set override replaces the canonical path. The environment variable of the same name wins over the settings file, as for every other setting. However, because Claude Code strips credential-named environment variables (including any containing `KEY`, such as `A2A_KEY_FILE`) when spawning plugin `headersHelper`, a `claude-code` key-file override **must be set in `~/.config/a2a-coord/settings`** rather than relying on the shell environment. `a2a-doctor` warns if `A2A_KEY_FILE` is set in the shell environment without matching the settings file. **`A2A_API_KEY` is not read by anything**: not by the hooks, not by the helper, not by the doctor **[design]**. A shell that still exports it does no harm and does no good.
+A set override replaces the canonical path. The environment variable of the same name wins over the settings file, as for every other setting. However, because Claude Code strips credential-named environment variables (including any containing `KEY`, such as `A2A_KEY_FILE`) when spawning plugin `headersHelper`, a `claude-code` key-file override **must be set in `~/.config/a2a-coord/settings`** rather than relying on the shell environment. `a2a-doctor` warns if `A2A_KEY_FILE` is set in the shell environment without matching the settings file. **`A2A_API_KEY` is not read by anything**: not by the hooks, not by the helper, not by the doctor [verified: `tests/test_mcp_headers.py::test_a2a_api_key_env_var_is_completely_ignored` and `tests/test_doctor.py::test_a2a_api_key_is_not_checked_or_warned_and_never_printed`]. A shell that still exports it does no harm and does no good.
 
 ### 3.3 Fallbacks for one release
 
-For one release after this design ships, a missing canonical file falls back to the old source **[design]**:
+For one release after this design shipped (plugin 0.2.4 still has them; the removal is not scheduled), a missing canonical file falls back to the old source [verified: `tests/test_mcp_headers.py::test_fallback_to_legacy_api_key_when_canonical_missing` and `tests/test_doctor.py::test_claude_fallback_api_key_warns_with_migration_commands_and_still_probes`, `test_agy_fallback_mcp_config_warns_with_migration_commands_and_still_probes`]:
 
 | Harness id | Old source |
 | --- | --- |
@@ -63,7 +63,7 @@ The canonical file always wins when it is readable (matching `-r` in the resolve
 ### 4.1 `claude-code`
 
 - Hooks (`a2a-register`, `a2a-listen`, `a2a-pending`) read `keys/claude-code.key` and pass the key to curl on stdin. Behaviour of the hooks is in [`claude-hooks.md`](claude-hooks.md).
-- The plugin's `claude/mcp.json` declares the `a2a-coord` server with `"headersHelper": "\"${CLAUDE_PLUGIN_ROOT}/bin/a2a-mcp-headers\""` and no `headers` block **[design]**. `bin/a2a-mcp-headers` is a POSIX script that prints exactly `{"Authorization":"Bearer <key>"}` on stdout, read from the key file **[design]**. It fails closed: on a missing, unreadable or malformed file it prints nothing and exits 1 **[design]**.
+- The plugin's `claude/mcp.json` declares the `a2a-coord` server with `"headersHelper": "\"${CLAUDE_PLUGIN_ROOT}/bin/a2a-mcp-headers\""` and no `headers` block [verified: `tests/test_mcp_headers.py::test_claude_mcp_json_uses_headers_helper_without_headers_block`]. `bin/a2a-mcp-headers` is a POSIX script that prints exactly `{"Authorization":"Bearer <key>"}` on stdout, read from the key file [verified: `test_valid_canonical_key_prints_exact_json_and_exits_0`]. It fails closed: on a missing, unreadable or malformed file it prints nothing and exits 1 [verified: `test_missing_key_file_fails_closed_silently`, `test_unreadable_key_file_fails_closed_silently`, `test_empty_or_malformed_key_file_fails_closed_silently`].
 - How Claude Code runs a helper **[documented]**:
   - at session start and on reconnect, and once more after a 401 or 403
   - with a 10 second limit
@@ -80,7 +80,7 @@ Second copy: none. The MCP header is computed from `keys/claude-code.key` at con
 - Hooks (`a2a-agy-session`, `a2a-agy-pending`) read `keys/antigravity.key` and pass the key to curl on stdin. Behaviour of the hooks is in [`agy-hooks.md`](agy-hooks.md).
 - agy's MCP client can take only a literal `Authorization` header, and only in the user's global `~/.gemini/config/mcp_config.json`. agy expands its own placeholders but no environment variables in a plugin's MCP config **[verified, A8c parts 4 and 5, [`spike-results-2026-11-23-a8c-part4-5-agy.md`](../research/spike-results-2026-11-23-a8c-part4-5-agy.md)]**. So the plugin brings no MCP entry for agy, and you add one entry by hand (README, Antigravity). The plugin never edits that file.
 - The key therefore exists twice: in `keys/antigravity.key` for the hooks, and as the literal in `mcp_config.json` for the MCP client. The user accepted this explicitly on 2026-11-24.
-- The doctor hash-compares the two copies without printing either and `WARN`s when they differ **[design]**. A difference shows up as a working hook with a 401 on the MCP tools, or the other way round.
+- The doctor hash-compares the two copies without printing either and `WARN`s when they differ [verified: `tests/test_doctor.py::test_agy_hash_compare_matches_and_warns_when_differing_without_printing_keys`]. A difference shows up as a working hook with a 401 on the MCP tools, or the other way round.
 
 Second copy: the literal `Authorization` header of the `a2a-coord` entry in `~/.gemini/config/mcp_config.json` (keep that file mode 0600, out of any dotfiles repository and out of chezmoi). A rotation must replace it as well as the key file.
 
@@ -111,7 +111,7 @@ docker compose exec -it coordination a2a-coord key rotate <key_id> --grace 24h
 ### 5.3 Expiry
 
 - Nothing warns before a key expires. The first sign is a 401 from the server.
-- The doctor's probe then says "expired or revoked, run key rotate" **[design]**.
+- The doctor's probe then says "expired or revoked, run key rotate" [verified by reading `bin/a2a-doctor`, 2026-11-29: `the server rejected the <harness> key (status 401): expired or revoked, run key rotate`].
 - `a2a-coord key list` shows each key's expiry date. Look a month ahead, and note it in your calendar.
 - Rotate before the expiry. For a key that has already expired, create a new key and revoke the old one (see [`../runbooks/operations.md`](../runbooks/operations.md) section 11); whether `key rotate` accepts an expired key is **[unverified]**.
 
@@ -121,7 +121,7 @@ docker compose exec -it coordination a2a-coord key rotate <key_id> --grace 24h
 
 ## 6. What the doctor checks
 
-All **[design]**; the checks are table-driven from the table of section 2, one block per harness. The doctor's own behaviour (output shape, never printing a key, bounded requests) is in [`doctor.md`](doctor.md).
+All built and covered by `tests/test_doctor.py` [verified: the cases named in sections 3, 4 and 5 and in [`doctor.md`](doctor.md)]; the checks are table-driven from the table of section 2, one block per harness. The doctor's own behaviour (output shape, never printing a key, bounded requests) is in [`doctor.md`](doctor.md).
 
 - Per harness:
   - the key file exists (else `FAIL`; while a fallback source is in use, `WARN` with the migration commands)
@@ -149,7 +149,7 @@ A new harness is exactly:
 2. One section of this file, headed by the harness id, ending with a line that starts exactly `Second copy:` followed by `none` or by where the second copy lives. If a harness's MCP client can read a file or run a helper, the answer is `none`.
 3. One test block that exercises the hook read, the doctor checks and, when there is a second copy, the hash comparison.
 
-A test requires every table row to have a section here that states its second copy **[design]**, so a harness cannot be added without answering the question.
+A test that requires every table row to have a section here that states its second copy was designed so that a harness cannot be added without answering the question; no such test was found in `tests/` on 2026-11-29 **[unverified]**.
 
 ## 9. Migration from the old layout
 
@@ -178,8 +178,8 @@ bin/a2a-doctor
 ## 10. Guards
 
 - The doctor's table-driven checks (section 6).
-- `scripts/check-public-leaks.sh` fails on a key-shaped string, `a2ak_<env>_<id>_<secret>` with real-looking parts. A placeholder such as `a2ak_REPLACE_WITH_YOUR_KEY` is allowed **[design]**.
-- A general secret scanner, `gitleaks`, runs in CI and as a pre-commit hook for this repository **[design]**.
+- `scripts/check-public-leaks.sh` fails on a key-shaped string, `a2ak_<env>_<id>_<secret>` with real-looking parts. A placeholder such as `a2ak_REPLACE_WITH_YOUR_KEY` is allowed [verified by reading `scripts/check-public-leaks.sh`, 2026-11-29: the "A2A API key (real shape)" rule and the `FAKE-` and placeholder exemption; the script passed on this documentation change].
+- A general secret scanner, `gitleaks`, runs in CI (job `gitleaks` in `.github/workflows/ci.yml`, [verified 2026-11-29 by reading the workflow]); a pre-commit hook for it was designed and none was found in the repository **[unverified]**.
 - The user's dotfiles or chezmoi repository is outside this repository. The user owns that setup. A scanner there is an optional follow-up; nothing here depends on it.
 
 ## 11. Decisions and why

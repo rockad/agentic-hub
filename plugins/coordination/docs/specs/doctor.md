@@ -77,23 +77,38 @@ The config directory (`${XDG_CONFIG_HOME:-$HOME/.config}/a2a-coord`) with a mode
 
 Only the exact value `1` counts, as in `a2a-listen` and `a2a-register`. [verified: `test_the_background_listener_line_says_off_and_how_to_set_it_when_unset`, `test_the_background_listener_line_says_on_for_the_value_1`, `test_the_background_listener_line_says_off_for_any_other_value_without_echoing_it`, `test_the_background_listener_line_reads_the_settings_file_like_the_hooks`]
 
-### 4.4 Claude key
+### 4.4 Per-harness key blocks (Z22; claude-code and antigravity)
 
-Key file: `A2A_KEY_FILE` or `~/.config/a2a-coord/api-key`.
+Since Z22 ([`harness-keys.md`](harness-keys.md)) sections 4.4 and 4.5 are driven from the harness table in `bin/a2a-lib.sh` (`a2a_harness_table`), one block per harness, each opened by a `== Harness: <id> ==` line. The first build checked one Claude key file, `~/.config/a2a-coord/api-key`, and an exported `A2A_API_KEY`; both are gone from the checks.
+
+The key file of a harness is, in this order: the override (`A2A_KEY_FILE` for `claude-code`, `A2A_AGY_KEY_FILE` for `antigravity`, from the environment or the settings file), the canonical `~/.config/a2a-coord/keys/<harness>.key` when readable, then for one release the old source (`~/.config/a2a-coord/api-key`, or the first `a2ak_` token of `~/.gemini/config/mcp_config.json`).
 
 | Finding | Level |
 | --- | --- |
-| missing | `FAIL`, with how to create it: you create it, the doctor never does; a mode-0600 file whose first line is the API key issued by the server's admin tool |
-| a directory, or not readable | `FAIL` |
+| `keys` directory exists and is not a directory | `FAIL` |
+| `keys` directory mode wider than 0700 | `WARN` "chmod 700" |
+| no canonical file and no fallback | `FAIL`, with how to create it: you create it, the doctor never does; `mkdir -p -m 700 ~/.config/a2a-coord/keys`, then a mode-0600 file whose first line is the API key issued by the server's admin tool |
+| no canonical file, fallback in use | `WARN` naming the fallback and printing the migration commands of [`harness-keys.md`](harness-keys.md) section 9; the fallback file gets the same mode and shape checks (`FAIL` for a non-regular or unreadable file) |
+| a directory, not a regular file, missing (override) or not readable | `FAIL` |
 | mode wider than 0600 | `WARN` |
-| first line not `^a2ak_[A-Za-z0-9._~+/=-]+$` (empty, blank first line, CRLF, a space, a quote, a `$`...) | `FAIL` "does not look like an a2a key"; the line is not printed and the Claude probe is skipped |
-| otherwise | `OK` |
+| more than one line, or first line not `^a2ak_[A-Za-z0-9._~+/=-]+$` (empty, blank first line, CRLF, a space, a quote, a `$`...) | `FAIL` "has more than one line" or "does not look like an a2a key"; the line is not printed and the probe of that harness is skipped |
+| otherwise | `OK` mode, `OK` "first line looks like an a2a key" |
 
-The pattern is the brief's `^a2ak_[A-Za-z0-9._~+/=-]*$` with at least one character after the prefix (`a2ak_` alone is not a key). The character set is the one `a2a-register` lets through to the curl config line. `A2A_API_KEY` set in this shell is `INFO`; unset or empty is `WARN` "Claude Code's MCP header needs it; export it from the key file in your shell rc, then restart Claude Code". Its value is never printed and never compared with the file. [verified: `test_a_missing_claude_key_file_is_a_fail_...`, `test_the_claude_key_file_mode_is_checked_against_0600`, `test_a_key_file_that_does_not_look_like_a_key_is_a_fail_...`, `test_a2a_api_key_in_the_shell_is_info_and_unset_is_a_warning_...`, `test_a2a_api_key_is_not_compared_with_the_file`]
+The pattern is the brief's `^a2ak_[A-Za-z0-9._~+/=-]*$` with at least one character after the prefix (`a2ak_` alone is not a key). The character set is the one `a2a-register` lets through to the curl config line. `A2A_API_KEY` is **not checked at all** (no `INFO`, no `WARN`; it is unset so no child inherits it). [verified: `test_the_keys_directory_mode_is_checked_against_0700`, `test_multiline_claude_key_file_is_a_fail_matching_mcp_headers`, `test_multiline_fallback_agy_and_override_key_files_all_fail`, `test_a2a_api_key_is_not_checked_or_warned_and_never_printed`, `test_claude_fallback_api_key_warns_with_migration_commands_and_still_probes`, `test_claude_canonical_wins_over_legacy_api_key_without_warning`]. The `FAIL ... is missing` wording and the agy `WARN` were also read on 2026-11-29 from a run with a temporary `HOME`.
+
+**Claude-only lines** (after the key checks) [verified: `test_claude_headers_helper_and_mcp_json_checks`, `test_a2a_key_file_env_without_matching_settings_emits_warn_and_no_warn_when_matching`]:
+
+| Finding | Level |
+| --- | --- |
+| `A2A_KEY_FILE` set in the shell environment and different from the settings-file value | `WARN`: Claude Code strips `*KEY*` variables from the `headersHelper`, so the override must be in the settings file |
+| `claude/mcp.json` missing or unreadable, or not valid JSON | `FAIL` |
+| `claude/mcp.json` does not declare a `headersHelper` ending in `bin/a2a-mcp-headers` (`jq`, else a text match) | `FAIL`; otherwise `OK` |
+| `bin/a2a-mcp-headers` missing or not executable | `FAIL` |
+| executable but mode not 0755 | `WARN` (a group-writable copy gave this on the agy install of 2026-11-29, [reported by the PM]); mode 755 is `OK` |
 
 ### 4.5 Antigravity (agy)
 
-File: `A2A_AGY_KEY_FILE` or `~/.gemini/config/mcp_config.json`.
+The agy-only checks that follow the key block read `~/.gemini/config/mcp_config.json`, the file that holds the second copy of the key (the key file of the hooks is the one in the block above).
 
 | Finding | Level |
 | --- | --- |
@@ -107,11 +122,12 @@ File: `A2A_AGY_KEY_FILE` or `~/.gemini/config/mcp_config.json`.
 | ... is not of the form `a2ak_<env>_<keyid>_<secret>` | `FAIL` |
 | `jq`: entry `url` (or the legacy `serverUrl`) is not `<server url>/mcp` | `WARN` (the entry's own value is not printed) |
 | `jq`: entry has no `Authorization` header | `WARN` |
-| `jq`: the first `a2ak_` token of the file is not the entry's | `WARN` (the agy hooks read the first one) |
+| `jq`: the first `a2ak_` token of the file is not the entry's | `WARN` (the one-release fallback of the agy hooks reads the first one) |
+| the key file of the hooks (not a fallback) and the entry's literal hash differently (compared by `sha256sum`, `shasum` or `cksum`, neither value printed; `INFO` "comparison skipped" when none of the three exists) | `WARN` "antigravity key file and mcp_config.json literal differ (copy the current key to both places during rotation)"; equal is `OK` [verified: `test_agy_hash_compare_matches_and_warns_when_differing_without_printing_keys`] |
 | orphan: `$HOME/.gemini/config/plugins/coordination/mcp_config.json` exists | `WARN` with the exact path (the pre-Z20 plugin-folder file; delete it by hand) |
 | orphan: another server named `a2a-...` besides `a2a-coord` (`jq`: the keys of `.mcpServers`; no `jq`: quoted strings starting `"a2a-` found by text, which may be a false positive) | `WARN`, up to five names, key-shaped text hidden |
 
-The key is read the way `a2a-agy-session` reads it: the first `a2ak_[A-Za-z0-9_-]*` token in the first 64 KiB, which must match `a2ak_*_*_*`. A token past 64 KiB is therefore not found, exactly as the hooks do not find it. [verified: `test_a_missing_agy_file_is_a_warning_...`, `test_the_agy_file_mode_is_checked_against_0600`, `test_a_good_agy_entry_is_ok`, `test_a_file_without_an_a2a_coord_entry_is_a_warning`, `test_an_empty_object_and_a_file_without_mcpservers_are_a_missing_entry`, `test_an_entry_without_a_usable_key_is_a_fail`, `test_the_placeholder_key_is_a_fail_and_is_not_probed`, `test_an_entry_url_that_is_not_the_effective_server_url_...`, `test_the_legacy_serverurl_key_counts_as_the_entry_url`, `test_a_first_key_that_is_not_the_entrys_key_is_a_warning`, `test_a_file_that_is_not_valid_json_...`, `test_the_old_pre_z20_plugin_folder_file_is_an_orphan_warning_...`, `test_another_a2a_server_entry_in_the_global_file_is_an_orphan_warning`, `test_without_jq_the_entry_and_orphans_are_found_by_text_...`]
+The entry's own literal is read the way `a2a-agy-session` reads a key file: the first `a2ak_[A-Za-z0-9_-]*` token in the first 64 KiB, which must match `a2ak_*_*_*` (the agy hooks apply the same rule to `keys/antigravity.key`). A token past 64 KiB is therefore not found, exactly as the hooks do not find it. [verified: `test_a_missing_agy_file_is_a_warning_...`, `test_the_agy_file_mode_is_checked_against_0600`, `test_a_good_agy_entry_is_ok`, `test_a_file_without_an_a2a_coord_entry_is_a_warning`, `test_an_empty_object_and_a_file_without_mcpservers_are_a_missing_entry`, `test_an_entry_without_a_usable_key_is_a_fail`, `test_the_placeholder_key_is_a_fail_and_is_not_probed`, `test_an_entry_url_that_is_not_the_effective_server_url_...`, `test_the_legacy_serverurl_key_counts_as_the_entry_url`, `test_a_first_key_that_is_not_the_entrys_key_is_a_warning`, `test_a_file_that_is_not_valid_json_...`, `test_the_old_pre_z20_plugin_folder_file_is_an_orphan_warning_...`, `test_another_a2a_server_entry_in_the_global_file_is_an_orphan_warning`, `test_without_jq_the_entry_and_orphans_are_found_by_text_...`]
 
 The section ends with the snippet, as two `INFO` lines (an instruction, then the JSON on one line), consistent with the README:
 
@@ -126,7 +142,7 @@ The instruction: merge it into the existing `mcpServers` object by hand, keep th
 1. `GET <url>/healthz`, no key. `200` is `OK`; any other status, or no answer, is `FAIL` with the status or "no answer", the URL, and the hint that the stack runs under `plugins/coordination` with `docker compose up`. No server text is printed. When it fails the probes are skipped (`INFO probe sessions skipped`): [verified: `test_healthz_200_is_ok`, `test_healthz_with_another_status_is_a_fail_...`, `test_healthz_with_nothing_listening_is_a_fail_no_answer_and_fast`]
 2. Claude probe, only when the Claude key is usable. The card is `A2A_CARD`, else `claude-code@<short host name>` computed as `a2a-register` does (first label, lowercased, characters outside `a-z0-9-` replaced by `-`, 32 bytes, leading `-` dropped). It must match `^[a-z0-9][a-z0-9-]{0,31}@[a-z0-9][a-z0-9-]{0,31}$`, otherwise `FAIL` "not a valid card" and no probe. The request is `a2a-register start`'s without a name hint: `POST /sessions` with `{"card": ..., "harness_session_id": "doctor-<pid>"}`, `Authorization` on stdin. Outcomes: `200` or `201` with a handle that matches the handle grammar (`server-api.md` 5.1) and begins with the card is `OK "Claude key accepted: registered as <handle>"`; `401` or `403` is `FAIL "the server rejected the Claude key"`; a 2xx without a valid handle is `FAIL`; no answer is `FAIL`; any other status is `FAIL` with the status only. The server's body is never printed.
 3. After a successful registration the probe session is ended as `a2a-register end` does (`POST /sessions/end`, the same body) and the result is `INFO` "probe session ended", or `INFO` "could not be ended (status N); it ends by itself when idle". A registration that failed is not ended.
-4. agy probe, only when a well-formed `a2ak_` token can be read from the agy file (so not the placeholder): the same, with the card `A2A_AGY_CARD`, else `antigravity@<machine>` computed as `a2a-agy-session` does (`uname -n | cut -d. -f1`, lowercased, characters outside `a-z0-9\n-` replaced by `-`, 32 bytes), which must start `antigravity@` with a machine of `[a-z0-9][a-z0-9-]{0,31}`.
+4. agy probe, only when a well-formed `a2ak_` token can be read from the antigravity key file (`keys/antigravity.key`, or the one-release fallback in the agy file; so not the placeholder): the same, with the card `A2A_AGY_CARD`, else `antigravity@<machine>` computed as `a2a-agy-session` does (`uname -n | cut -d. -f1`, lowercased, characters outside `a-z0-9\n-` replaced by `-`, 32 bytes), which must start `antigravity@` with a machine of `[a-z0-9][a-z0-9-]{0,31}`.
 
 [verified: `test_a_healthy_install_is_all_green_and_exits_0`, `test_the_doctor_calls_healthz_without_a_key_and_registers_and_ends_a_probe_per_harness` (the bodies, headers and order the stub saw), `test_a_rejected_claude_key_is_a_fail`, `test_another_probe_status_is_a_fail_with_the_status_only`, `test_a_registration_without_a_valid_handle_for_this_card_is_a_fail_...`, `test_a_probe_session_is_ended_and_a_failed_end_is_info`, `test_the_end_request_is_not_sent_for_a_failed_registration`, `test_the_default_cards_are_computed_from_the_host_name_like_the_hook_scripts`, `test_a_host_name_with_odd_characters_is_reduced_like_the_hooks_do`, `test_an_invalid_claude_card_is_a_fail_and_not_probed`, `test_an_invalid_agy_card_is_a_fail_and_not_probed`, `test_with_no_usable_claude_key_only_the_agy_probe_runs`, `test_with_no_agy_key_only_the_claude_probe_runs`, `test_a_rejected_agy_key_is_a_fail_naming_agy`, `test_every_call_is_bounded_and_ignores_proxies` (a proxy variable does not divert a probe)]
 
@@ -134,7 +150,7 @@ A probe registers a real session on the server for a moment (`doctor-<pid>`, no 
 
 ## 5. Not covered, and open
 
-- **[unverified]** against the real server image: the tests use a stub that answers the documented statuses and shapes; the `docker compose` stack is not started here (the main session runs the full suite). The key probes against a real `a2a-coord` key are the user's live check.
+- **[unverified]** against the real server image: the tests use a stub that answers the documented statuses and shapes; the `docker compose` stack is not started here (the main session runs the full suite). The key probes against a real `a2a-coord` key were the user's live check; the PM reports the doctor ran with 0 FAIL against the real stack on the agy install of 2026-11-29 (and 1 WARN for a group-writable `bin/a2a-mcp-headers`) [reported, tasklist 2026-11-29; not re-run here, because the doctor reads the key files].
 - **[unverified]** the real layouts of agy's `mcp_config.json`: only the `mcpServers` object with `url` (or `serverUrl`) and `headers.Authorization` is read, as the spikes recorded it. A different layout is read by the text checks only.
 - **[unverified]** macOS: `stat -f %Lp`, the BSD `sed` and `tr` forms and `uname -n` on a Mac are exercised only through fakes or by shape (the script uses the same `tr`/`sed`/`cut` calls as the hook scripts).
 - **[unverified]** the path of an installed plugin under either harness: the doctor finds its neighbours from `$0`, so it must be run in place; a symlink to it from elsewhere will not find `a2a-lib.sh` (and says so).

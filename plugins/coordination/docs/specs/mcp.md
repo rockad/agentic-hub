@@ -1,6 +1,6 @@
 # `/mcp` facade as built (S1-MCP)
 
-Status 2026-11-16: built on branch `feat/coordination-mcp`, from `main` plus S1-AUTH (PR #65) and S1-STATE (PR #67); not on `main` until the user merges it. Source: [`server-api.md`](https://github.com/rockad/agentic-hub/blob/main/plugins/coordination/docs/specs/server-api.md) 3.4, 4 (4.1 to 4.10), 5.4 and 5.4.1; plan section S1-MCP; decisions D5, D6, D10, D30, Z15.
+Status 2026-11-29: built and merged to `main` (first build 2026-11-16) and current at server 0.2.4. Later additions are folded in below: the sent listing and mark-seen (Z25, B16), the `handle` agreement rule (B10), the `job` field of `a2a_peers` (Z27) and `a2a_wake_off` (Z23). Source: [`server-api.md`](https://github.com/rockad/agentic-hub/blob/main/plugins/coordination/docs/specs/server-api.md) 3.4, 4 (4.1 to 4.10), 5.4 and 5.4.1; plan section S1-MCP; decisions D5, D6, D10, D30, Z15.
 
 Labels: **spec** is written in `server-api.md`. **[design]** is a choice made where the spec is silent or contradicts itself; any of it can change without reopening a decision. **[verified]** was run and read in this stream's tests. **[unverified]** was not run.
 
@@ -54,6 +54,11 @@ Per call, in this order (`McpTools._handle`):
 - Every identity-bound call refreshes the session's `last_seen_at`, at most once per 30 s per handle [design].
 
 The constant error: the tool result has `isError: true`, its text is exactly `Not bound. Call a2a_hello.`, and `structuredContent` is `{"error": "not_bound", "message": ...}`.
+
+**What a Claude Code user sees (field test 2026-11-28 and 2026-11-29, [reported]; the plugin cannot change either point).**
+
+- The `a2a_*` tools are deferred tools in Claude Code (B17): their schemas are not loaded at session start, so a direct call fails until ToolSearch has loaded them (`select:mcp__plugin_coordination_a2a-coord__a2a_hello,...`, or a search for `a2a`). Background sessions need the same step. agy has no such step.
+- A resumed or background session has a new `Mcp-Session-Id` and no binding, so it must call `a2a_hello` once, with `name=` when it has no handle line, before the other identity-bound tools answer (B23); until then they return the constant error above. The same recovery applies after a server restart or an image rebuild, which empties the in-memory map. The constant error is pinned by `tests/test_mcp_transport.py`, and the rebind by `tests/test_identity.py`.
 
 ## 4. Tools (spec section 4)
 

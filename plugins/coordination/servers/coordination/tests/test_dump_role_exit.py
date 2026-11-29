@@ -12,20 +12,26 @@ scan of the runner's argv, the CLI output and the container log on the happy pat
 - the dump secret stays out of every process argument and environment of what the code really
   spawns: the real `subprocess_runner` (not a fake), and `backup.sh once`, watched by sampling the
   host process table and the Postgres container's process table while they run (item 3).
+
+Scope note: the tasklist item says "a fresh and an existing volume". These tests exercise a fresh
+and an existing ROLE on one Postgres server (the command acts on roles, in a database that is
+there); none of them initialises a new data volume.
 """
 
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 import subprocess
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 from typing import Self
 
 import pytest
-from conftest import PG_USER
+from conftest import PG_USER, _unavailable
 from test_backup_pg import (
     SCRIPT,
     _canary,
@@ -57,20 +63,50 @@ ROLE_STATE_SQL = (
 EXPECTED_ROLE_STATE = "t|f|f|f|f|t|1"  # login, no privileges of its own, read-all-data granted once
 
 
+def secret_forms(secret: str) -> list[str]:
+    r"""Every form a secret could reach a log, an argv or an environment in.
+
+    A scan for the raw value alone misses an encoded one: the canary holds `'`, `\`, `:` and `$`,
+    so a URI (`postgresql://dump_ro:<url-encoded>@host/db`), a pgpass line (`\:` and `\\`), a SQL
+    literal (`''`) and a shell word (`'"'"'`) are each a different string. The random hex tail has
+    none of those characters, so it matches every one of them; it is listed with the exact forms
+    so a failure names what was found.
+    """
+    return [
+        secret,
+        sql_literal(secret)[1:-1],
+        urllib.parse.quote(secret, safe=""),
+        secret.replace("\\", "\\\\").replace(":", "\\:"),
+        shlex.quote(secret),
+        secret.rsplit("-", 1)[1],
+    ]
+
+
+def contains_secret(text: str, secret: str) -> bool:
+    return any(form in text for form in secret_forms(secret))
+
+
 class ArgvWatch:
-    """Samples process arguments while it runs and records any that contain a needle.
+    """Samples process arguments while it runs and records any that contain a form of a secret.
 
     Two views: the host process table (`/proc/*/cmdline`, where the `docker` client processes and
     the scripts live; Linux only) and the process table inside the Postgres container, read with
     repeated `docker exec`. A hit is recorded as a place and a pid, never as the argument itself.
+
+    Reach, measured: the host scan samples about every 2 ms and caught a 10 ms and a 50 ms process
+    every time, but missed a 1 ms process every time, so a process that lives under about 10 ms is
+    out of its reach. The container scan takes a `docker exec` per sample (100 ms or more) and only
+    sees what lives that long. A sampler that errors (a `docker exec` that times out or fails, a
+    thread that dies) is recorded in `errors`, and `assert_clean` fails on it.
     """
 
-    def __init__(self, needles: list[str], container: str) -> None:
-        self._needles = needles
+    def __init__(self, secrets: list[str], container: str) -> None:
+        self._needles = [form for s in secrets for form in secret_forms(s)]
         self._container = container
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
         self.hits: list[str] = []
+        self.errors: list[str] = []
         self.host_samples = 0
         self.container_samples = 0
 
@@ -100,13 +136,22 @@ class ArgvWatch:
                 ["docker", "exec", self._container, "sh", "-c", script],
                 capture_output=True, text=True, check=False, timeout=30,
             )  # fmt: skip
+            if proc.returncode != 0:
+                self.errors.append(f"container sample exited {proc.returncode}")
+                return
             if any(n in proc.stdout for n in self._needles):
                 self._hit("container")
             self.container_samples += 1
 
+    def _guarded(self, scan: object) -> None:
+        try:
+            scan()  # type: ignore[operator]
+        except Exception as exc:  # noqa: BLE001 - a dead sampler must fail the test, not vanish
+            self.errors.append(f"{getattr(scan, '__name__', 'scan')}: {type(exc).__name__}")
+
     def __enter__(self) -> Self:
         targets = [self._scan_container] + ([self._scan_host] if HAS_PROC else [])
-        self._threads = [threading.Thread(target=t, daemon=True) for t in targets]
+        self._threads = [threading.Thread(target=self._guarded, args=(t,), daemon=True) for t in targets]
         for t in self._threads:
             t.start()
         return self
@@ -114,7 +159,16 @@ class ArgvWatch:
     def __exit__(self, *exc: object) -> None:
         self._stop.set()
         for t in self._threads:
-            t.join(timeout=30)
+            t.join(timeout=60)
+            if t.is_alive():
+                self.errors.append("a sampler thread did not stop")
+
+    def assert_clean(self) -> None:
+        """No hit, no sampler error, and both views really sampled."""
+        assert self.errors == [], f"the argv sampler failed: {self.errors}"
+        assert self.hits == [], f"the secret was seen in a process argument: {self.hits}"
+        assert self.container_samples > 0
+        assert self.host_samples > 0 or not HAS_PROC
 
 
 @pytest.fixture
@@ -133,11 +187,9 @@ def role_state(pg_server, database: str) -> str:
 
 
 def seen_in_logs(pg_server, secret: str) -> bool:
-    """True if the Postgres log holds the secret in any form it could be logged in: as is, as the
-    body of a SQL literal (a single quote doubled, which is how a failing `ALTER ROLE` statement
-    is logged), or its random tail alone."""
-    logs = _pg_logs(pg_server)
-    return any(form in logs for form in (secret, sql_literal(secret)[1:-1], secret.rsplit("-", 1)[1]))
+    """True if the Postgres log holds the secret in any of its forms (`secret_forms`); the SQL
+    literal form (a quote doubled) is how a failing `ALTER ROLE` statement is logged."""
+    return contains_secret(_pg_logs(pg_server), secret)
 
 
 # --- items 1 and 2: idempotent on a fresh role and on an existing one; rotation ------------------
@@ -216,22 +268,65 @@ def test_the_secret_is_not_in_the_postgres_log_when_the_password_statement_fails
         init_dump_role(compose_file=compose, project="p", secrets_dir=secrets_dir, environ={}, runner=read_only_runner)
     message = str(failed.value)
     logs = _pg_logs(pg_server)
-    assert "read-only transaction" in message  # it failed where intended, at the ALTER ROLE
+    # It failed where intended: at the ALTER ROLE, not at an earlier statement (an unconditional
+    # CREATE ROLE would fail first with "role already exists").
+    assert "cannot execute ALTER ROLE in a read-only transaction" in message
     assert "read-only transaction" in logs  # and the server logged the failure (the scan has something to scan)
-    assert secret not in message
+    assert not contains_secret(message, secret)
     assert not seen_in_logs(pg_server, secret)
     assert "STATEMENT:  ALTER ROLE dump_ro" not in logs  # not even the statement without its literal
+
+
+@pytest.mark.parametrize(
+    "setting",
+    ["log_statement = 'all'", "log_min_duration_statement = 0"],
+    ids=["log_statement_all", "log_min_duration_0"],
+)
+def test_the_secret_is_not_in_the_postgres_log_of_a_successful_run_on_a_server_that_logs_statements(
+    pg_server, scratch_db, tmp_path, setting
+):
+    """The SQL payload starts with `SET log_statement = 'none'` and `SET log_min_duration_statement
+    = -1`. They only matter on a server that is configured to log statements, which the test
+    server is not, so the database is configured to log every statement (or every duration with
+    its statement) first. A control statement shows the setting took effect."""
+    db = scratch_db
+    pg_server.psql("postgres", f'ALTER DATABASE "{db}" SET {setting}')
+    secret = _canary("logged")
+    secrets_dir, _, compose = _make_stack(tmp_path, secret)
+    already_logged = len(_pg_logs(pg_server))  # the container log is shared by the whole session
+    control = "SELECT 'logged-control-" + os.urandom(6).hex() + "'"
+    pg_server.psql(db, control)
+    init_dump_role(
+        compose_file=compose, project="p", secrets_dir=secrets_dir, environ={}, runner=_container_runner(pg_server, db)
+    )
+    logs = _pg_logs(pg_server)[already_logged:]
+    assert control in logs  # the server really logs this database's statements
+    assert "ALTER ROLE" not in logs  # and the payload's statements are not among them
+    assert not contains_secret(logs, secret)
+    assert _psql_as_role(pg_server, db, DUMP_ROLE, secret, "SELECT 1").returncode == 0  # the run did its job
 
 
 # --- item 3: process arguments and environments of what the code really spawns --------------------
 
 
-def test_the_watch_sees_a_secret_that_is_in_a_process_argument(pg_server):
-    """Positive control: the same watch finds a canary that IS in an argv, on the host and in the container."""
+ENCODINGS = {
+    "raw": lambda s: s,
+    "url_encoded_in_a_uri": lambda s: f"postgresql://dump_ro:{urllib.parse.quote(s, safe='')}@127.0.0.1/db",
+    "pgpass_escaped": lambda s: "127.0.0.1:5432:db:dump_ro:" + s.replace("\\", "\\\\").replace(":", "\\:"),
+    "shell_quoted": shlex.quote,
+}
+
+
+@pytest.mark.parametrize("encoding", list(ENCODINGS))
+def test_the_watch_sees_a_secret_in_a_process_argument_in_any_encoding(pg_server, encoding):
+    """Positive control: the same watch finds a canary that IS in an argv, raw or encoded, on the
+    host and in the container. A scan for the raw value alone missed the URL-encoded form (a short
+    process whose argv held `postgresql://dump_ro:<url-encoded>@...` kept the test green)."""
     canary = _canary("visible")
+    argument = ENCODINGS[encoding](canary)
     with ArgvWatch([canary], pg_server.name) as watch:
-        host = subprocess.Popen(["sh", "-c", "sleep 2; :", "_", canary]) if HAS_PROC else None
-        inside = subprocess.Popen(["docker", "exec", pg_server.name, "sh", "-c", "sleep 2; :", "_", canary])
+        host = subprocess.Popen(["sh", "-c", "sleep 2; :", "_", argument]) if HAS_PROC else None
+        inside = subprocess.Popen(["docker", "exec", pg_server.name, "sh", "-c", "sleep 2; :", "_", argument])
         try:
             deadline = time.monotonic() + 10
             while time.monotonic() < deadline and not (
@@ -244,9 +339,25 @@ def test_the_watch_sees_a_secret_that_is_in_a_process_argument(pg_server):
                 if p is not None:
                     p.kill()
                     p.wait()
+    assert watch.errors == []
     assert any(h.startswith("container") for h in watch.hits)
     if HAS_PROC:
         assert any(h.startswith("host") for h in watch.hits)
+
+
+@pytest.mark.skipif(not HAS_PROC, reason="needs /proc")
+def test_the_watch_sees_a_20_ms_process_but_not_a_1_ms_one_is_out_of_its_reach(pg_server):
+    """Positive control for a short-lived process: spawn 20 ms processes until the host scan has
+    caught one. The reach is stated, not hidden: a process under about 10 ms is missed (a 1 ms one
+    was missed 8 of 8 times when measured), so the shim logs of the other tests stay the check for
+    those."""
+    canary = _canary("brief")
+    with ArgvWatch([canary], pg_server.name) as watch:
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline and not any(h.startswith("host") for h in watch.hits):
+            subprocess.run(["sh", "-c", "sleep 0.02; :", "_", urllib.parse.quote(canary, safe="")], check=True)
+    assert watch.errors == []
+    assert any(h.startswith("host") for h in watch.hits)
 
 
 def _docker_shim(fakebin: Path, log_dir: Path, container: str, database: str) -> None:
@@ -260,7 +371,10 @@ def _docker_shim(fakebin: Path, log_dir: Path, container: str, database: str) ->
     shim.write_text(
         "#!/bin/sh\n"
         f'printf "%s\\n" "$@" >> "{log_dir}/docker.argv"\n'
-        f'env | grep -v "^PGPASSWORD=" >> "{log_dir}/docker.env"\n'
+        # Only the test server's own password (the line `PGPASSWORD=<it>`) is replaced by a marker,
+        # not the whole variable: a leak of the dump secret under that name, or any other, is still
+        # logged and caught, and the marker line proves the environment was logged.
+        f'env | sed "s/^PGPASSWORD=$PGPASSWORD\\$/PGPASSWORD=<marker>/" >> "{log_dir}/docker.env"\n'
         f'exec "{real}" exec -i -e PGPASSWORD "{container}" psql -h 127.0.0.1 -U {PG_USER} '
         f'-d "${{TEST_DB:-{database}}}" -X -q -v ON_ERROR_STOP=1\n'
     )
@@ -288,15 +402,14 @@ def test_the_real_subprocess_runner_puts_the_secret_in_no_argv_no_environment_no
     argv = (logs / "docker.argv").read_text()
     env = (logs / "docker.env").read_text()
     assert "compose" in argv and "exec" in argv and "-T" in argv  # the shim really was what ran
-    assert "A2A_SECRETS_DIR" in env
+    assert "A2A_SECRETS_DIR" in env and "PGPASSWORD=<marker>" in env  # the environment was logged, whole
     assert _psql_as_role(pg_server, db, DUMP_ROLE, secret, "SELECT 1").returncode == 0  # and the SQL arrived on stdin
-    assert secret not in argv and secret not in env
-    assert secret not in line and secret not in str(failed.value)
+    assert not contains_secret(argv, secret) and not contains_secret(env, secret)
+    assert not contains_secret(line, secret) and not contains_secret(str(failed.value), secret)
     out = capsys.readouterr()
-    assert secret not in out.out + out.err
+    assert not contains_secret(out.out + out.err, secret)
     assert "does not exist" in str(failed.value)
-    assert watch.hits == [], f"the secret was seen in a process argument: {watch.hits}"
-    assert watch.container_samples > 0 and (watch.host_samples > 0 or not HAS_PROC)
+    watch.assert_clean()
     assert not seen_in_logs(pg_server, secret)
 
 
@@ -304,7 +417,7 @@ def test_backup_script_run_shows_the_secret_in_no_process_argument_and_no_contai
     pg_server, scratch_db, tmp_path
 ):
     if not SCRIPT.is_file():
-        pytest.skip(f"missing {SCRIPT}")
+        _unavailable(f"missing {SCRIPT}")
     db = scratch_db
     secret = _canary("sidecar")
     secrets_dir, pw_file, compose = _make_stack(tmp_path, secret)
@@ -330,10 +443,9 @@ def test_backup_script_run_shows_the_secret_in_no_process_argument_and_no_contai
         proc = subprocess.run(["sh", str(SCRIPT), "once"], env=env, capture_output=True, text=True, timeout=120, check=False)
     assert proc.returncode == 0, proc.stderr
     assert len(list(dirs["dumps"].iterdir())) == 1  # a real dump was made, so the whole script ran
-    assert watch.hits == [], f"the secret was seen in a process argument: {watch.hits}"
-    assert watch.container_samples > 0 and (watch.host_samples > 0 or not HAS_PROC)
+    watch.assert_clean()
 
     inspect = subprocess.run(["docker", "inspect", pg_server.name], capture_output=True, text=True, check=True, timeout=30)
-    assert secret not in inspect.stdout  # the dump secret is not in the Postgres container's configuration
-    assert secret not in proc.stdout + proc.stderr
+    assert not contains_secret(inspect.stdout, secret)  # not in the Postgres container's configuration
+    assert not contains_secret(proc.stdout + proc.stderr, secret)
     assert not seen_in_logs(pg_server, secret)

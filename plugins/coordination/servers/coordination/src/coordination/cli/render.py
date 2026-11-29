@@ -124,6 +124,7 @@ def status(out: TextIO, r: dict[str, Any]) -> None:
     def val(v: object) -> str:
         return "null" if v is None else clean(v)
 
+    print(f"version:      coordination {val(r.get('server_version'))}", file=out)  # absent from an older server
     print(f"stage {clean(r['stage'])}, env {clean(r['env'])}, at {ts(r['now'])}", file=out)
     s = r["sessions"]
     print(

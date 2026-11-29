@@ -18,6 +18,7 @@ from a2a_helpers import (
 from auth_helpers import make_config
 from conftest import PLUGIN_DIR, run
 
+import coordination
 from coordination.a2a import CardBuilder, CardsError, load_cards, parse_cards, sync_cards
 from coordination.a2a.cards import EXTENSION_URI, FRONT_DESK_NAME, card_json, deviation_sentence
 from coordination.store.tables import cards as cards_table
@@ -43,7 +44,7 @@ def test_member_card_has_all_eight_required_fields_in_protojson_camelcase():
     for name in REQUIRED:
         assert card.get(name) not in (None, "", [], {}), name
     assert not any("_" in key for key in card), "ProtoJSON is camelCase"
-    assert card["name"] == CARD_CLAUDE and card["version"] == "0.1.0"
+    assert card["name"] == CARD_CLAUDE and card["version"] == "0.1.0"  # the cards-file entry says so, not the server
     assert card["defaultInputModes"] == card["defaultOutputModes"] == ["text/plain", "application/json"]
     assert "supportsAuthenticatedExtendedCard" not in card and "protocolVersion" not in card  # no v0.3 fields (D33)
 
@@ -116,7 +117,7 @@ def test_front_desk_is_generic_no_member_name_no_tenant():
     text = json.dumps(card)
     for member in (CARD_CLAUDE, CARD_AGY, CARD_MAC, "@box", "@mac"):
         assert member not in text  # no member name anywhere
-    assert card["name"] == FRONT_DESK_NAME
+    assert card["name"] == FRONT_DESK_NAME and card["version"] == coordination.__version__  # B22: the one server version
     assert all(i["tenant"] == "" for i in card["supportedInterfaces"])
     assert "bearerAuth" in card["securitySchemes"] and card["securityRequirements"]  # bearer auth declared
     assert [e["uri"] for e in card["capabilities"]["extensions"]] == [EXTENSION_URI]

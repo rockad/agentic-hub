@@ -111,7 +111,9 @@ class McpEnv:
 
     # database helpers ---------------------------------------------------------------------
 
-    def add_session(self, handle: str, *, harness_session_id: str | None = None, ended: bool = False) -> None:
+    def add_session(
+        self, handle: str, *, harness_session_id: str | None = None, ended: bool = False, job_id: str | None = None
+    ) -> None:
         card = handle.split("/", 1)[0]
 
         async def go() -> None:
@@ -124,6 +126,7 @@ class McpEnv:
                         registered_at=self.clock.now(),
                         last_seen_at=self.clock.now(),
                         ended_at=self.clock.now() if ended else None,
+                        job_id=job_id,
                     )
                 )
 

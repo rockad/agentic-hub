@@ -32,6 +32,10 @@ AGY_HARNESS = "antigravity"
 #: What a harness session id may look like before it is stored: `sessions.harness_session_id` is 128
 #: characters. Anything else is no session id (a registration is refused, a `_meta` id is ignored).
 SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
+#: A Claude Code background job id as the registration hook may send it (Z27, B15): a short token. It is
+#: shown next to a handle and is never a routing key, never part of a handle and never authentication.
+#: Use `fullmatch`: `$` would let a trailing newline through.
+JOB_ID_RE = re.compile(r"[A-Za-z0-9-]{1,32}")
 _NAME_STRIP = re.compile(r"[^a-z0-9._-]")
 MAX_NAME = 39  # spec 5.1: the whole session part is at most 48 characters
 #: The name part of a handle: everything between the `/` and the `~`.
@@ -44,6 +48,7 @@ __all__ = [
     "AGY_ROOT_KEY",
     "CARD_RE",
     "HANDLE_RE",
+    "JOB_ID_RE",
     "MAX_NAME",
     "SESSION_ID_RE",
     "build_handle",

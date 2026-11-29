@@ -127,16 +127,27 @@ case ${CLAUDE_JOB_DIR:-} in
 esac
 case $job in *[!A-Za-z0-9-]*) job= ;; esac
 [ "${#job}" -le 32 ] || job=
+plain_body="$body}"
 [ -n "$job" ] && body="$body,\"job_id\":\"$job\""
 body="$body}"
 
-resp=$(curl -q -sS --proto '=http,https' --noproxy '*' --connect-timeout 2 --max-time 5 -K - -X POST \
-  -H 'Content-Type: application/json' -H 'Accept: application/json' \
-  --data "$body" -w '\n%{http_code}' "$URL/sessions" 2>/dev/null <<EOF
+post_sessions() { # $1 is the request body; prints the answer body, then the status code on its own line
+  curl -q -sS --proto '=http,https' --noproxy '*' --connect-timeout 2 --max-time 5 -K - -X POST \
+    -H 'Content-Type: application/json' -H 'Accept: application/json' \
+    --data "$1" -w '\n%{http_code}' "$URL/sessions" 2>/dev/null <<EOF
 header = "Authorization: Bearer $KEY"
 EOF
-)
+}
+resp=$(post_sessions "$body")
 code=$(printf '%s' "$resp" | tail -n 1)
+# A server older than the plugin (before 0.2.4) refuses the unknown field `job_id` with 400 (strict
+# bodies, api 3.5), which would leave every opted-in background job unregistered, silently. Retry ONCE
+# without it: the session then shows no `job` and everything else works. Only when job_id was sent and
+# the answer is exactly 400; any other status, and a 400 of the retry, end the hook as before.
+if [ "$code" = 400 ] && [ -n "$job" ]; then
+  resp=$(post_sessions "$plain_body")
+  code=$(printf '%s' "$resp" | tail -n 1)
+fi
 case $code in 200|201) ;; *) exit 0 ;; esac
 json=$(printf '%s' "$resp" | sed '$d' | tr '\n' ' ')
 rest=${json#*\"handle\"}

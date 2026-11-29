@@ -20,6 +20,7 @@ import json
 from hook_helpers import (
     CARD,
     SID,
+    Reply,
     hook_env,  # noqa: F401  (fixture)
     hook_json,
     plugin_file,
@@ -92,10 +93,61 @@ def test_the_end_hook_sends_no_job_id(register_script, stub, hook_env):
     assert json.loads(req.body) == {"card": CARD, "harness_session_id": SID}
 
 
+# ------------------------------------------ an older server that refuses `job_id` ------------------------------------------
+
+BAD_REQUEST = Reply(400, json.dumps({"code": "invalid_request", "detail": "Unknown field: job_id."}), {"Content-Type": "application/problem+json"})
+
+
+def run_start(register_script, stub, hook_env, **extra):
+    return run_script(register_script, ["start"], stdin=hook_json("SessionStart", source="startup"), env=hook_env(stub.url, **extra))
+
+
+def test_an_old_server_that_answers_400_to_job_id_gets_one_retry_without_it(register_script, stub, hook_env):
+    """The plugin may be updated before the image is rebuilt: a 0.2.3 server has strict bodies and no `job_id`."""
+    stub.script("/sessions", BAD_REQUEST, session_reply())
+    r = run_start(register_script, stub, hook_env, CLAUDE_JOB_DIR="/x/jobs/0a1b2c3d")
+    assert r.returncode == 0 and r.stderr == "" and "Your session handle is" in r.stdout
+    first, second = stub.requests("/sessions")
+    assert json.loads(first.body) == {"card": CARD, "harness_session_id": SID, "job_id": "0a1b2c3d"}
+    assert json.loads(second.body) == {"card": CARD, "harness_session_id": SID}  # same request, no job_id
+    assert second.headers["authorization"] == first.headers["authorization"] == f"Bearer {hook_env.key}"
+
+
+def test_a_400_without_a_job_id_is_not_retried(register_script, stub, hook_env):
+    stub.script("/sessions", BAD_REQUEST, session_reply())
+    r = run_start(register_script, stub, hook_env)  # an attended session: no job_id in the request
+    assert r.returncode == 0 and r.stdout == "" and r.stderr == ""
+    assert len(stub.requests("/sessions")) == 1
+
+
+def test_a_400_for_another_reason_is_retried_once_and_then_given_up(register_script, stub, hook_env):
+    stub.script("/sessions", BAD_REQUEST)  # the last reply repeats: every try is refused
+    r = run_start(register_script, stub, hook_env, CLAUDE_JOB_DIR="/x/jobs/0a1b2c3d")
+    assert r.returncode == 0 and r.stdout == "" and r.stderr == ""
+    first, second = stub.requests("/sessions")  # exactly two requests, never a third
+    assert "job_id" in first.body and "job_id" not in second.body
+
+
+@pytest.mark.parametrize("status", [401, 403, 409, 429, 500, 503])
+def test_no_other_status_is_retried(register_script, stub, hook_env, status):
+    stub.script("/sessions", Reply(status, "{}", {"Content-Type": "application/json"}), session_reply())
+    r = run_start(register_script, stub, hook_env, CLAUDE_JOB_DIR="/x/jobs/0a1b2c3d")
+    assert r.returncode == 0 and r.stdout == "" and r.stderr == ""
+    assert len(stub.requests("/sessions")) == 1
+
+
+def test_a_server_that_accepts_job_id_gets_one_request(register_script, stub, hook_env):
+    stub.script("/sessions", session_reply())
+    r = run_start(register_script, stub, hook_env, CLAUDE_JOB_DIR="/x/jobs/0a1b2c3d")
+    assert r.returncode == 0 and "Your session handle is" in r.stdout
+    (req,) = stub.requests("/sessions")
+    assert json.loads(req.body)["job_id"] == "0a1b2c3d"
+
+
 # ----------------------------------------------- against the real server -----------------------------------------------
 
 
-def test_the_hook_and_the_real_server_show_the_job_in_the_listing_and_in_a2a_peers(scripts, real):
+def test_the_hook_and_the_real_server_show_the_job_in_the_sessions_listing(scripts, real):
     r = run_script(
         scripts["a2a-register"],
         ["start"],

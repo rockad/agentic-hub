@@ -805,7 +805,7 @@ All S1 work lands under `servers/coordination/` unless stated. Keys issued at S1
 - Goal: one place that owns how the system is tested at each level.
 - Scope: `servers/coordination/tests/` layout, CI config, fixtures, a scripted peer, the TCK job. Stream-level unit tests stay with their streams.
 - Layers:
-  - Unit (pytest per module, fake clock, a Postgres test container) and integration (ASGI test client on the real app; long-poll tests against a real `uvicorn` in a container).
+  - Unit (pytest per module, fake clock, a Postgres test container) and integration (ASGI test client on the real app; long-poll tests against a real `uvicorn`, in the test process or as a real `python -m coordination` process; the image CI job only smoke-tests the container, because key creation needs a TTY: wording corrected 2026-11-29 after the S1-TEST inventory).
   - TCK: the A2A TCK against the running server in CI with the deviation allowlist (S1-A2A). Security: S1-SEC.
   - Load regression **[proposal]**: the SP5 D2 driver kept as an on-demand job.
   - Scripted peers: a Python `remote-peer` test peer and two fake local harnesses, HTTP only; they never start a harness.

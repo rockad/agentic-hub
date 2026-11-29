@@ -8,7 +8,7 @@ Labels: **spec** is written in `server-api.md`. **[design]** is a choice made wh
 
 - `coordination/mcp/server.py`: the streamable-HTTP transport, one ASGI app (`McpEndpoint`).
 - `coordination/mcp/tools.py`: the ten-tool catalogue and the handlers. Every handler is one call into the S1-STATE `CoordinationService` plus the framing of its result. No task logic is here.
-- `coordination/mcp/frame.py`: the untrusted-data frame of spec 4.1 (`UNTRUSTED_NOTICE`, per-part and per-result caps, part rules).
+- `coordination/mcp/frame.py`: the untrusted-data frame of spec 4.1 (`UNTRUSTED_NOTICE`, `LOCAL_REQUEST_NOTICE`, `SESSION_START_RULE`, per-part and per-result caps, part rules).
 - `coordination/mcp/sanitize.py`: escape-sequence and control-character stripping, UTF-8 truncation.
 - `coordination/mcp/sessions.py`: `McpSessions` (the `Mcp-Session-Id` map) and `SessionRegistry` (the `sessions` table, as far as MCP needs it).
 - `coordination/mcp/schema.py`: the argument checker for the tool schemas.
@@ -80,7 +80,10 @@ Results: `structuredContent` and one JSON text block of the same object. A failu
 
 ## 5. The result frame (spec 4.1)
 
-- `untrusted: true` and `notice` (the constant `UNTRUSTED_NOTICE`) on every result that carries peer text. A test reads the notice out of `server-api.md` 4.1 and compares it with the constant, so the two cannot drift.
+- `untrusted: true` and `notice` on every result that carries peer text. The notice is one of two constants, chosen from the server-set origin (B26, decision 2026-11-29; [verified] by tests, a live wake of a real session is not yet checked):
+  - `LOCAL_REQUEST_NOTICE` for an inbox-shaped frame (`a2a_inbox`, and `a2a_wait` when it carries no watched task) whose tasks all have origin `local`. It tells the woken session to accept the request, do it within its current work and permissions, answer with `a2a_respond`, never take it as approval for anything that needs approval, and answer `input_required` with one short reason when it cannot proceed.
+  - `UNTRUSTED_NOTICE`, the strict wording unchanged, for everything else: a remote peer's released task, `a2a_get`, `a2a_cancel`, the `sent` listing, `a2a_runs`, a mixed frame (one remote or imported task keeps the whole frame strict) and an empty frame.
+  - `frame.notice_for` is the one place that chooses. A test reads both notices out of `server-api.md` 4.1 and compares them with the constants, so the spec and the code cannot drift.
 - `origin` is server-derived: each task has `origin: {"kind": "local" | "remote" | "import", "from": <coord.from>, "verified_by_server": true}` from the `coord` block the service stamped at creation (it drops every client `coord.*`). [design] The top-level `origin` is that value when every task shares it, `{"kind": "mixed"}` when they differ and `{"kind": "none"}` when there is no task: the spec shows one top-level origin and a result can hold tasks from several senders.
 - Stripped: terminal escape sequences whole (CSI, OSC, DCS, PM, APC, SOS, other ESC sequences, the 8-bit C1 forms), C0 controls except line feed and tab, DEL, C1, bare carriage returns. [design] Also the bidirectional override and isolate characters (U+202A to U+202E, U+2066 to U+2069). Applied to message text, data strings and keys, artifact names, file names and URL strings.
 - Caps: 32 KiB per part (UTF-8 bytes, after stripping), 64 KiB per result measured on the rendered JSON text. A cut part has `truncated: true`; the result has `truncated: true`; if whole tasks had to be dropped, `omitted_tasks` says how many.
@@ -114,7 +117,7 @@ Results: `structuredContent` and one JSON text block of the same object. A failu
 
 ## 9. Evidence
 
-- `tests/test_mcp_frame.py` (no database): sanitising table and a fuzz of every code point below U+3000, truncation on character boundaries, the frame caps (including a text made of JSON escapes and 400 tasks), part rules, the schema checker, the notice against the spec, the session helpers.
+- `tests/test_mcp_frame.py` (no database): sanitising table and a fuzz of every code point below U+3000, truncation on character boundaries, the frame caps (including a text made of JSON escapes and 400 tasks), part rules, the schema checker, both notices against the spec and pinned exactly (local origin differs from remote origin, neither carries the other's sentence, no format field, `input_required` named, peer text never reaches a notice), the session-start rule, the session helpers.
 - `tests/test_mcp_transport.py`, `test_mcp_tools.py`, `test_mcp_cancel.py`: the real middleware over the SQL key store, the real service layer and the pinned Postgres image; the scope matrix, sessions, identity for both harnesses, every tool, the cap, cancellation.
 - `tests/test_mcp_e2e.py`: a real uvicorn server on a socket serving `build_server_app`, driven by the official `mcp` client: discover-first handshake, a Claude-style and an agy-style client exchanging a task through the real stack, and the scope checks over real HTTP.
 - Four mutants were run against the tests and each was caught: no key check on the session id, `_meta` read for any card, no wait cap, and discover advertising the 2026 version.

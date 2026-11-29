@@ -89,6 +89,12 @@ class PendingView:
     #: AW1 (Z23): with `announce=1`, tell the session to re-arm its listener now (opted in, not
     #: listening, not told within the announce window).
     rearm: bool = False
+    #: WS2 of Z25: tasks this session sent that have an answer it has not read. A count only; it never
+    #: wakes anything and never enters the anti-loop rule.
+    sent_answered: int = 0
+    #: WS2 of Z25: with `announce=1`, say the sent count now (above zero and changed, or ten minutes
+    #: after the last time, the same dedupe as `announce`, kept apart from it).
+    sent_announce: bool = False
 
 
 class WakeService:
@@ -302,7 +308,20 @@ class WakeService:
             key = handle + "|rearm"
             now = self._clock.now()
             told = self._announcer.check(key, 1 if opted_in and not listening else 0, now, record=True)
-        return PendingView(count, say, held, listening=listening, wake_opted_in=opted_in, rearm=told)
+        # WS2 of Z25: the sender update counter rides on the same call. Its own announce memory
+        # (`<handle>|sent`), so it neither suppresses nor is suppressed by the pending count.
+        sent = await self._svc.sent_answered_count(handle)
+        sent_say = self._announcer.check(handle + "|sent", sent, self._clock.now(), record=announce) if announce else False
+        return PendingView(
+            count,
+            say,
+            held,
+            listening=listening,
+            wake_opted_in=opted_in,
+            rearm=told,
+            sent_answered=sent,
+            sent_announce=sent_say,
+        )
 
     async def opt_in(self, session: Session) -> None:
         """AW1 (Z23): record the session's first successful park as its opt-in to idle wake. A no-op
@@ -318,6 +337,11 @@ class WakeService:
         """The hook text: a server constant with one validated integer (spec 7.5, security
         invariants)."""
         return f"[a2a] {min(max(int(count), 1), MAX_COUNT)} pending. Call a2a_inbox."
+
+    def sent_stub(self, count: int) -> str:
+        """WS2 of Z25: the sender-counter sentence, a server constant with one validated integer. It
+        is added to the hook text after the pending sentence; it names no task and no peer."""
+        return f"[a2a] {min(max(int(count), 1), MAX_COUNT)} of your sent tasks have an answer. Call a2a_get."
 
 
 async def _until_disconnect(receive: Receive) -> None:

@@ -74,6 +74,8 @@ def test_first_park_sets_the_opt_in_and_pending_reports_it(pg_db):
                 "listening": False,
                 "wake_opted_in": False,
                 "rearm": False,
+                "sent_answered": 0,
+                "sent_announce": False,
             }
             listener = wk.listen(http, wk.keys.agy, HS_AGY, wait=2, headers={"X-Coord-Again": "1"})
             await wk.parked_and_checked(H_AGY)
@@ -92,6 +94,8 @@ def test_first_park_sets_the_opt_in_and_pending_reports_it(pg_db):
                 "listening": False,
                 "wake_opted_in": True,
                 "rearm": False,
+                "sent_answered": 0,
+                "sent_announce": False,
             }
 
     run_wake(wk, scenario)

@@ -76,6 +76,18 @@ TERMINAL_STATES: frozenset[int] = frozenset(
 )
 TERMINAL_NAMES: tuple[str, ...] = tuple(sorted(S.Name(s) for s in TERMINAL_STATES))
 REJECTED_NAME = S.Name(S.TASK_STATE_REJECTED)
+#: WS2 of Z25: the states in which a task the session sent "has an answer": the recipient finished it
+#: (completed, failed, rejected), asked a real question (input_required) or it was cancelled.
+ANSWERED_NAMES: tuple[str, ...] = tuple(
+    S.Name(s)
+    for s in (
+        S.TASK_STATE_COMPLETED,
+        S.TASK_STATE_FAILED,
+        S.TASK_STATE_REJECTED,
+        S.TASK_STATE_INPUT_REQUIRED,
+        S.TASK_STATE_CANCELED,
+    )
+)
 
 #: SQLSTATE of a unique violation. asyncpg reports it as `sqlstate` on the DBAPI error.
 _UNIQUE_VIOLATION = "23505"
@@ -91,7 +103,7 @@ MAX_CAS_ATTEMPTS = 8
 #: where it came from) never changes.
 MUTABLE_INDEX_COLUMNS = frozenset(
     {"to_card", "to_handle", "addressing", "hold", "offer_count", "last_offered_at", "next_offer_at",
-     "expires_at", "released_at"}
+     "expires_at", "released_at", "sender_seen_version"}
 )
 
 
@@ -181,6 +193,18 @@ class IndexRow:
     next_offer_at: datetime | None
     expires_at: datetime | None
     released_at: datetime | None
+    #: WS2 of Z25: the task version the sender last read or caused (None: never). See `count_sent_answered`.
+    sender_seen_version: int | None = None
+
+
+@dataclass(frozen=True)
+class SentRow:
+    """One task a session sent, for the `sent` listing of `a2a_inbox` (WS2 of Z25)."""
+
+    task: pb.Task
+    index: IndexRow
+    #: True when the task is in an answered state the sender has not read at its current version.
+    unseen: bool
 
 
 @dataclass(frozen=True)
@@ -247,6 +271,11 @@ def _as_int(version: TaskVersion) -> int:
     if not isinstance(value, int):
         raise TypeError(f"integer task versions only, got {type(value).__name__}")
     return value
+
+
+def version_number(version: TaskVersion) -> int | None:
+    """The integer of a task version, or None when the version row is missing."""
+    return None if version.is_missing else _as_int(version)
 
 
 class CoordTaskStore:
@@ -626,6 +655,77 @@ class CoordTaskStore:
     def _sent_by(self, handle: str) -> sa.ColumnElement[bool]:
         """B9: true when `handle` is the originating session of the task (`coord.from`)."""
         return self._tm.task_metadata["coord"]["from"].as_string() == handle
+
+    def _sent_by_session(self, handle: str, card_id: str) -> sa.ColumnElement[bool]:
+        """True for a task `handle` sent: originated by its card's key (`from_principal`, indexed) and
+        stamped with its handle by the server at send (`coord.from`). A remote peer's task has the
+        peer as principal and no `from`, so it is never "sent by" a session."""
+        return sa.and_(task_index.c.from_principal == card_id, self._sent_by(handle))
+
+    def _sent_unseen_answer(self) -> sa.ColumnElement[bool]:
+        """WS2 of Z25: the task is in an answered state (`ANSWERED_NAMES`), is not held, and the
+        sender has not read it at its current version (`sender_seen_version` NULL or older)."""
+        return sa.and_(
+            task_index.c.hold.is_(None),
+            self._tm.status["state"].as_string().in_(ANSWERED_NAMES),
+            sa.or_(
+                task_index.c.sender_seen_version.is_(None),
+                TaskVersionModel.version > task_index.c.sender_seen_version,
+            ),
+        )
+
+    def _sent_from(self) -> sa.Join:
+        ix, tm, vm = task_index, self._tm, TaskVersionModel
+        return ix.join(tm.__table__, tm.id == ix.c.task_id).join(
+            vm.__table__, sa.and_(vm.task_id == tm.id, vm.owner == tm.owner)
+        )
+
+    async def count_sent_answered(self, handle: str, card_id: str) -> int:
+        """WS2 of Z25: how many tasks `handle` sent have an answer it has not read (`a2a_get` or
+        `a2a_wait` on the task, or cancelling it, marks it read at the version it saw). By SQL, no
+        bodies. A task counts once; a change of state after it was read brings it back."""
+        stmt = (
+            sa.select(sa.func.count())
+            .select_from(self._sent_from())
+            .where(self._sent_by_session(handle, card_id), self._sent_unseen_answer())
+        )
+        async with self._maker() as session:
+            return int((await session.execute(stmt)).scalar_one())
+
+    async def sent_rows(self, handle: str, card_id: str, limit: int) -> list[SentRow]:
+        """The tasks `handle` sent, most recently changed first, each flagged `unseen` by the rule of
+        `count_sent_answered`. Held tasks are left out (a local session never has one). Read only."""
+        tm = self._tm
+        stmt = (
+            sa.select(tm, task_index, self._sent_unseen_answer().label("unseen"))
+            .select_from(self._sent_from())
+            .where(self._sent_by_session(handle, card_id), task_index.c.hold.is_(None))
+            .order_by(tm.last_updated.desc(), tm.id)
+            .limit(limit)
+        )
+        async with self._maker() as session:
+            rows = (await session.execute(stmt)).all()
+        out: list[SentRow] = []
+        for row in rows:
+            task_row, *rest, unseen = row
+            index_values = dict(zip(task_index.c.keys(), rest, strict=True))
+            out.append(SentRow(self._db._from_orm(task_row), IndexRow(**index_values), bool(unseen)))  # noqa: SLF001
+        return out
+
+    async def mark_sender_seen(self, task_id: str, seen: int) -> bool:
+        """Record that the sender read `task_id` at version `seen` (the version of the same read, so
+        a write after it is newer and counts again). Only ever moves the mark forward. True if the
+        row changed."""
+        stmt = (
+            sa.update(task_index)
+            .where(
+                task_index.c.task_id == task_id,
+                sa.or_(task_index.c.sender_seen_version.is_(None), task_index.c.sender_seen_version < seen),
+            )
+            .values(sender_seen_version=seen)
+        )
+        async with self._maker.begin() as session:
+            return (await session.execute(stmt)).rowcount > 0
 
     async def count_pending(
         self, handle: str, card_id: str, now: datetime, reoffer_max: int, *, queued_only_from: str | None = None

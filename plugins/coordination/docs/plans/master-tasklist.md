@@ -563,7 +563,7 @@ AW: agy idle wake (3.9)
 - [ ] (user) Remaining history-rewrite owner decisions (master-plan 10.7): window date and duration, forks and clones check, dependent repositories and notes to update, retention of the offline mirror
 - [x] (user) Rebuild the coordination image, recreate the container and update the Claude Code plugin to 0.2.3 (done 2026-11-29 on the user's request, run by the PM [verified]); reinstall the plugin in agy (done by the user 2026-11-29 [verified from disk: 0.2.3])
 - [ ] (user) Z28 live check L8: one background job with `A2A_LISTEN_BACKGROUND=1` (see 4.2)
-- [ ] (user) Give Doc-Cr access to the private repository (cognitive-engine review; an action, no design choice)
+- [x] (user) Doc-Cr access to the private repository: not needed for now (user, 2026-11-29: Doc-Cr does not review cognitive-engine for the time being); reopen only if the user asks
 - [ ] (user) Z29: later, create the restic repository and a 0600 password file for `a2a-restic-backup.sh` (the agents never read it)
 - [ ] (user) Z30: once coordination, clarify and Jev are finished, take the cognitive-engine items in one batched `/clarify` round: L-g1, the Stage 2 go and cap, RFC 006, the Lookup cutover
 - [x] (user) The go for WS-A (Z27 and B22) and WS-B (Z29), given 2026-11-29; WS-B is done (see 4.2), WS-A is building

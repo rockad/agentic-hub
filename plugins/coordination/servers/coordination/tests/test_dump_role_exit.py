@@ -63,27 +63,32 @@ ROLE_STATE_SQL = (
 EXPECTED_ROLE_STATE = "t|f|f|f|f|t|1"  # login, no privileges of its own, read-all-data granted once
 
 
+def exact_forms(secret: str) -> dict[str, str]:
+    """The exact encodings of a secret, by name (no random tail)."""
+    return {
+        "raw": secret,
+        "sql_literal": sql_literal(secret)[1:-1],
+        "url_encoded": urllib.parse.quote(secret, safe=""),
+        "pgpass_escaped": secret.replace("\\", "\\\\").replace(":", "\\:"),
+        "shell_quoted": shlex.quote(secret),
+    }
+
+
 def secret_forms(secret: str) -> list[str]:
     r"""Every form a secret could reach a log, an argv or an environment in.
 
     A scan for the raw value alone misses an encoded one: the canary holds `'`, `\`, `:` and `$`,
     so a URI (`postgresql://dump_ro:<url-encoded>@host/db`), a pgpass line (`\:` and `\\`), a SQL
     literal (`''`) and a shell word (`'"'"'`) are each a different string. The random hex tail has
-    none of those characters, so it matches every one of them; it is listed with the exact forms
-    so a failure names what was found.
+    none of those characters, so it matches every one of them: production scans use all the exact
+    forms and the tail. The positive controls pass ONE exact form as the needle, tail disabled, so
+    each encoding is shown detectable on its own.
     """
-    return [
-        secret,
-        sql_literal(secret)[1:-1],
-        urllib.parse.quote(secret, safe=""),
-        secret.replace("\\", "\\\\").replace(":", "\\:"),
-        shlex.quote(secret),
-        secret.rsplit("-", 1)[1],
-    ]
+    return [*exact_forms(secret).values(), secret.rsplit("-", 1)[1]]
 
 
-def contains_secret(text: str, secret: str) -> bool:
-    return any(form in text for form in secret_forms(secret))
+def contains_secret(text: str, secret: str, forms: list[str] | None = None) -> bool:
+    return any(form in text for form in (secret_forms(secret) if forms is None else forms))
 
 
 class ArgvWatch:
@@ -100,8 +105,9 @@ class ArgvWatch:
     thread that dies) is recorded in `errors`, and `assert_clean` fails on it.
     """
 
-    def __init__(self, secrets: list[str], container: str) -> None:
-        self._needles = [form for s in secrets for form in secret_forms(s)]
+    def __init__(self, secrets: list[str], container: str, *, needles: list[str] | None = None) -> None:
+        """`needles` replaces the forms derived from `secrets` (a positive control passes one)."""
+        self._needles = needles if needles is not None else [f for s in secrets for f in secret_forms(s)]
         self._container = container
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
@@ -309,22 +315,26 @@ def test_the_secret_is_not_in_the_postgres_log_of_a_successful_run_on_a_server_t
 # --- item 3: process arguments and environments of what the code really spawns --------------------
 
 
-ENCODINGS = {
-    "raw": lambda s: s,
-    "url_encoded_in_a_uri": lambda s: f"postgresql://dump_ro:{urllib.parse.quote(s, safe='')}@127.0.0.1/db",
-    "pgpass_escaped": lambda s: "127.0.0.1:5432:db:dump_ro:" + s.replace("\\", "\\\\").replace(":", "\\:"),
-    "shell_quoted": shlex.quote,
+#: How each exact form of the secret shows up in an argv (the form is the needle, nothing else is).
+ARGV_WRAPPERS = {
+    "raw": lambda form: form,
+    "sql_literal": lambda form: f"ALTER ROLE dump_ro PASSWORD '{form}'",
+    "url_encoded": lambda form: f"postgresql://dump_ro:{form}@127.0.0.1/db",
+    "pgpass_escaped": lambda form: f"127.0.0.1:5432:db:dump_ro:{form}",
+    "shell_quoted": lambda form: form,
 }
 
 
-@pytest.mark.parametrize("encoding", list(ENCODINGS))
-def test_the_watch_sees_a_secret_in_a_process_argument_in_any_encoding(pg_server, encoding):
-    """Positive control: the same watch finds a canary that IS in an argv, raw or encoded, on the
-    host and in the container. A scan for the raw value alone missed the URL-encoded form (a short
-    process whose argv held `postgresql://dump_ro:<url-encoded>@...` kept the test green)."""
+@pytest.mark.parametrize("encoding", list(ARGV_WRAPPERS))
+def test_the_watch_sees_each_exact_form_of_a_secret_in_a_process_argument_on_its_own(pg_server, encoding):
+    """Positive control, one form at a time: the watch's ONLY needle is that one exact form (the
+    random tail is not a needle here), and it finds it in an argv on the host and in the container.
+    A scan for the raw value alone missed the URL-encoded form (a short process whose argv held
+    `postgresql://dump_ro:<url-encoded>@...` kept the test green)."""
     canary = _canary("visible")
-    argument = ENCODINGS[encoding](canary)
-    with ArgvWatch([canary], pg_server.name) as watch:
+    form = exact_forms(canary)[encoding]
+    argument = ARGV_WRAPPERS[encoding](form)
+    with ArgvWatch([canary], pg_server.name, needles=[form]) as watch:
         host = subprocess.Popen(["sh", "-c", "sleep 2; :", "_", argument]) if HAS_PROC else None
         inside = subprocess.Popen(["docker", "exec", pg_server.name, "sh", "-c", "sleep 2; :", "_", argument])
         try:
@@ -352,10 +362,11 @@ def test_the_watch_sees_a_20_ms_process_but_not_a_1_ms_one_is_out_of_its_reach(p
     was missed 8 of 8 times when measured), so the shim logs of the other tests stay the check for
     those."""
     canary = _canary("brief")
-    with ArgvWatch([canary], pg_server.name) as watch:
+    url_form = exact_forms(canary)["url_encoded"]
+    with ArgvWatch([canary], pg_server.name, needles=[url_form]) as watch:
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline and not any(h.startswith("host") for h in watch.hits):
-            subprocess.run(["sh", "-c", "sleep 0.02; :", "_", urllib.parse.quote(canary, safe="")], check=True)
+            subprocess.run(["sh", "-c", "sleep 0.02; :", "_", url_form], check=True)
     assert watch.errors == []
     assert any(h.startswith("host") for h in watch.hits)
 

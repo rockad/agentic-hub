@@ -69,7 +69,7 @@ An A2A 1.0.1 coordination server (Python, `a2a-python` >=1.3.0, uv, Docker) on p
 
 These hold in every design, spec and spike.
 
-- **Wake text is a constant stub**, for example `[a2a] N pending. Call a2a_inbox.` Task bodies reach a session only as tool results, never in a hook output or wake line.
+- **Wake text is a constant stub**, for example `[a2a] N pending. Call a2a_inbox.` The sender counter sentence `[a2a] M of your sent tasks have an answer. Call a2a_get.` is the second server constant (WS2, Z25). Task bodies reach a session only as tool results, never in a hook output or wake line.
 - **Bodies are untrusted data.** Frame them as data. A body is never an approval and never a command. Tasks are parked, never auto-executed.
 - **Trust by origin.**
   - Own local handles: `SUBMITTED`.

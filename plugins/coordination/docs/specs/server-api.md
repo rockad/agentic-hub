@@ -150,7 +150,7 @@ Our tables [design]:
 | `cards` | card registry, loaded from the cards file at start | `card_id`, `harness`, `machine`, `card_json` |
 | `sessions` | registered sessions | `handle` (unique), `card_id`, `harness_session_id`, `registered_at`, `last_seen_at`, `ended_at`, unique on (`card_id`, `harness_session_id`) |
 | `api_keys` | service-issued API keys, hashed [D24] | `key_id` (the `<keyid>` of the key, indexed), `env`, `name`, `scope`, `card_id` (owner card), `peer_id`, `cards_allowed`, `tailnet_node`, `tailnet_login`, `secret_hash`, `created_at`, `expires_at`, `last_used_at`, `revoked_at` (`tailnet_node` and `tailnet_login` bind a `local-harness` key to the machine it was issued for [D17, D23]; a `remote-peer` key with a `peer_id` and `cards_allowed` is the allowlist entry [D18]) |
-| `task_index` | routing and visibility per task | `task_id`, `from_principal`, `origin`, `to_card`, `to_handle`, `addressing`, `hold`, `offer_count`, `last_offered_at`, `next_offer_at`, `expires_at`, `released_at` |
+| `task_index` | routing and visibility per task | `task_id`, `from_principal`, `origin`, `to_card`, `to_handle`, `addressing`, `hold`, `offer_count`, `last_offered_at`, `next_offer_at`, `expires_at`, `released_at`, `sender_seen_version` (WS2 of Z25: the task version the sender last read, migration 6) |
 | `wakes` | wake budget and wake confirmation | `wake_id`, `handle`, `at`, `pending_n`, `confirmed_at` |
 | `status_runs` | cognitive-engine run status, one row per run (build after S1) | defined in [status-client.md](https://github.com/rockad/agentic-hub/blob/main/plugins/coordination/docs/specs/status-client.md) section 6 (authoritative) |
 | `status_events` | cognitive-engine status posts, append-only (build after S1) | defined in status-client.md section 6 (authoritative) |
@@ -729,7 +729,7 @@ Behaviour:
 
 ### 4.3 `a2a_inbox` (read)
 
-Input: `{"limit": 10, "include_followups": true}` (`limit` 1 to 50).
+Input: `{"limit": 10, "include_followups": true, "sent": false}` (`limit` 1 to 50). With `"sent": true` it lists the tasks this session **sent** instead (WS2 of Z25, B16; see the end of this section).
 
 Output: framed (4.1), `tasks` is a list of:
 
@@ -756,15 +756,17 @@ Behaviour [D10, design]:
 - Each task listed is recorded as offered: `offer_count` increases and `next_offer_at` is set (6.3). The state does not change.
 - Marks the most recent wake for this handle as confirmed (7.5).
 
+`sent` listing (B16, decided Z25) [design]: `"sent": true` returns the tasks the bound session sent, most recently changed first, in the same frame as above plus `"sent": true` and `"sent_answered"` (how many of the session's sent tasks have an answer it has not read, in all). Each task has the 4.3 fields except `kind`, `addressed_to` and `offer_count`, with an empty `messages` list (state and server-set fields only; the text is what `a2a_get` returns), `sent_to` (the handle or card it was sent to) and `answer_unseen` (the task is in completed, failed, rejected, input_required or canceled and the session has not read it at its current version). It is read only: it records no offer, claims nothing and does not confirm a wake. `limit` applies; `include_followups` does not.
+
 ### 4.4 `a2a_get` (read)
 
-Input: `{"task_id": "uuid", "history_length": 20}`. Output: one task in the 4.3 shape, framed, with artifacts. Errors: `task_not_found` (also returned for a task the caller may not see, so existence is not revealed).
+Input: `{"task_id": "uuid", "history_length": 20}`. Output: one task in the 4.3 shape, framed, with artifacts. Errors: `task_not_found` (also returned for a task the caller may not see, so existence is not revealed). When the caller is the session that sent the task, the read also marks the task as read at the version it returned, which clears it from the sender update counter (7.5, WS2 of Z25).
 
 ### 4.5 `a2a_wait` (read)
 
 Input: `{"timeout_seconds": 30, "task_ids": ["uuid"]}`. `timeout_seconds` 1 to `A2A_MAX_WAIT_S` (default 50, see below); `task_ids` optional, to wait for changes on tasks the caller opened.
 
-Output: the same shape as `a2a_inbox` when something is wakeable or a watched task changed state; otherwise `{"timed_out": true}`.
+Output: the same shape as `a2a_inbox` when something is wakeable or a watched task changed state; otherwise `{"timed_out": true}`. For a watched task the caller sent, the call also marks it as read (sender update counter, 7.5, WS2 of Z25).
 
 Notes:
 
@@ -1178,6 +1180,7 @@ Confirmation [D8, design]: a wake is confirmed when the same handle calls `a2a_i
 - `pending` counts wakeable-eligible tasks for the handle (including claimable card tasks). No bodies. It does not record offers.
 - `announce` is true only when `pending > 0` and the count changed since the last announcement to this handle, or 10 minutes passed [design]. This keeps a PreInvocation hook, which fires before every model call in agy, from re-injecting the same line each time. The dedupe lives on the server so the hook scripts stay trivial.
 - With `announce` omitted the endpoint just returns the count.
+- `sent_answered` and `sent_announce` (WS2 of Z25, [design]): the number of tasks this session sent that have an answer it has not read (completed, failed, rejected, input_required or canceled, once per task; `a2a_get` or `a2a_wait` on the task clears it), and whether to say so now (the same changed-or-ten-minutes rule as `announce`, remembered apart from it). A count only: it never wakes, never enters `pending` and never touches the anti-loop rule (wake.md section 14).
 
 `POST /wake/pending` accepts the Claude Code `UserPromptSubmit` HTTP hook input (JSON with `session_id`) and returns the hook output [reported, t1b section 5.1 sketch; exact field names for the HTTP hook need a check, settled by spikes.md SP1 T11]:
 
@@ -1186,7 +1189,7 @@ Confirmation [D8, design]: a wake is confirmed when the same handle calls `a2a_i
   "additionalContext": "[a2a] 2 pending. Call a2a_inbox."}}
 ```
 
-When there is nothing to announce it returns `{}` with status 200. The string is a server constant with one integer. It is the busy-session path: tasks surface at the next user prompt without a wake.
+When there is nothing to announce it returns `{}` with status 200. The string is a server constant with one integer; since WS2 of Z25 it may also hold the sentence `[a2a] M of your sent tasks have an answer. Call a2a_get.` (one integer M, 1 to 9999), alone or after the pending sentence, joined by one space. It is the busy-session path: tasks surface at the next user prompt without a wake.
 
 ### 7.6 Known limits (carried from the audit)
 

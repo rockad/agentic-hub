@@ -718,7 +718,7 @@ Input:
 }
 ```
 
-Output: `{"handle", "card", "bound": true, "pending": <int>, "held_for_review": <int>, "writes_enabled": <bool>, "server_version": "..."}`.
+Output: `{"handle", "card", "bound": true, "pending": <int>, "held_for_review": <int>, "writes_enabled": <bool>, "server_version": "..."}`. `server_version` is the server package version, which is also the plugin version (B22, one number written in `pyproject.toml`, checked against every manifest by `tests/test_version_agreement.py`); the MCP server info, the front-desk card (a member card says what its cards-file entry says, else the same number) and `a2a-coord status` print it too.
 
 Behaviour:
 

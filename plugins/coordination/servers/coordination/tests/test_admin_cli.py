@@ -215,7 +215,7 @@ def test_server_errors_are_shown_with_their_code_and_unreachable_is_exit_2():
 
 def test_status_and_card_check_render_and_card_check_exit_codes():
     status = {
-        "now": "2026-11-16T09:00:00+00:00", "stage": "s1", "env": "dev",
+        "now": "2026-11-16T09:00:00+00:00", "server_version": "9.8.7", "stage": "s1", "env": "dev",
         "sessions": {"registered": 1, "active": 1, "ended": 0, "by_card": [{"card": "claude-code@box", "registered": 1, "active": 1}], "mcp_bound": 1},
         "listeners": {"parked": None},
         "pending": {"submitted": 2, "card_queue": 1, "held": 1, "working": 0, "by_card": [{"card": "claude-code@box", "submitted": 2}]},
@@ -225,6 +225,10 @@ def test_status_and_card_check_render_and_card_check_exit_codes():
     }  # fmt: skip
     code, out, _, _ = run_cli(["status"], client=FakeClient(replies={"status": status}))
     assert code == 0 and "listeners:    null parked" in out and "schema:       coordination v2" in out and "[STALE]" not in out
+    assert "version:      coordination 9.8.7" in out  # B22: the server version is on the status screen
+    older = {k: v for k, v in status.items() if k != "server_version"}  # an older server sends no such field
+    code, out, _, _ = run_cli(["status"], client=FakeClient(replies={"status": older}))
+    assert code == 0 and "version:      coordination null" in out
     stale_status = {**status, "backup": {"dump_age_h": 40.0, "stale": True}}
     code, out, _, _ = run_cli(["status"], client=FakeClient(replies={"status": stale_status}))
     assert code == 0 and "last good dump 40.0 h ago" in out and "[STALE]" in out

@@ -12,6 +12,7 @@ schema version; "additions [design]"), and which ones are filled today:
 | `pending` | `task_index` joined to the SDK `tasks` table | real |
 | `budgets` | the `wakes` table, last hour, against `A2A_WAKE_BUDGET_PER_H` | real; empty until S1-WAKE writes wakes |
 | `stale_offers` | `SUBMITTED` tasks offered `A2A_REOFFER_MAX` times [design] | real |
+| `server_version` | `coordination.__version__`, the one server version (B22) | real |
 | `schema` | `coord_schema_version` and the SDK's Alembic revision | real |
 | `backup` | `dump_age_h` and `stale` from the dump sidecar's `last_ok` file (`null` = unknown) | real |
 
@@ -39,6 +40,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from a2a.server.models import TaskModel
 from a2a.types import a2a_pb2 as pb
+from coordination import __version__
 from coordination.a2a.cards import CardBuilder, CardRegistry, deviation_sentence
 from coordination.admin.keystore import KeyAdminStore
 from coordination.admin.protocol import AdminError
@@ -160,6 +162,7 @@ class StatusAdmin:
         registered = sum(int(r[2]) for r in session_rows)
         return {
             "now": now.isoformat(),
+            "server_version": sanitize_preview(__version__),
             "stage": sanitize_preview(self._config.exposure_stage),
             "env": sanitize_preview(self._config.env),
             "sessions": {

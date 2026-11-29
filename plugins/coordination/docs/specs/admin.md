@@ -104,6 +104,7 @@ Counts and identifiers only; no body, no secret, no hash. Fields, and what is fi
 | `pending` | `task_index` joined to the SDK `tasks` table: submitted, in a card queue, held, working, submitted by card | real |
 | `budgets` | `wakes` table, last hour, against `A2A_WAKE_BUDGET_PER_H`, per handle | real; has rows since S1-WAKE writes one per wake |
 | `stale_offers` | `SUBMITTED` tasks offered `A2A_REOFFER_MAX` times and still unconfirmed **[design: the meaning of "stale"]**, count and up to 20 ids | real |
+| `server_version` | `coordination.__version__`: the server package version, equal to the plugin version (B22, 0.2.4; `a2a-coord status` prints it as `version:`) | real |
 | `schema` | `coord_schema_version` and the SDK's Alembic revision | real |
 | `backup` | `dump_age_h` from the sidecar's `last_ok` file (`null` = unknown) **[design: an addition]** | real |
 

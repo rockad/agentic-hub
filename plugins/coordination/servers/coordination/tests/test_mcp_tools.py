@@ -24,6 +24,7 @@ from mcp_helpers import (
     peer_caller,
 )
 
+import coordination
 from coordination.auth.keys import parse_key
 from coordination.mcp import frame as F
 from coordination.store.task_store import IndexEntry
@@ -90,7 +91,7 @@ def test_hello_handle_mode_checks_the_handle(env):
     assert c.call(env.keys.claude, "a2a_inbox").text == NOT_BOUND
     ok = c.call(env.keys.claude, "a2a_hello", {"handle": H_CLAUDE})
     assert ok.data["handle"] == H_CLAUDE and ok.data["card"] == CARD_CLAUDE and ok.data["bound"] is True
-    assert ok.data["writes_enabled"] is True and ok.data["server_version"] == "0.1.0"
+    assert ok.data["writes_enabled"] is True and ok.data["server_version"] == coordination.__version__
     assert ok.data["pending"] == 0 and ok.data["held_for_review"] == 0
     # Z17: an ended handle is not refused any more: `a2a_hello` revives it (was `session_ended`).
     revived = c.call(env.keys.claude, "a2a_hello", {"handle": f"{CARD_CLAUDE}/gone~aaaaaaa9"})

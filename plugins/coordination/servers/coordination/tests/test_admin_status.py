@@ -8,6 +8,7 @@ from typing import Any
 
 from auth_helpers import FixedClock, make_config
 from conftest import run
+import coordination
 from coordination.a2a.cards import CardRegistry
 from coordination.admin.keystore import InMemoryKeyAdminStore
 from coordination.admin.status import StatusAdmin
@@ -96,3 +97,9 @@ def test_status_backup_missing_last_ok_is_unknown_and_not_stale(monkeypatch, tmp
     clock = FixedClock()
     res = _status_for(monkeypatch, tmp_path / "missing_last_ok", clock)
     assert res["backup"] == {"dump_age_h": None, "stale": False}
+
+
+def test_status_reports_the_server_version(monkeypatch, tmp_path):
+    """B22: `a2a-coord status` says which server build answered, the one `coordination.__version__`."""
+    res = _status_for(monkeypatch, tmp_path / "no_last_ok", FixedClock())
+    assert res["server_version"] == coordination.__version__

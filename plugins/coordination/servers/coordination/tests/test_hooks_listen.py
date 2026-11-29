@@ -21,6 +21,7 @@ pytestmark = pytest.mark.hooks
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -478,6 +479,36 @@ def test_the_log_holds_no_hook_input_no_key_and_no_server_text(listen, stub, hoo
     assert log.strip(), "the log is written"
     for needle in (sentinel, "/home/user", hook_env.key, "SERVER-BODY-SENTINEL", SID):
         assert needle not in log, needle
+
+
+def test_every_log_line_carries_the_session_tag_and_never_the_whole_id(listen, stub, hook_env):
+    """B14: one log for every Claude session on the machine, so each line says whose it is:
+    `<time> pid=<pid> sid=<first 8 characters of the session id> <message>`."""
+    stub.script("/wake/listen", listen_reply(401))
+    run_script(listen, stdin=stop_input(), env=hook_env(stub.url))
+    lines = (hook_env.state / "listen.log").read_text().splitlines()
+    assert lines
+    for line in lines:
+        assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ pid=\d+ sid=3f2a9c1d \S.*", line), line
+        assert SID not in line
+
+
+@pytest.mark.parametrize(
+    "stdin,extra,tag",
+    [
+        (stop_input(), {"CLAUDE_CODE_SESSION_ATTENDED": "0"}, "sid=3f2a9c1d"),  # the background-session guard
+        (hook_json("Stop", sid="abc"), {"CLAUDE_CODE_SESSION_ATTENDED": "0"}, "sid=abc"),  # shorter than 8
+        (hook_json("Stop", sid="bad id!"), {}, "sid=-"),  # not a usable id: no part of it is logged
+        ('{"hook_event_name": "Stop"}', {}, "sid=-"),
+        ("", {}, "sid=-"),
+    ],
+    ids=["background", "short-sid", "bad-sid", "no-sid", "no-stdin"],
+)
+def test_guard_log_lines_are_tagged_too(listen, stub, hook_env, stdin, extra, tag):
+    run_script(listen, stdin=stdin, env=hook_env(stub.url, **extra))
+    (line,) = (hook_env.state / "listen.log").read_text().splitlines()
+    assert " pid=" in line and f" {tag} guard:" in line, line
+    assert "bad id" not in line
 
 
 def test_the_log_is_capped_and_old_markers_are_removed(listen, stub, hook_env):

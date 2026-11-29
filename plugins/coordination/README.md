@@ -5,25 +5,26 @@ An A2A (Agent2Agent 1.0.1) coordination server that lets live, side-by-side codi
 ## Status
 
 - **S1 has started; planning-only is lifted for S1** (the user's go, 2026-11-11). The S0 spikes are done and the S1 entry gate is satisfied.
-- **S1-SCAF is delivered:** `plugin.json`, `docker-compose.yml` (service `coordination` only), and `servers/coordination/` with the Dockerfile, `pyproject.toml`, `uv.lock`, the module skeleton (config, typed protocols, `/healthz`, an `a2a-coord` entry point) and tests. The Postgres service, the dump sidecar and every endpoint beyond `/healthz` are later S1 streams. The hook scripts, the plugin layout and the install commands came later (see Install and Layout).
-- Branch: `feat/coordination` in the `agentic-hub` repository.
+- **State on 2026-11-29:** the server and the plugin are both at 0.2.4, the database schema is v7, and the stack runs locally on `<workstation>` at stage s1 (Postgres, the server, the `/mcp`, `/a2a/v1`, `/wake/listen`, `/sessions` and `/status` endpoints, the admin CLI, the dump sidecar, the Claude Code and agy hooks and the doctor are all built and merged) [reported by the master tasklist; the version and schema were read with `a2a-coord status` on 2026-11-29]. What is still open is the S1 exit gate: the full S1-TEST run, the user's live checks and the sign-off ([`docs/runbooks/s1-gate-live-checklist.md`](https://github.com/rockad/agentic-hub/blob/main/plugins/coordination/docs/runbooks/s1-gate-live-checklist.md)). Stages s2 and s3 are not built.
+- Work lands on `main` of the `agentic-hub` repository through pull requests; the live status is in [`docs/plans/master-tasklist.md`](https://github.com/rockad/agentic-hub/blob/main/plugins/coordination/docs/plans/master-tasklist.md).
 - Decisions of 2026-11-04 and 2026-11-05 are recorded in the master plan, [`docs/plans/master-plan.md`](https://github.com/rockad/agentic-hub/blob/main/plugins/coordination/docs/plans/master-plan.md) (section 11), and in full in the archived consolidated plan. Start with the doc map, [`docs/README.md`](https://github.com/rockad/agentic-hub/blob/main/plugins/coordination/docs/README.md).
   - 13 binding decisions from the `/clarify` session.
-  - 12 more on 2026-11-05 (decisions 25 to 36): spike host changes under "borrow and put back", agy hooks in the user-level `~/.gemini/config/hooks.json`, the agy inbox instruction through `SessionStart` `injectSteps` (the installer never writes an `AGENTS.md`), hook scripts under `~/.local/share/a2a-coord/<version>/bin/`, card routing and discovery (a path per card plus a public front-desk card; member cards need an API key), strict `A2A-Version`, Claude key delivery from `~/.config/a2a-coord/api-key`, streaming and push deferred, and the go-live importer built during S2 and S3 under one final gate.
-  - 11 more (decisions 14 to 24) on 2026-11-04: go-live after S3, admin access inside the container, one harness installer, per-machine API keys with a Tailscale identity check, per-peer remote keys, human-only quarantine release, the Cloudflare Tunnel on <storage-host> as the public front door, research clones deleted, a 60 s cap on blocking `SendMessage`, production on <storage-host> (a portable image; dev and spikes on <workstation>), and service-issued API keys that never enter chezmoi-managed files.
-  - Nothing is waiting on a user decision. What remains is spike outcomes, and one design choice that falls due at S3 (the tunnel's listener port, plan section 7).
+  - 12 more on 2026-11-05 (decisions 25 to 36): spike host changes under "borrow and put back", agy hooks in the user-level `~/.gemini/config/hooks.json`, the agy inbox instruction through `SessionStart` `injectSteps` (nothing writes an `AGENTS.md`), hook scripts under `~/.local/share/a2a-coord/<version>/bin/`, card routing and discovery (a path per card plus a public front-desk card; member cards need an API key), strict `A2A-Version`, Claude key delivery from `~/.config/a2a-coord/api-key`, streaming and push deferred, and the go-live importer built during S2 and S3 under one final gate. Two of these were superseded on 2026-11-24 (decisions Z20 to Z22): the hook scripts run from the plugin's own folder instead of a copy under `~/.local/share/`, and keys live in `~/.config/a2a-coord/keys/<harness>.key` instead of `api-key` (see Install).
+  - 11 more (decisions 14 to 24) on 2026-11-04: go-live after S3, admin access inside the container, one harness installer (replaced by the two plugin installs, decisions Z20 and Z21), per-machine API keys with a Tailscale identity check, per-peer remote keys, human-only quarantine release, the Cloudflare Tunnel on <storage-host> as the public front door, research clones deleted, a 60 s cap on blocking `SendMessage`, production on <storage-host> (a portable image; dev and spikes on <workstation>), and service-issued API keys that never enter chezmoi-managed files.
+  - The later decisions (the Z series, up to Z30 on 2026-11-29) are in master-plan section 12.3. The open items are in the tasklist, not here.
 
 ## What it is
 
-One server process, one SQLite database, several doors.
+One server process, one Postgres database (a service of the same compose project; SQLite was the first plan and was replaced by decision D-A, 2026-11-09), several doors.
 
-- The server speaks A2A 1.0.1 (all 11 core operations, JSON-RPC and REST) on top of `a2a-python` (>=1.3.0), using its `DatabaseTaskStore`.
+- The server speaks A2A 1.0.1 (all 11 core operations, JSON-RPC and REST) on top of `a2a-python` (>=1.3.0), using its versioned `DatabaseTaskStore`.
 - Each harness and machine has one Agent Card (`claude-code@<workstation>`, `antigravity@<workstation>`). Each live session has a handle under its card (`claude-code@<workstation>/<name>~<sid8>`, round-4 X1: `~` plus the first 8 hex characters of the session id).
   - Addressing a handle reaches that session.
-  - Addressing a card reaches the newest live listener, otherwise the task is queued.
+  - Addressing a card reaches the newest live listener, otherwise the task is queued. With two live sessions of one card, a card-addressed task therefore wakes only one of them (B24): keep one driver session per card, or address a handle.
+  - `a2a_peers` lists the live handles with their liveness and a display-only `job` label: the id of the Claude Code background job a session registered from, or `null` (Z27, 0.2.4). It is a label, never an address.
   - Handles are our extension; the mapping to A2A (`contextId` and `metadata`) is documented in the specs.
 - Sessions use MCP tools served by the same process at `/mcp` (streamable HTTP). Write tools are behind an opt-in flag.
-- Claude Code idle sessions are woken by an `asyncRewake` hook that long-polls `/wake/listen`. agy sessions are not woken while idle; they see pending tasks at the next model call (accepted asymmetry).
+- Claude Code idle sessions are woken by an `asyncRewake` hook that long-polls `/wake/listen`. agy sessions are not woken while idle by default; they see pending tasks at the next model call. An agy session whose user asks it to arm the listener (skill `a2a-wake`, decision Z23, `bin/a2a-agy-listen`) is woken while idle too, and `a2a_wake_off` switches that off ([`docs/specs/agy-hooks.md`](https://github.com/rockad/agentic-hub/blob/main/plugins/coordination/docs/specs/agy-hooks.md) section 11). A background Claude Code session can opt in with `A2A_LISTEN_BACKGROUND=1` (decision Z24, see "Background sessions" below).
 - A session that **sent** a task is told at its next prompt (Claude Code `UserPromptSubmit`, agy `PreInvocation`) when tasks it sent have an answer it has not read: one constant sentence, `[a2a] M of your sent tasks have an answer. Call a2a_get.`, added to the pending line (decision Z25, plugin 0.2.2). It is a count, not a wake. `a2a_get` or `a2a_wait` on the task clears it, and `a2a_inbox` with `sent: true` lists the tasks you sent. Verified on a stub and on the real server; not yet seen in a live Claude Code or agy session.
 - Inbound tasks are parked, never auto-executed. A session takes a task with a tool call.
 
@@ -43,10 +44,10 @@ claude plugin install coordination@agentic-hub
 The plugin brings the hooks (`claude/hooks.json`: `a2a-register`, `a2a-listen`, `a2a-pending`) and the MCP entry `a2a-coord` (`claude/mcp.json`; the Claude manifest names both files, as Jev's does, so agy never sees a `hooks/hooks.json` or `.mcp.json` it would warn about; `http://127.0.0.1:8120/mcp`; the credential comes from `"headersHelper": "\"${CLAUDE_PLUGIN_ROOT}/bin/a2a-mcp-headers\""`, which prints `{"Authorization":"Bearer <key>"}` from the key file below).
 
 - Put the key in `~/.config/a2a-coord/keys/claude-code.key`: one line, the key, mode 0600, in a directory of mode 0700 (`install -d -m 700 ~/.config/a2a-coord/keys`, then `(umask 077; ${EDITOR:-vi} ~/.config/a2a-coord/keys/claude-code.key)`). The hooks and the MCP helper both read this one file, so **Claude has no second copy of its key**. There is no `A2A_API_KEY` to export and nothing reads it; a Claude Code started from a desktop launcher or an IDE works like one started from a shell.
-- The helper is built by the key-files stream [design: `bin/a2a-mcp-headers` and the `claude/mcp.json` change]. What backs the approach: on 2026-11-24, with Claude Code 2.1.331, a plugin `headersHelper` that read a key file delivered its header, and a real model call of `a2a_hello` through such a helper on the real server returned `bound: true` with no `A2A_API_KEY` in the environment [verified, an experiment, not a test in this repository]. Claude Code runs the helper at session start and on reconnect, once more after a 401 or 403, with a 10 s limit and no caching [documented, Claude Code docs fetched 2026-11-24].
-- The helper fails closed: on any problem it prints nothing and exits 1 [design].
-- Rotating: write the new key to the same file. The hooks and the helper pick it up at once, with no restart [design, from the documented helper behaviour].
-- First use in a Claude Code session (B17): the `a2a_*` tools are deferred tools there, so their schemas are not loaded when the session starts and a direct call fails until they are. In every session, background ones included, call ToolSearch once before the first `a2a_*` call, for example `select:mcp__plugin_coordination_a2a-coord__a2a_hello,mcp__plugin_coordination_a2a-coord__a2a_inbox,mcp__plugin_coordination_a2a-coord__a2a_peers` (add `a2a_send`, `a2a_respond`, `a2a_get` and `a2a_wait` as needed), or search for `a2a`. Then call `a2a_hello` as usual. This is how Claude Code treats MCP tools and the plugin cannot change it [observed by users, including background sessions; not covered by a test here]. Antigravity has no such step.
+- The helper is `bin/a2a-mcp-headers`, wired in `claude/mcp.json`, and both are on `main` (plugin 0.2.4) [verified, `tests/test_mcp_headers.py` and `tests/test_plugin_layout.py`; `a2a-doctor` checks both]. What backs the approach: on 2026-11-24, with Claude Code 2.1.331, a plugin `headersHelper` that read a key file delivered its header, and a real model call of `a2a_hello` through such a helper on the real server returned `bound: true` with no `A2A_API_KEY` in the environment [verified, an experiment, not a test in this repository]. Claude Code runs the helper at session start and on reconnect, once more after a 401 or 403, with a 10 s limit and no caching [documented, Claude Code docs fetched 2026-11-24].
+- The helper fails closed: on any problem it prints nothing and exits 1 [verified, `tests/test_mcp_headers.py`: a missing, directory, unreadable, empty or malformed key file].
+- Rotating: write the new key to the same file. The hooks and the helper pick it up at once, with no restart [by the documented helper behaviour; the hooks' read of the file is tested, a live rotation was not recorded].
+- First use in a Claude Code session (B17): the `a2a_*` tools are deferred tools there, so their schemas are not loaded when the session starts and a direct call fails until they are. In every session, background ones included, call ToolSearch once before the first `a2a_*` call, for example `select:mcp__plugin_coordination_a2a-coord__a2a_hello,mcp__plugin_coordination_a2a-coord__a2a_inbox,mcp__plugin_coordination_a2a-coord__a2a_peers` (add `a2a_send`, `a2a_respond`, `a2a_get` and `a2a_wait` as needed), or search for `a2a`. Then call `a2a_hello` as usual: a resumed or background session must call it once (with `name=` when it has no handle line) before the other `a2a_*` tools work, because its MCP session is new and unbound (B23). This is how Claude Code treats MCP tools and the plugin cannot change it [observed by users, including background sessions; not covered by a test here]. Antigravity has no such step.
 - Upgrading from the old layout: for one release the hooks still fall back to `~/.config/a2a-coord/api-key`, and `a2a-doctor` warns and shows how to migrate ([`docs/specs/harness-keys.md`](https://github.com/rockad/agentic-hub/blob/main/plugins/coordination/docs/specs/harness-keys.md), sections 3.3 and 9).
 
 ### Antigravity (agy)
@@ -176,13 +177,13 @@ a2a-doctor: 0 FAIL, 0 WARN
   +-----------------------+                         |   /a2a/v1  (JSON-RPC + REST)|
   | agy session           |   MCP /mcp  ----------> |   /wake/listen              |
   |  antigravity@<workstation>/y   |   SessionStart,         |   /sessions                 |
-  |  (no idle wake)       |   PreInvocation hooks   |   /status                   |
+  |  (idle wake opt-in)   |   PreInvocation hooks   |   /status                   |
   +-----------------------+   -> /sessions, count   |   /.well-known/agent-card   |
                                                     |        .json                |
   +-----------------------+                         |                             |
-  | cognitive-engine      |   POST /status -------> |   one process owns SQLite   |
-  | (optional, one-way,   |   (status-client scope) |   (WAL, busy_timeout)       |
-  |  off by default)      |                         |   volume a2a-data -> /data  |
+  | cognitive-engine      |   POST /status -------> |   one process owns the DB   |
+  | (optional, one-way,   |   (status-client scope) |   (Postgres, own service)   |
+  |  off by default)      |                         |   a2a-data -> /data (import)|
   +-----------------------+                         +--------------+--------------+
                                                                    |
         S2: workstations <workstation>, mac over the tailnet                |  /a2a/v1 only
@@ -194,8 +195,7 @@ a2a-doctor: 0 FAIL, 0 WARN
 
 Notes on the diagram:
 
-- Everyone except the server uses HTTP. Only the server touches SQLite.
-- Postgres later means changing the SQLAlchemy URL, nothing else.
+- Everyone except the server uses HTTP. Only the server touches the database (Postgres, in the same compose project; the dump sidecar reads it as a separate read-only role).
 - Every request carries a scoped bearer API key, loopback included.
   - `local-harness`: `/mcp`, `/wake/listen`, `/sessions`, `/a2a/v1`.
   - `remote-peer`: `/a2a/v1` only.

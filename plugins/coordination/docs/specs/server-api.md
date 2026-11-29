@@ -756,7 +756,7 @@ Behaviour [D10, design]:
 - Each task listed is recorded as offered: `offer_count` increases and `next_offer_at` is set (6.3). The state does not change.
 - Marks the most recent wake for this handle as confirmed (7.5).
 
-`sent` listing (B16, decided Z25) [design]: `"sent": true` returns the tasks the bound session sent, most recently changed first, in the same frame as above plus `"sent": true` and `"sent_answered"` (how many of the session's sent tasks have an answer it has not read, in all). Each task has the 4.3 fields except `kind`, `addressed_to` and `offer_count`, with an empty `messages` list (state and server-set fields only; the text is what `a2a_get` returns), `sent_to` (the handle or card it was sent to) and `answer_unseen` (the task is in completed, failed, rejected, input_required or canceled and the session has not read it at its current version). It is read only: it records no offer, claims nothing and does not confirm a wake. `limit` applies; `include_followups` does not.
+`sent` listing (B16, decided Z25) [design]: `"sent": true` returns the tasks the bound session sent, most recently changed first, in the same frame as above plus `"sent": true` and `"sent_answered"` (how many of the session's sent tasks have an answer it has not read, in all). Each task has the 4.3 fields except `kind`, `addressed_to` and `offer_count`, with an empty `messages` list (state and server-set fields only; the text is what `a2a_get` returns), `sent_to` (the handle or card it was sent to) and `answer_unseen` (the task is in completed, failed, rejected, input_required or canceled and the session has not read it at its current version). It is read only: it records no offer, claims nothing and does not confirm a wake. `limit` applies; passing `include_followups` together with `sent` is refused as `invalid_params`.
 
 ### 4.4 `a2a_get` (read)
 
@@ -766,7 +766,7 @@ Input: `{"task_id": "uuid", "history_length": 20}`. Output: one task in the 4.3 
 
 Input: `{"timeout_seconds": 30, "task_ids": ["uuid"]}`. `timeout_seconds` 1 to `A2A_MAX_WAIT_S` (default 50, see below); `task_ids` optional, to wait for changes on tasks the caller opened.
 
-Output: the same shape as `a2a_inbox` when something is wakeable or a watched task changed state; otherwise `{"timed_out": true}`. For a watched task the caller sent, the call also marks it as read (sender update counter, 7.5, WS2 of Z25).
+Output: the same shape as `a2a_inbox` when something is wakeable or a watched task changed state; otherwise `{"timed_out": true}`. For a watched task the caller sent that the call returns, it also marks it as read at the version returned (sender update counter, 7.5, WS2 of Z25); a wait that times out marks nothing.
 
 Notes:
 

@@ -204,22 +204,33 @@ def test_a_queued_self_task_wakes_a_sibling_that_parks_later(config):
 
 
 def test_the_next_newest_listener_is_woken_only_for_the_newest_ones_tasks(config):
-    """A task from somebody else still wakes the newest listener only; B is woken for A's tasks."""
+    """Two QUEUED tasks, one from a session of another card and one sent by A1 to its own card; A1 is
+    the newest parked listener and A2 the next one. The newest listener is woken for the foreign
+    task only (never its own), and the next one is woken for A1's task only (not for the foreign
+    one, whose target is the newest listener)."""
 
     async def go():
         async with service_env(config) as env:
             await env.add_session(H_A1)
             await env.add_session(H_A2)
-            env.clock.advance(minutes=30)  # nobody active: card sends queue
+            env.clock.advance(minutes=30)  # nobody active and nobody parked: both sends queue
+            foreign = await env.service.send_message(
+                local("antigravity@box", "antigravity@box/one~bbbbbbb1"), CARD_A, msg("from another card")
+            )
+            own = await env.service.send_message(local(CARD_A, H_A1), CARD_A, msg("from the newest listener"))
+            for task in (foreign, own):
+                assert (await env.store.get_index(task.id)).to_handle is None, "queued, not routed"
             env.listeners.park(H_A2)
-            env.listeners.park(H_A1)
-            foreign = await env.service.send_message(local("antigravity@box", "antigravity@box/one~bbbbbbb1"), CARD_A, msg("x"))
+            env.listeners.park(H_A1)  # the newest
             return (
                 foreign.id,
+                own.id,
                 await env.service.wake_pending_set(H_A1),
                 await env.service.wake_pending_set(H_A2),
+                await env.service.has_wake_pending(H_A2),
             )
 
-    foreign_id, newest_ids, next_ids = run(go())
+    foreign_id, own_id, newest_ids, next_ids, next_wakes = run(go())
     assert newest_ids == frozenset({foreign_id})
-    assert next_ids == frozenset()
+    assert next_ids == frozenset({own_id})
+    assert next_wakes is True

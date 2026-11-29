@@ -22,6 +22,9 @@ import pytest
 
 pytestmark = pytest.mark.hooks
 
+import os
+import re
+import signal
 import subprocess
 import time
 
@@ -36,11 +39,16 @@ from hook_helpers import (
     plugin_file,
     run_script,
     session_reply,
+    kill_quietly,
+    start_script,
     stub,  # noqa: F401  (fixture)
+    wait_for,
 )
 
 BG = {"CLAUDE_CODE_SESSION_ATTENDED": "0"}
-BG_ON = {**BG, "A2A_LISTEN_BACKGROUND": "1"}
+# A background listener needs a real owner pid (CLAUDE_PID): this test process stands in for `claude`.
+BG_ON = {**BG, "A2A_LISTEN_BACKGROUND": "1", "CLAUDE_PID": str(os.getpid())}
+BG_NO_PID = {**BG, "A2A_LISTEN_BACKGROUND": "1"}
 WAKE = "[a2a] {n} pending. Call a2a_inbox.\n"
 PENDING_JSON = '{"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "[a2a] %s pending. Call a2a_inbox."}}'
 
@@ -131,7 +139,7 @@ def test_the_setting_changes_nothing_for_an_attended_session(listen, stub, hook_
 def test_the_setting_comes_from_the_settings_file(listen, stub, hook_env):
     stub.script("/wake/listen", listen_reply(200, "4"))
     path = settings_file(hook_env, "# background listener", "A2A_LISTEN_BACKGROUND=1")
-    r = run_script(listen, stdin=stop(), env=hook_env(stub.url, A2A_SETTINGS_FILE=str(path), **BG))
+    r = run_script(listen, stdin=stop(), env=hook_env(stub.url, A2A_SETTINGS_FILE=str(path), CLAUDE_PID=str(os.getpid()), **BG))
     assert r.returncode == 2 and r.stderr == WAKE.format(n=4)
 
 
@@ -156,17 +164,28 @@ def test_a_non_empty_environment_value_beats_the_settings_file(listen, stub, hoo
 # ---- every other guard still holds in a background session ------------------------------------
 
 
-def test_the_other_guards_still_apply_with_the_setting(listen, stub, hook_env):
+BYPASS_LINE = "background session: A2A_LISTEN_BACKGROUND=1, the attended guard does not apply"
+
+
+@pytest.mark.parametrize(
+    ("stdin", "extra", "guard_line"),
+    [
+        (hook_json("Stop", sid="bad id!"), {}, "guard: session_id missing or fails"),
+        (hook_json("SessionEnd"), {}, "guard: event is not Stop, UserPromptSubmit or SessionStart"),
+        (hook_json("SessionStart", source="compact"), {}, "guard: SessionStart source is not startup, resume or clear"),
+        (stop(), {"A2A_KEY_FILE": "/nonexistent/key"}, "no usable API key in the key file"),
+    ],
+    ids=["bad-session-id", "wrong-event", "compact", "no-key"],
+)
+def test_the_other_guards_still_apply_with_the_setting(listen, stub, hook_env, stdin, extra, guard_line):
+    """The log shows that the attended guard was passed (the bypass line) and that the named guard,
+    not the old attended one, ended the run: with the old scripts this fails on the bypass line."""
     stub.script("/wake/listen", listen_reply(200, "1"))
-    cases = [
-        (hook_json("Stop", sid="bad id!"), {}),
-        (hook_json("SessionEnd"), {}),
-        (hook_json("SessionStart", source="compact"), {}),
-        (stop(), {"A2A_KEY_FILE": "/nonexistent/key"}),
-    ]
-    for stdin, extra in cases:
-        r = run_script(listen, stdin=stdin, env=hook_env(stub.url, **BG_ON, **extra))
-        assert (r.returncode, r.stdout, r.stderr) == (0, "", ""), stdin
+    r = run_script(listen, stdin=stdin, env=hook_env(stub.url, **BG_ON, **extra))
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+    log = log_text(hook_env)
+    assert BYPASS_LINE in log and guard_line in log
+    assert "guard: CLAUDE_CODE_SESSION_ATTENDED=0" not in log
     assert stub.requests() == []
 
 
@@ -175,9 +194,77 @@ def test_a_gone_owner_ends_a_background_listener_without_a_request(listen, stub,
     dead.kill()
     dead.wait()
     stub.script("/wake/listen", listen_reply(200, "1"))
-    r = run_script(listen, stdin=stop(), env=hook_env(stub.url, A2A_OWNER_PID=str(dead.pid), **BG_ON))
+    r = run_script(listen, stdin=stop(), env=hook_env(stub.url, **{**BG_ON, "A2A_OWNER_PID": str(dead.pid)}))
     assert r.returncode == 0 and r.stdout == "" and r.stderr == ""
     assert stub.requests("/wake/listen") == []
+    log = log_text(hook_env)
+    assert BYPASS_LINE in log and f"owner {dead.pid} is not alive at start" in log
+
+
+def test_the_owner_dying_while_a_background_listener_is_parked_ends_it_and_posts_the_end(listen, stub, hook_env):
+    """A killed `claude` (CLAUDE_PID) ends the background listener within a few ticks: this is what
+    the numeric-CLAUDE_PID requirement buys."""
+    parent = subprocess.Popen(["sleep", "600"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    stub.script("/wake/listen", Reply(408, "", delay=60.0))
+    stub.script("/sessions/end", Reply(200, "{}"))
+    env = hook_env(stub.url, A2A_ROUND_S="900", **{**BG_ON, "CLAUDE_PID": str(parent.pid)})
+    proc = start_script(listen, stdin=stop(), env=env)
+    try:
+        wait_for(lambda: stub.requests("/wake/listen"), 10, "the background listener to park")
+        t0 = time.monotonic()
+        parent.send_signal(signal.SIGKILL)
+        parent.wait()
+        out, err = proc.communicate(timeout=10)
+        took = time.monotonic() - t0
+    finally:
+        kill_quietly(proc)
+        parent.kill()
+    assert proc.returncode == 0 and out == "" and err == ""
+    assert took < 4.5
+    assert len(stub.requests("/sessions/end")) == 1
+    assert f"owner {parent.pid} gone while parked" in log_text(hook_env)
+
+
+NO_OWNER_LINE = "guard: A2A_LISTEN_BACKGROUND=1 but no numeric CLAUDE_PID or A2A_OWNER_PID in a background session, exit 0"
+
+
+@pytest.mark.parametrize("pid", [None, "", "abc", "0", "1", "12x", "-5"], ids=lambda v: repr(v))
+def test_a_background_session_without_a_real_owner_pid_gets_no_listener(listen, stub, hook_env, pid):
+    """No CLAUDE_PID (or one that is not a pid above 1) means the owner would be the hook's sh parent,
+    which outlives a killed `claude`: no listener at all, a constant log line, exit 0."""
+    stub.script("/wake/listen", listen_reply(200, "3"))
+    extra = dict(BG_NO_PID)
+    if pid is not None:
+        extra["CLAUDE_PID"] = pid
+    r = run_script(listen, stdin=stop(), env=hook_env(stub.url, **extra))
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+    assert stub.requests() == []
+    log = log_text(hook_env)
+    assert NO_OWNER_LINE in log and BYPASS_LINE not in log
+
+
+def test_an_explicit_a2a_owner_pid_also_satisfies_the_background_owner_rule(listen, stub, hook_env):
+    stub.script("/wake/listen", listen_reply(200, "3"))
+    r = run_script(listen, stdin=stop(), env=hook_env(stub.url, A2A_OWNER_PID=str(os.getpid()), **BG_NO_PID))
+    assert r.returncode == 2 and r.stderr == WAKE.format(n=3)
+
+
+def test_the_no_owner_rule_does_not_touch_an_attended_session(listen, stub, hook_env):
+    """Attended sessions keep the PPID fallback of section 4: no CLAUDE_PID is fine there."""
+    stub.script("/wake/listen", listen_reply(200, "3"))
+    r = run_script(listen, stdin=stop(), env=hook_env(stub.url, A2A_LISTEN_BACKGROUND="1"))
+    assert r.returncode == 2 and r.stderr == WAKE.format(n=3)
+
+
+def test_the_unset_path_log_line_is_exactly_the_old_one(listen, stub, hook_env):
+    """Byte-for-byte: the one log line of an unset-setting background run is the pre-Z24 line."""
+    r = run_script(listen, stdin=stop(), env=hook_env(stub.url, **BG))
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+    (line,) = log_text(hook_env).splitlines()
+    assert re.fullmatch(
+        r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ pid=\d+ sid=3f2a9c1d guard: CLAUDE_CODE_SESSION_ATTENDED=0 \(a non-interactive or background session\), exit 0",
+        line,
+    )
 
 
 def test_a_409_ends_a_background_listener_silently(listen, stub, hook_env):

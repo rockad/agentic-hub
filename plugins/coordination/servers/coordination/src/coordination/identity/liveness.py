@@ -6,7 +6,7 @@
 - `registered`: known, not ended and no call for 15 minutes. It is not a short state: the sweep (every
   60 s) ends a session only after `A2A_SESSION_IDLE_TTL_H` (12 h by default) with no call, whatever its
   state, so an idle session reads `registered` for up to that long. A parked listener refreshes
-  `last_seen_at` on every look, so a `listening` session never expires while the listener is parked.
+  `last_seen_at` at least every 30 s (the touch is throttled), so a `listening` session never expires while the listener is parked.
 - `ended`: `POST /sessions/end`, an idle expiry (`A2A_SESSION_IDLE_TTL_H`, the service layer's
   sweep) or a `410` served to its listener.
 

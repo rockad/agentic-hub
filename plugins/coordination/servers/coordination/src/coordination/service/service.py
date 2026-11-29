@@ -672,7 +672,7 @@ class CoordinationService:
             return SentCounter(0, "")
         limit = 1000
         # Above 1000 unread answers the fingerprint covers only the first 1000 by task id; the count stays
-        # exact. Acceptable: a new answer still raises the count, so only a swap past the first 1000 goes
+        # exact. Acceptable: a new answer still raises the count, so only a swap, or a re-answer of an unread task, past the first 1000 goes
         # unannounced, and a session holding a thousand unread answers is not a real case.
         pairs = await self._store.sent_unseen(handle, card, limit)
         count = len(pairs) if len(pairs) < limit else await self._store.count_sent_answered(handle, card)

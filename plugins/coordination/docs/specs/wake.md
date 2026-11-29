@@ -183,7 +183,7 @@ Built on `feat/coordination-agy-idle-wake` (single PR for AW1 to AW4). The `/wak
 
 ## 14. WS2: the sender update counter, no wake (decision Z25, field-test rows B3 and B16)
 
-Built on `feat/coordination-sender-counter` (plugin 0.2.2, unreleased; PR #136, Opus review round 1 fixed). The session that **sent** a task learns that it has an answer at its next prompt, without any wake. The decision (master plan 12.3, Z25): the server counts the sender's sent tasks that changed state to completed, failed, rejected, input_required or canceled, once per task; the existing hook line gains one constant sentence; `a2a_get` or `a2a_wait` on the task clears it. No wake, no change to the anti-loop rule (7.4), no peer text in the line.
+Merged as PR #136 (`4105160`, plugin 0.2.2) after Opus review round 1 and a narrow re-check. The session that **sent** a task learns that it has an answer at its next prompt, without any wake. The decision (master plan 12.3, Z25): the server counts the sender's sent tasks that changed state to completed, failed, rejected, input_required or canceled, once per task; the existing hook line gains one constant sentence; `a2a_get` or `a2a_wait` on the task clears it. No wake, no change to the anti-loop rule (7.4), no peer text in the line.
 
 **What counts.** `CoordinationService.sent_counter(handle).count`, by SQL (`CoordTaskStore.count_sent_answered`), no bodies:
 

@@ -25,6 +25,12 @@
 # Configuration (environment, all optional; A2A_SERVER_URL, A2A_KEY_FILE and A2A_CARD may also be set
 # in ${XDG_CONFIG_HOME:-~/.config}/a2a-coord/settings as KEY=value lines, read by bin/a2a-lib.sh, the
 # environment wins):
+#   A2A_LISTEN_BACKGROUND  exactly 1 lets a background session (CLAUDE_CODE_SESSION_ATTENDED=0) run
+#                       the listener (decision Z24); any other value keeps the guard. Also read from
+#                       the settings file; an environment value that is not empty wins over it. A
+#                       background session also needs a numeric CLAUDE_PID (or A2A_OWNER_PID) above
+#                       1, else the listener does not start (a background listener without a real
+#                       owner pid would outlive its job)
 #   A2A_SERVER_URL      default http://127.0.0.1:8120
 #   A2A_KEY_FILE        default ~/.config/a2a-coord/keys/claude-code.key, falling back to
 #                       ~/.config/a2a-coord/api-key (first line is the key, decision D34)
@@ -133,9 +139,25 @@ esac
 
 # ---- guards ------------------------------------------------------------------------------------
 
+# Decision Z24: the exact value A2A_LISTEN_BACKGROUND=1 (environment or settings file) lets a
+# background session run the listener; any other value, or none, keeps the guard.
 if [ "${CLAUDE_CODE_SESSION_ATTENDED:-}" = "0" ]; then
-  log "guard: CLAUDE_CODE_SESSION_ATTENDED=0 (a non-interactive or background session), exit 0"
-  exit 0
+  if [ "${A2A_LISTEN_BACKGROUND:-}" = "1" ]; then
+    # A background listener needs a real owner pid: without CLAUDE_PID (or A2A_OWNER_PID) the owner
+    # falls back to the hook's sh parent, which outlives a killed `claude`, so the owner watch would
+    # never fire and the listener would run for ever. No owner pid, no listener.
+    # The same choice as the owner section below: A2A_OWNER_PID when it is digits, else CLAUDE_PID.
+    case ${A2A_OWNER_PID:-} in ''|*[!0-9]*) bg_owner=${CLAUDE_PID:-} ;; *) bg_owner=$A2A_OWNER_PID ;; esac
+    case $bg_owner in ''|*[!0-9]*) bg_owner='' ;; esac
+    if [ -z "$bg_owner" ] || ! [ "$bg_owner" -gt 1 ] 2>/dev/null; then
+      log "guard: A2A_LISTEN_BACKGROUND=1 but no numeric CLAUDE_PID or A2A_OWNER_PID in a background session, exit 0"
+      exit 0
+    fi
+    log "background session: A2A_LISTEN_BACKGROUND=1, the attended guard does not apply"
+  else
+    log "guard: CLAUDE_CODE_SESSION_ATTENDED=0 (a non-interactive or background session), exit 0"
+    exit 0
+  fi
 fi
 
 case $event in

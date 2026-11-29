@@ -600,6 +600,41 @@ def test_a_missing_config_directory_is_info(world):
     res.expect("INFO", "no config directory at")
 
 
+# ---- decision Z24: the opt-in background listener line -----------------------------------------
+
+
+def test_the_background_listener_line_says_off_and_how_to_set_it_when_unset(world):
+    res = world.run("--no-network", A2A_LISTEN_BACKGROUND=None)
+    res.expect("INFO", "A2A_LISTEN_BACKGROUND is not set", "A2A_LISTEN_BACKGROUND=1", "settings file")
+    res.expect_none("WARN", "A2A_LISTEN_BACKGROUND")
+    res.expect_none("FAIL", "A2A_LISTEN_BACKGROUND")
+
+
+def test_the_background_listener_line_says_on_for_the_value_1(world):
+    res = world.run("--no-network", A2A_LISTEN_BACKGROUND="1")
+    res.expect("INFO", "A2A_LISTEN_BACKGROUND=1:", "runs the listener")
+    res.expect_none("INFO", "is not set")
+
+
+@pytest.mark.parametrize("value", ["0", "true", "yes", "11"])
+def test_the_background_listener_line_says_off_for_any_other_value_without_echoing_it(world, value):
+    res = world.run("--no-network", A2A_LISTEN_BACKGROUND=value)
+    res.expect("INFO", "A2A_LISTEN_BACKGROUND is set but is not exactly 1")
+    res.expect_none("INFO", "runs the listener")
+    bg_lines = [line for line in res.out.splitlines() if "A2A_LISTEN_BACKGROUND" in line]
+    assert bg_lines and not any(f"={value}" in line for line in bg_lines)
+    if value in ("true", "yes"):
+        assert not any(value in line for line in bg_lines), "the value must not appear anywhere in the line"
+
+
+def test_the_background_listener_line_reads_the_settings_file_like_the_hooks(world):
+    settings = world.cfg / "settings"
+    settings.write_text("A2A_LISTEN_BACKGROUND=1\n")
+    settings.chmod(0o600)
+    res = world.run("--no-network", A2A_LISTEN_BACKGROUND=None)
+    res.expect("INFO", "A2A_LISTEN_BACKGROUND=1:", "runs the listener")
+
+
 def test_the_settings_path_follows_a2a_settings_file_and_xdg_config_home(world):
     other = world.tmp / "elsewhere"
     other.write_text("")

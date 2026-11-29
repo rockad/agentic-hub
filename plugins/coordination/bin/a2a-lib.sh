@@ -11,7 +11,8 @@
 #
 # Rules
 #   - Only these names are taken, any other line is ignored: A2A_SERVER_URL A2A_CARD A2A_AGY_CARD
-#     A2A_KEY_FILE A2A_AGY_KEY_FILE.
+#     A2A_KEY_FILE A2A_AGY_KEY_FILE A2A_LISTEN_BACKGROUND (decision Z24: the lib only carries the
+#     value; the Claude scripts act on it only when it is exactly 1).
 #   - A blank line, a `#` comment, a line without `=`, an empty value and a CR at the end of a line
 #     (a file saved with CRLF) are ignored or dropped. Nothing else is trimmed: a name must start in
 #     column 1 and sit right before the `=`.
@@ -41,7 +42,7 @@ a2a_load_config() {
         *) continue ;; # blank, or no equals sign
       esac
       case $a2a_cfg_name in
-        A2A_SERVER_URL | A2A_CARD | A2A_AGY_CARD | A2A_KEY_FILE | A2A_AGY_KEY_FILE) ;;
+        A2A_SERVER_URL | A2A_CARD | A2A_AGY_CARD | A2A_KEY_FILE | A2A_AGY_KEY_FILE | A2A_LISTEN_BACKGROUND) ;;
         *) continue ;;
       esac
       a2a_cfg_val=${a2a_cfg_line#*=}
@@ -65,6 +66,7 @@ a2a_load_config() {
         A2A_AGY_CARD) [ -n "${A2A_AGY_CARD:-}" ] || A2A_AGY_CARD=$a2a_cfg_val ;;
         A2A_KEY_FILE) [ -n "${A2A_KEY_FILE:-}" ] || A2A_KEY_FILE=$a2a_cfg_val ;;
         A2A_AGY_KEY_FILE) [ -n "${A2A_AGY_KEY_FILE:-}" ] || A2A_AGY_KEY_FILE=$a2a_cfg_val ;;
+        A2A_LISTEN_BACKGROUND) [ -n "${A2A_LISTEN_BACKGROUND:-}" ] || A2A_LISTEN_BACKGROUND=$a2a_cfg_val ;;
       esac
     done 2>/dev/null < "$a2a_cfg_file"
   fi

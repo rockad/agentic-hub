@@ -28,7 +28,7 @@ Each point has a test; `World.run` applies the last three to every run.
 
 ## 3. Settings read
 
-Like the hooks: `LC_ALL=C`, then `. "$DIR/a2a-lib.sh"` and `a2a_load_config` (`$DIR` is the folder of the script), so the effective `A2A_SERVER_URL`, `A2A_CARD`, `A2A_AGY_CARD`, `A2A_KEY_FILE` and `A2A_AGY_KEY_FILE` are the ones the hooks would see, from the environment or `${A2A_SETTINGS_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/a2a-coord/settings}`. [verified: `test_the_server_url_can_come_from_the_settings_file`, `test_the_key_and_card_settings_are_read_through_the_lib`, `test_the_doctor_reads_settings_like_the_hooks_do`] A lib that is missing is `FAIL a2a-lib.sh not found next to a2a-doctor` and the rest still runs. [verified: `test_a_missing_lib_is_a_fail_and_the_rest_still_runs`] It also works when started as `sh a2a-doctor` from its own folder (no slash in `$0`). [verified: `test_the_doctor_finds_the_lib_whatever_way_it_is_started`]
+Like the hooks: `LC_ALL=C`, then `. "$DIR/a2a-lib.sh"` and `a2a_load_config` (`$DIR` is the folder of the script), so the effective `A2A_SERVER_URL`, `A2A_CARD`, `A2A_AGY_CARD`, `A2A_KEY_FILE`, `A2A_AGY_KEY_FILE` and `A2A_LISTEN_BACKGROUND` are the ones the hooks would see, from the environment or `${A2A_SETTINGS_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/a2a-coord/settings}`. [verified: `test_the_server_url_can_come_from_the_settings_file`, `test_the_key_and_card_settings_are_read_through_the_lib`, `test_the_doctor_reads_settings_like_the_hooks_do`] A lib that is missing is `FAIL a2a-lib.sh not found next to a2a-doctor` and the rest still runs. [verified: `test_a_missing_lib_is_a_fail_and_the_rest_still_runs`] It also works when started as `sh a2a-doctor` from its own folder (no slash in `$0`). [verified: `test_the_doctor_finds_the_lib_whatever_way_it_is_started`]
 
 The server URL is checked once, as the hook scripts check it: `http://` or `https://` followed by at least one character, and only `A-Za-z0-9._~:/@%-`. A bad one is a `FAIL` with the reason (the value is not echoed) and the network checks are skipped; the snippet then shows the default `http://127.0.0.1:8120`. A trailing `/` is dropped. [verified: `test_a_bad_server_url_is_a_fail_...`, `test_a_server_url_with_a_trailing_slash_is_accepted`]
 
@@ -66,6 +66,16 @@ Effective path as above. Outcomes:
 | mode cannot be read | `INFO` |
 
 The config directory (`${XDG_CONFIG_HOME:-$HOME/.config}/a2a-coord`) with a mode wider than 0700 is a `WARN`; a missing one is `INFO`. The mode is read with `stat -c %a` and falls back to `stat -f %Lp` (macOS). [verified: `test_a_directory_at_the_settings_path_is_a_fail`, `test_the_settings_file_mode_is_checked_against_0600`, `test_the_config_directory_mode_is_checked_against_0700`, `test_a_settings_file_the_user_does_not_own_is_a_warning` (points at a root-owned system file; skipped as root), `test_an_unreadable_settings_file_is_a_warning`, `test_the_mode_falls_back_to_the_bsd_stat_form` (a fake `stat` that rejects `-c`), `test_an_unreadable_mode_is_info_not_a_failure`] **[unverified]** on a real macOS: the BSD `stat -f %Lp` form is only exercised through the fake, and `-O` on a file owned by another user is checked on Linux only.
+
+**Background listener line** (decision Z24, always one `INFO` line at the end of this section; never `WARN` or `FAIL`, because off is the default and a choice, not a fault):
+
+| `A2A_LISTEN_BACKGROUND` (environment or settings file, as the hooks see it) | Line |
+| --- | --- |
+| unset or empty | `INFO A2A_LISTEN_BACKGROUND is not set: a background Claude session is not woken (the default). To let one run the listener, set A2A_LISTEN_BACKGROUND=1 in that session's environment or as a line in the settings file, then restart it` |
+| exactly `1` | `INFO A2A_LISTEN_BACKGROUND=1: a background Claude session (CLAUDE_CODE_SESSION_ATTENDED=0) runs the listener and registers like an attended one, if its environment has a numeric CLAUDE_PID; note that a line in the settings file also covers every non-interactive run of the user (print mode, SDK, cron, CI)` |
+| anything else | `INFO A2A_LISTEN_BACKGROUND is set but is not exactly 1, so it is off: ...` (the value is not echoed) |
+
+Only the exact value `1` counts, as in `a2a-listen` and `a2a-register`. [verified: `test_the_background_listener_line_says_off_and_how_to_set_it_when_unset`, `test_the_background_listener_line_says_on_for_the_value_1`, `test_the_background_listener_line_says_off_for_any_other_value_without_echoing_it`, `test_the_background_listener_line_reads_the_settings_file_like_the_hooks`]
 
 ### 4.4 Claude key
 

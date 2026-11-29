@@ -6,6 +6,13 @@ Build under test: server 0.2.4 and plugin 0.2.4, deployed locally on 2026-11-29 
 
 ## 1. How to use this file
 
+Decisions of 2026-11-29 that shape the run (master plan 12.3, Z31 to Z34):
+
+- **G4 is rerun on 0.2.4 in one sitting** (Z31): the user types the three TTY commands, the PM scripts the rest with the standalone test peer (Z34, once it is on `main`; until then the `curl` steps below), and the evidence goes into `docs/research/s1-gate-<date>.md`. The runs of 2026-11-17 and 2026-11-21 are not gate evidence.
+- **L8 and L9 run in the same sitting** with one background job started with `A2A_LISTEN_BACKGROUND=1` (Z32). Their result is recorded; neither blocks the sign-off.
+- **The backup item uses `dump once`** (Z29): there is no nightly loop on the dev machine.
+- The SP5 load drivers are committed with a README and the load job waits for S2 (Z33); the stale `job` label stays documented (Z35).
+
 Who runs an item:
 
 - **USER**: the user, in their own terminal and their own Claude Code and agy sessions. Anything that needs a TTY, a live harness or a typed release is USER's.
@@ -366,7 +373,7 @@ Plan item: spec corrections found during S1 are listed for the user, not silentl
 
 Who: PM compiles, USER decides.
 
-The list so far, from reading the documents for this draft (none applied; each is a doc or plan edit for the user to approve):
+The list so far, from reading the documents for this draft. Update 2026-11-29: the docs audit (`0d7b3e2`) applied items 1 to 5; the frozen channel path, the long-poll wording and the dump sidecar wording were corrected in the plan the same day (the user's `/clarify` round settled the backup item as `dump once`, Z29):
 
 - [`setup.md`](setup.md) sections 10, 11 and 12.1 and [`operations.md`](operations.md) sections 11 and 14 still describe the Claude key at `~/.config/a2a-coord/api-key`, an exported `A2A_API_KEY` and the agy key read from `mcp_config.json`. Since Z22 the keys are `~/.config/a2a-coord/keys/claude-code.key` and `keys/antigravity.key`, the Claude MCP header comes from `headersHelper`, and `A2A_API_KEY` is read by nothing ([`../specs/harness-keys.md`](../specs/harness-keys.md)).
 - [`operations.md`](operations.md) sections 3, 13, 14, 16 and 17 and [`setup.md`](setup.md) section 2 call `a2a-coord expose check` a stub that exits 2. It is real since PR #127: an itemised PASS, FAIL and MANUAL report, observed read-only on 2026-11-29 (at stage `s1` it fails `public_url_https`, `rate_limits_and_guess_counter` and `public_listener_loopback`, as expected).

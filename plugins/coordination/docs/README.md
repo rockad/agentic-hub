@@ -10,6 +10,7 @@ There are exactly two live planning documents. Everything else is reference or a
   - [`runbooks/setup.md`](runbooks/setup.md): from a clean machine to a working stage s1: prerequisites, secret files, cards file, build and start, keys on a TTY, the plugin in each harness, `a2a-doctor`.
   - [`runbooks/operations.md`](runbooks/operations.md): run, back up, restore, rotate keys, review held tasks, change a flag, stage flip, kill switches, SDK upgrade, known limits.
   - [`runbooks/backup.md`](runbooks/backup.md): the dump sidecar, retention, restore, the second restic job (text only).
+  - [`runbooks/s1-gate-live-checklist.md`](runbooks/s1-gate-live-checklist.md): the S1 exit gate as a runnable list, item by item, with who runs it, the steps, and what is evidenced or still open.
 - [`archive/`](archive/): superseded history, see [`archive/README.md`](archive/README.md).
 
 Rules:

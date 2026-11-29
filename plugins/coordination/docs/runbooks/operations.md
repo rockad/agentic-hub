@@ -36,6 +36,23 @@ bin/a2a-doctor                                    # the install check
 - **Never run `docker compose down -v` on a stack you care about.** `-v` removes the named volumes, including `a2a-pgdata`, which is the database.
 - **Settings the compose file does not pass.** The shipped `docker-compose.yml` hands the server only `A2A_PUBLIC_URL`, `A2A_DEPLOY_HOST`, `A2A_ENV`, `A2A_EXPOSURE_STAGE`, `A2A_ALLOW_WRITES`, `A2A_ALLOWED_HOSTS` (derived from `A2A_PORT` unless you set it), `A2A_KEY_PEPPER` (empty unless you export it, [`setup.md`](setup.md) section 5) and the database and backup variables [verified 2026-11-29 against `docker-compose.yml`]. Every other server variable of [`../specs/server-api.md`](../specs/server-api.md) 1.5 stays at its default in the container, however you export it on the host. That includes `A2A_LOG_LEVEL` (default `info`), `A2A_WAKE_BUDGET_PER_H` (20), `A2A_REOFFER_AFTER_S` and `A2A_REOFFER_MAX` (600 and 5), the TTLs such as `A2A_QUARANTINE_TTL_H` (72), `A2A_TRUSTED_PROXY_IPS`, `A2A_ENFORCE_TAILNET_IDENTITY` and `A2A_PUBLIC_LISTEN`. To change one, add an `environment:` entry for the `coordination` service in an override file outside the repository and name both files on every compose command (or set `COMPOSE_FILE=docker-compose.yml:<override file>`), then recreate the server (section 4). [verified 2026-11-24: an override file that set `A2A_ALLOWED_HOSTS` took effect, when the compose file did not yet pass that variable; the other variables were not tried.]
 
+## 2a. Addressing a session or a card on A2A
+
+The `to` field of `a2a_send` takes exactly one of two things [verified 2026-11-29 against the tool schema and by sending a bare name and a handle without `~sid8`, both refused with `invalid_params`]:
+
+- **A handle, `card/name~sid8`.** One specific live session, for example `claude-code@<machine>/pm~640116fa`. Use it when the message is for one session. `a2a_peers` lists the live handles with their liveness (`listening`, `active`, `registered`; `registered` lasts until the idle TTL ends the session, section 3). A handle changes every time a session is resumed (ledger B15), so look it up first.
+- **A card, `claude-code@<machine>` or `antigravity@<machine>`.** Any live session of that card. The task is queued for the card and wakes the newest listening session of it, never the sender [verified, PR #134]. Either session of a card can claim it, so with two sessions on one card the one that wakes first gets it (ledger B24): one driver per card.
+
+Not addressable:
+
+- A bare name or a handle without `~sid8`: refused.
+- A job id: `a2a_peers` shows `job` for a Claude Code background job, as a display label only; it is never an address, and several sessions can show the same one [verified by the tests of PR #139].
+- A session that never registered: a background session has no handle until it calls `a2a_hello(name=...)`, or until the hook registers it with `A2A_LISTEN_BACKGROUND=1`; a resumed session must call `a2a_hello` again (ledger B23).
+
+Two channels exist. A2A (`a2a_send`) is the primary one: it carries a server-verified sender, the untrusted-data frame and an audit trail, and it reaches Claude Code and agy sessions. The harness's own direct message (in Claude Code `SendMessage` to `name [ref]`) reaches local Claude sessions only and is the backup when A2A seems off. Which to use: a specific session, its handle; whoever holds a role, the card; a session that is not registered on A2A, or A2A looks broken, the direct message.
+
+A plugin skill that lists the entities and lets the user pick the target in a dialog is planned (decision Z36, a `[proposal]` that needs its own `/clarify` round).
+
 ## 3. Reading `a2a-coord status`
 
 `a2a-coord status` (add `--json` for the raw answer) prints counts and identifiers only, never a body or a secret. Output of the running 0.2.4 stack, with the machine name replaced by a placeholder and the task ids shortened [verified 2026-11-29, read-only]:

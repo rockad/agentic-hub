@@ -587,11 +587,20 @@ class CoordTaskStore:
         async with self._maker() as session:
             return {(r[0], r[1]) for r in (await session.execute(stmt)).all()}
 
+    def _not_sent_by(self, handle: str) -> sa.ColumnElement[bool]:
+        """B9: true unless `handle` is the originating session of the task (`coord.from`, set by the
+        server from the bound handle at send, never from the body). A task with no `from` (an old
+        row, a remote peer's) is sent by nobody. Used only to keep a session away from the queued
+        card tasks it sent itself; it never grants anything."""
+        sender = self._tm.task_metadata["coord"]["from"].as_string()
+        return sa.or_(sender.is_(None), sender != handle)
+
     async def inbox_rows(self, handle: str, card_id: str, limit: int = 200) -> list[tuple[pb.Task, IndexRow]]:
         """What `a2a_inbox` may list for a session, oldest first, never a held task:
 
         - `SUBMITTED` tasks bound to `handle`;
-        - unclaimed `SUBMITTED` card-addressed tasks of `card_id` (the card-level queue);
+        - unclaimed `SUBMITTED` card-addressed tasks of `card_id` (the card-level queue), except the
+          ones `handle` sent itself (B9: a session never sees, and so never claims, its own card task);
         - `WORKING` tasks bound to `handle` (the caller keeps the ones with unread follow-ups).
         """
         ix, tm = task_index, self._tm
@@ -599,7 +608,11 @@ class CoordTaskStore:
         state = tm.status["state"].as_string()
         own = sa.and_(ix.c.to_handle == handle, state.in_([submitted, S.Name(S.TASK_STATE_WORKING)]))
         queued = sa.and_(
-            ix.c.to_card == card_id, ix.c.addressing == "card", ix.c.to_handle.is_(None), state == submitted
+            ix.c.to_card == card_id,
+            ix.c.addressing == "card",
+            ix.c.to_handle.is_(None),
+            state == submitted,
+            self._not_sent_by(handle),
         )
         stmt = (
             sa.select(tm, ix)
@@ -616,7 +629,12 @@ class CoordTaskStore:
         submitted = tm.status["state"].as_string() == S.Name(S.TASK_STATE_SUBMITTED)
         own = sa.and_(ix.c.to_handle == handle, ix.c.hold.is_(None), submitted)
         queued = sa.and_(
-            ix.c.to_card == card_id, ix.c.addressing == "card", ix.c.to_handle.is_(None), ix.c.hold.is_(None), submitted
+            ix.c.to_card == card_id,
+            ix.c.addressing == "card",
+            ix.c.to_handle.is_(None),
+            ix.c.hold.is_(None),
+            submitted,
+            self._not_sent_by(handle),
         )
         under_cap = ix.c.offer_count < reoffer_max
         due = sa.or_(ix.c.next_offer_at.is_(None), ix.c.next_offer_at <= now)
@@ -663,6 +681,7 @@ class CoordTaskStore:
                 submitted,
                 due,
                 under_cap,
+                self._not_sent_by(handle),
             )
             wanted = sa.or_(own, queued)
         stmt = (

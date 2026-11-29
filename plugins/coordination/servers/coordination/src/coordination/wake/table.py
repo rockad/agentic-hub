@@ -95,9 +95,11 @@ class ListenerTable:
     def is_listening(self, handle: str) -> bool:
         return self.get(handle) is not None
 
-    def newest_listening(self, card_id: str) -> str | None:
+    def newest_listening(self, card_id: str, *, exclude: str | None = None) -> str | None:
         newest: Parked | None = None
         for entry in self._by_handle.values():
+            if entry.handle == exclude:
+                continue
             if entry.card_id == card_id and not entry.done and (newest is None or entry.seq > newest.seq):
                 newest = entry
         return newest.handle if newest is not None else None

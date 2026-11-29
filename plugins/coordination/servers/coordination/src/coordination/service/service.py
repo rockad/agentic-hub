@@ -292,7 +292,7 @@ class CoordinationService:
         # out of the table), not whether it is parked a moment after its own wake (S1-WAKE).
         view = await self._view(task, index)
         if admission.state is State.SUBMITTED:
-            await self._notify(index)
+            await self._notify(index, exclude=caller.handle)
         return view
 
     async def _admit(self, caller: Caller, tenant: str, to: str | None, now: datetime) -> _Admission:
@@ -349,10 +349,10 @@ class CoordinationService:
         """D29: the newest `listening` session of the card, then the newest `active` one, else the
         card queue. Returns (handle or None, `next_offer_at`): for a routed task the end of the
         offer window (after which it goes back to the queue), for a queued one `now` (claimable)."""
-        handle = self._listeners.newest_listening(card_id)
-        if handle is None or handle == exclude:
-            active = await self._dir.newest_active(card_id, now)
-            handle = active.handle if active is not None and active.handle != exclude else None
+        handle = self._listeners.newest_listening(card_id, exclude=exclude)
+        if handle is None:
+            active = await self._dir.newest_active(card_id, now, exclude=exclude)
+            handle = active.handle if active is not None else None
         if handle is None:
             return None, now
         return handle, now + timedelta(seconds=self._s.reoffer_after_s)
@@ -431,7 +431,7 @@ class CoordinationService:
         fresh = await self._store.get_index(task.id)
         after = logical_state(result.task)
         if after is State.WORKING or (after is State.SUBMITTED and reoffer):
-            await self._notify(fresh)
+            await self._notify(fresh, exclude=caller.handle)
         return await self._view(result.task, fresh)
 
     # ======================================================================================
@@ -542,6 +542,8 @@ class CoordinationService:
             raise Forbidden("only card-addressed tasks are claimed")
         if index.to_handle == handle:
             return await self._view(stored.task, index)
+        if _sent_by(stored.task, handle):
+            raise Forbidden("a session cannot claim a task it sent")  # B9
         if stored.task.status.state != S.TASK_STATE_SUBMITTED:
             raise InvalidTransition("only a SUBMITTED task is claimed")
         won = await self._store.update_index(
@@ -644,6 +646,8 @@ class CoordinationService:
         if index.to_handle == handle:
             pass
         elif index.to_handle is None and index.addressing == "card" and index.to_card == card:
+            if _sent_by(stored.task, handle):
+                raise Forbidden("a session cannot claim a task it sent")  # B9
             claim = True
         elif index.addressing == "card" and index.to_handle is not None and index.to_card == card:
             raise AlreadyClaimed(task_id)
@@ -967,13 +971,14 @@ class CoordinationService:
         except StoreTaskNotFound:
             raise TaskNotFound(task_id) from None
 
-    async def _notify(self, index: IndexRow | None) -> None:
-        """Tell the wake machinery work is pending. No content; a failure never fails the call."""
+    async def _notify(self, index: IndexRow | None, *, exclude: str | None = None) -> None:
+        """Tell the wake machinery work is pending. No content; a failure never fails the call.
+        `exclude` is the sending session: a queued card task never wakes its own sender (B9)."""
         if self._notifier is None or index is None:
             return
         handle = index.to_handle
         if handle is None and index.addressing == "card" and index.to_card:
-            handle = self._listeners.newest_listening(index.to_card)
+            handle = self._listeners.newest_listening(index.to_card, exclude=exclude)
         if handle is None:
             return
         try:
@@ -1006,7 +1011,8 @@ class CoordinationService:
             if index.to_handle:
                 listening = self._listeners.is_listening(index.to_handle)
             elif index.to_card:
-                listening = self._listeners.newest_listening(index.to_card) is not None
+                sender = C.coord_get(out).get("from")  # B9: the sender is not a recipient
+                listening = self._listeners.newest_listening(index.to_card, exclude=sender) is not None
             if state is State.SUBMITTED and index.addressing == "handle" and index.to_handle:
                 session = await self._dir.session(index.to_handle)
                 orphaned = session is None or session.ended
@@ -1021,6 +1027,12 @@ class CoordinationService:
 
 
 # -- message builders ---------------------------------------------------------------------
+
+
+def _sent_by(task: pb.Task, handle: str) -> bool:
+    """B9: `handle` is the session that sent `task` (`coord.from`, set by the server from the bound
+    handle). Only ever used to keep a session away from its own card task."""
+    return C.coord_get(task).get("from") == handle
 
 
 def _agent_text(task_id: str, context_id: str, text: str) -> pb.Message:

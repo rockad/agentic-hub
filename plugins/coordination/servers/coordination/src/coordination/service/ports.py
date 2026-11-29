@@ -17,8 +17,10 @@ class ListenerView(Protocol):
         """A parked `/wake/listen` request exists for this handle (liveness `listening`)."""
         ...
 
-    def newest_listening(self, card_id: str) -> str | None:
-        """The handle of the newest parked listener under this card, or None."""
+    def newest_listening(self, card_id: str, *, exclude: str | None = None) -> str | None:
+        """The handle of the newest parked listener under this card, or None. `exclude` skips
+        one handle (B9: the sender of a card task is never its recipient), so the newest of the
+        OTHER listeners is returned."""
         ...
 
 
@@ -28,5 +30,5 @@ class NoListeners:
     def is_listening(self, handle: str) -> bool:
         return False
 
-    def newest_listening(self, card_id: str) -> str | None:
+    def newest_listening(self, card_id: str, *, exclude: str | None = None) -> str | None:
         return None

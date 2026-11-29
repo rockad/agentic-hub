@@ -33,6 +33,7 @@ from coordination.store.migrations import (
     m0003_session_aliases_conversations,
     m0004_wakes_set_hash,
     m0005_sessions_wake_opted_in,
+    m0006_task_index_sender_seen_version,
 )
 from coordination.store.tables import coord_schema_version
 
@@ -69,6 +70,11 @@ STEPS: tuple[Step, ...] = (
         m0005_sessions_wake_opted_in.VERSION,
         m0005_sessions_wake_opted_in.NAME,
         m0005_sessions_wake_opted_in.upgrade,
+    ),
+    Step(
+        m0006_task_index_sender_seen_version.VERSION,
+        m0006_task_index_sender_seen_version.NAME,
+        m0006_task_index_sender_seen_version.upgrade,
     ),
 )
 

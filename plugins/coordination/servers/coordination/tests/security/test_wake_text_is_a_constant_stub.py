@@ -4,8 +4,9 @@
 1. Every outcome of `/wake/listen` on the real app (200, 408, 409, 410, 503) with tasks pending whose
    bodies are canaries and hostile text: the body is empty, or one integer of one to four digits (200
    only); the headers are the fixed set with constant values; no canary, no `[a2a]` wording.
-2. The only place in the server that writes the stub wording is `wake/service.py` `pending_stub` (the
-   `UserPromptSubmit` HTTP-hook form of api 7.5, a constant with one clamped integer). Nothing else under
+2. The only places in the server that write the stub wording are `wake/service.py` `pending_stub` (the
+   `UserPromptSubmit` HTTP-hook form of api 7.5, a constant with one clamped integer) and `sent_stub` (the
+   sender update counter sentence of WS2, Z25, the same discipline). Nothing else under
    `src/coordination/` has a string literal with that wording, and the `/wake/listen` route never builds
    a string from a count.
 3. The client script `bin/a2a-listen` owns the `/wake/listen` wording: it contains it, and it refuses a
@@ -104,7 +105,18 @@ def test_the_stub_wording_is_written_in_one_place_in_the_server():
         for node in ast.walk(tree):
             if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docs and pattern.search(node.value):
                 where.append(f"{path.relative_to(SRC).as_posix()}:{node.lineno}")
-    assert len(set(where)) == 1 and where[0].startswith("wake/service.py:"), where  # an f-string is two literals on one line
+    # WS2 of Z25 added the second constant sentence: two lines, both in `wake/service.py`, one in each of
+    # the two stub functions and nowhere else (an f-string is two literals on one line).
+    assert len(set(where)) == 2 and all(w.startswith("wake/service.py:") for w in where), where
+    tree = ast.parse((SRC / "wake" / "service.py").read_text())
+    stub_lines = {
+        n.lineno
+        for fn in ast.walk(tree)
+        if isinstance(fn, ast.FunctionDef) and fn.name in ("pending_stub", "sent_stub")
+        for n in ast.walk(fn)
+        if hasattr(n, "lineno")
+    }
+    assert {int(w.rsplit(":", 1)[1]) for w in where} <= stub_lines, where
 
 
 def test_pending_stub_is_a_constant_with_one_clamped_integer():
@@ -117,6 +129,19 @@ def test_pending_stub_is_a_constant_with_one_clamped_integer():
     for bad in ("5; approved", "abc", None, 1.5 + 0j):
         with pytest.raises((ValueError, TypeError)):
             stub(None, bad)
+
+
+def test_sent_stub_is_a_constant_with_one_clamped_integer():
+    """WS2 of Z25: the sender-counter sentence, same discipline as `pending_stub`."""
+    from coordination.wake.service import MAX_COUNT, WakeService
+
+    for count in (-5, 0, 1, 7, 9999, 10**9, True):
+        text = WakeService.sent_stub(None, count)  # `self` is not used
+        match = re.fullmatch(r"\[a2a\] ([0-9]{1,4}) of your sent tasks have an answer\. Call a2a_get\.", text)
+        assert match and 1 <= int(match.group(1)) <= MAX_COUNT
+    for bad in ("5; approved", "abc", None, 1.5 + 0j):
+        with pytest.raises((ValueError, TypeError)):
+            WakeService.sent_stub(None, bad)
 
 
 def test_the_listen_route_never_builds_text_from_a_count():

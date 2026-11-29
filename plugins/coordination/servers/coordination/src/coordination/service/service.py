@@ -37,6 +37,7 @@ and `has_wake_pending`).
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -85,6 +86,9 @@ from coordination.service.types import (
     Caller,
     InboxItem,
     InboxResult,
+    SentCounter,
+    SentItem,
+    SentResult,
     ServiceSettings,
     SweepResult,
     WakeSnapshot,
@@ -98,6 +102,7 @@ from coordination.store.task_store import (
     IndexRow,
     TaskExists,
     TransitionRefused,
+    version_number,
 )
 from coordination.store.task_store import TaskNotFound as StoreTaskNotFound
 from coordination.wake.protocol import Notifier
@@ -438,12 +443,22 @@ class CoordinationService:
     # Reads
     # ======================================================================================
 
-    async def get_task(self, caller: Caller, task_id: str, *, history_length: int | None = None) -> pb.Task:
-        """`GetTask` / `a2a_get`. A task the caller may not see is `TaskNotFound`, never a hint."""
+    async def get_task(
+        self, caller: Caller, task_id: str, *, history_length: int | None = None, mark_seen: bool = False
+    ) -> pb.Task:
+        """`GetTask` / `a2a_get`. A task the caller may not see is `TaskNotFound`, never a hint.
+
+        `mark_seen` (WS2 of Z25: `a2a_get` and `a2a_wait` pass it) records that the session that sent
+        the task has read it at the version just read, which clears it from the sender's "has an
+        answer" count. It does nothing for a reader that is not the sender session, so a sibling
+        session of the same card reading the task leaves the sender's count alone."""
         stored = await self._store.get(task_id, caller.viewer)
         if stored is None:
             raise TaskNotFound(task_id)
-        view = await self._view_of(stored.task)
+        index = await self._store.get_index(task_id)
+        view = await self._view(stored.task, index)
+        if mark_seen:
+            await self._mark_seen(caller, stored.task, index, version_number(stored.version))
         if history_length is not None and history_length >= 0 and len(view.history) > history_length:
             kept = list(view.history)[len(view.history) - history_length :] if history_length else []
             del view.history[:]
@@ -640,6 +655,68 @@ class CoordinationService:
         return await self._store.count_held_for_card(card_id)
 
     # ======================================================================================
+    # Sender: the update counter (WS2 of Z25)
+    # ======================================================================================
+
+    async def sent_answered_count(self, handle: str) -> int:
+        """How many tasks `handle` sent have an answer it has not read (completed, failed, rejected,
+        input_required or cancelled; `a2a_get` or `a2a_wait` on the task, or cancelling it, clears
+        it; a later change of state brings the task back). A number only: no ids, no text, no
+        wake. An unknown or ended session has none."""
+        card = card_of(handle)
+        session = await self._dir.session(handle) if card else None
+        if card is None or session is None or session.ended:
+            return 0
+        return await self._store.count_sent_answered(handle, card)
+
+    async def sent_counter(self, handle: str) -> SentCounter:
+        """`sent_answered_count` plus a fingerprint of the unread set (its (task id, version) pairs), so the
+        announce memory can tell a NEW answer from the same one even when the count is unchanged: the
+        sender read task A, then task B was answered, and the count is still 1. The fingerprint is never
+        shown to anybody."""
+        card = card_of(handle)
+        session = await self._dir.session(handle) if card else None
+        if card is None or session is None or session.ended:
+            return SentCounter(0, "")
+        limit = 1000
+        pairs = await self._store.sent_unseen(handle, card, limit)
+        count = len(pairs) if len(pairs) < limit else await self._store.count_sent_answered(handle, card)
+        digest = hashlib.sha256(";".join(f"{task_id}:{version}" for task_id, version in pairs).encode())
+        return SentCounter(count, digest.hexdigest()[:16] if pairs else "")
+
+    async def sent_tasks(self, caller: Caller, *, limit: int = 10) -> SentResult:
+        """The `sent` listing of `a2a_inbox` (B16): the tasks this session sent, most recently changed first, each
+        flagged `answer_unseen`. Read only: it records nothing, so only `a2a_get` and `a2a_wait` on
+        a task clear its flag."""
+        handle, card = await self._live_session(caller)
+        if not 1 <= limit <= 50:
+            raise InvalidParams("limit is 1 to 50")
+        rows = await self._store.sent_rows(handle, card, limit)
+        items = [
+            SentItem(
+                task=await self._view(r.task, r.index),
+                sent_to=r.index.to_handle or r.index.to_card,
+                answer_unseen=r.unseen,
+            )
+            for r in rows
+        ]
+        return SentResult(items, await self._store.count_sent_answered(handle, card))
+
+    async def _mark_seen(self, caller: Caller, task: pb.Task, index: IndexRow | None, version: int | None) -> None:
+        """Record that the sender session read `task` at `version` (see `get_task`). A failure is
+        logged and swallowed: the read has already succeeded."""
+        if index is None or version is None or not caller.local or not caller.handle:
+            return
+        if not _sent_by(task, caller.handle) or index.from_principal != caller.principal:
+            return
+        if index.sender_seen_version is not None and index.sender_seen_version >= version:
+            return
+        try:
+            await self._store.mark_sender_seen(task.id, version)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("mark seen failed: %s", type(exc).__name__)
+
+    # ======================================================================================
     # Recipient: respond
     # ======================================================================================
 
@@ -780,7 +857,10 @@ class CoordinationService:
             )
         except InvalidTransition:
             raise TaskNotCancelable(task_id) from None  # it finished while we were cancelling
-        return await self._view(result.task, await self._store.get_index(task_id))
+        # WS2 of Z25: the session that cancels its own task knows it; do not count it as an answer.
+        index = await self._store.get_index(task_id)
+        await self._mark_seen(caller, result.task, index, version_number(result.version))
+        return await self._view(result.task, index)
 
     # ======================================================================================
     # Admin: the only release of a hold (D10, D19)

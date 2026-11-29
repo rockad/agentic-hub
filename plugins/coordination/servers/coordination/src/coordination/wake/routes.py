@@ -13,9 +13,12 @@ Errors that the table of spec 7.1 does not list (a missing or malformed header) 
 `application/problem+json` [design].
 
 `/wake/pending` is the busy-session path. `GET ?session=<id>[&announce=1]` returns
-`{"pending", "announce", "held_for_review", "listening", "wake_opted_in", "rearm"}` (the last three are
-AW1, Z23: a listener is parked now, the session has opted in to idle wake, and with `announce=1` it
-should re-arm its listener now, at most once per announce window). `POST` takes the Claude Code `UserPromptSubmit` HTTP
+`{"pending", "announce", "held_for_review", "listening", "wake_opted_in", "rearm", "sent_answered",
+"sent_announce"}` (`listening`, `wake_opted_in` and `rearm` are AW1, Z23: a listener is parked now, the
+session has opted in to idle wake, and with `announce=1` it should re-arm its listener now, at most
+once per announce window; `sent_answered` and `sent_announce` are WS2 of Z25: how many tasks the
+session sent have an unread answer, and with `announce=1` whether to say so now, by the same
+changed-or-ten-minutes dedupe as `announce`; a count, never a wake). `POST` takes the Claude Code `UserPromptSubmit` HTTP
 hook input and returns the hook output: only `session_id` is read from the body (the body also
 carries the prompt text, which is never read, stored or logged), and the answer is `{}` unless
 there is something to announce, then the `hookSpecificOutput` form SP1 T11 recorded as the only
@@ -182,6 +185,8 @@ class WakeEndpoint:
                 "listening": view.listening,
                 "wake_opted_in": view.wake_opted_in,
                 "rearm": view.rearm,
+                "sent_answered": view.sent_answered,
+                "sent_announce": view.sent_announce,
             }
         )
         response.headers["Cache-Control"] = "no-store"
@@ -202,8 +207,13 @@ class WakeEndpoint:
         resolved = await self._wake.resolve(card_id, hsid)
         if resolved is None or resolved.session.ended:
             return _hook_output(None)
-        view = await self._wake.pending(resolved.session, announce=True)  # no `rearm`: the count only
-        return _hook_output(self._wake.pending_stub(view.pending) if view.announce else None)
+        view = await self._wake.pending(resolved.session, announce=True)  # no `rearm`: the counts only
+        sentences = []
+        if view.announce:
+            sentences.append(self._wake.pending_stub(view.pending))
+        if view.sent_announce:  # WS2 of Z25: one more constant sentence, never a wake
+            sentences.append(self._wake.sent_stub(view.sent_answered))
+        return _hook_output(" ".join(sentences) if sentences else None)
 
 
 def _hook_output(context: str | None) -> Response:

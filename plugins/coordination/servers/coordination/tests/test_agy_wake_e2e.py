@@ -132,6 +132,8 @@ def test_a_session_that_never_parked_is_never_asked_to_rearm(served, agy_env):  
         "listening": False,
         "wake_opted_in": False,
         "rearm": False,
+        "sent_answered": 0,
+        "sent_announce": False,
     }
 
 

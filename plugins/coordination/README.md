@@ -24,6 +24,7 @@ One server process, one SQLite database, several doors.
   - Handles are our extension; the mapping to A2A (`contextId` and `metadata`) is documented in the specs.
 - Sessions use MCP tools served by the same process at `/mcp` (streamable HTTP). Write tools are behind an opt-in flag.
 - Claude Code idle sessions are woken by an `asyncRewake` hook that long-polls `/wake/listen`. agy sessions are not woken while idle; they see pending tasks at the next model call (accepted asymmetry).
+- A session that **sent** a task is told at its next prompt (Claude Code `UserPromptSubmit`, agy `PreInvocation`) when tasks it sent have an answer it has not read: one constant sentence, `[a2a] M of your sent tasks have an answer. Call a2a_get.`, added to the pending line (decision Z25, plugin 0.2.2). It is a count, not a wake. `a2a_get` or `a2a_wait` on the task clears it, and `a2a_inbox` with `sent: true` lists the tasks you sent. Verified on a stub and on the real server; not yet seen in a live Claude Code or agy session.
 - Inbound tasks are parked, never auto-executed. A session takes a task with a tool call.
 
 ## Install
@@ -243,7 +244,7 @@ plugins/coordination/
 
 The version in `plugin.json`, `.claude-plugin/plugin.json` and the plugin's entries in `.claude-plugin/marketplace.json` and the root `marketplace.json` must be equal: `bun scripts/validate-manifests.ts` and `tests/test_plugin_layout.py` check it.
 
-**Bump the version with every functional change.** `claude plugin update` compares the manifest version, not the content: an installed copy at the same version answers "already at the latest" and never picks up a fix (B21; the plugin stayed at 0.1.0 through many changes and was bumped to 0.2.0, and to 0.2.1 for the background listener). Change all four places in one commit, and after a release run `claude plugin marketplace update agentic-hub` and `claude plugin update coordination@agentic-hub` on each machine. The server package version (`servers/coordination/pyproject.toml`) is a separate number and does not move with this one.
+**Bump the version with every functional change.** `claude plugin update` compares the manifest version, not the content: an installed copy at the same version answers "already at the latest" and never picks up a fix (B21; the plugin stayed at 0.1.0 through many changes and was bumped to 0.2.0, to 0.2.1 for the background listener, and to 0.2.2 for the sender update counter). Release the server image and the plugin together: the new server sends a text with two sentences that a plugin older than 0.2.2 does not recognise, so with the old plugin the pending line is lost for ten minutes whenever both sentences apply (rebuild the image, then update the plugin; wake.md section 14). Change all four places in one commit, and after a release run `claude plugin marketplace update agentic-hub` and `claude plugin update coordination@agentic-hub` on each machine. The server package version (`servers/coordination/pyproject.toml`) is a separate number and does not move with this one.
 
 The `memory` plugin (`plugin.json`, `docker-compose.yml`, `servers/lookup`) is the structural reference only. This plugin does not depend on it.
 

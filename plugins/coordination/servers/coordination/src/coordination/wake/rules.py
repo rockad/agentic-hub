@@ -110,22 +110,26 @@ def reoffer_hold_remaining(
 class Announcer:
     def __init__(self, *, repeat: timedelta = ANNOUNCE_REPEAT) -> None:
         self._repeat = repeat
-        self._last: dict[str, tuple[int, datetime]] = {}
+        self._last: dict[str, tuple[int, str, datetime]] = {}
 
-    def check(self, handle: str, pending: int, now: datetime, *, record: bool) -> bool:
+    def check(self, handle: str, pending: int, now: datetime, *, record: bool, token: str = "") -> bool:
         """Should this pending count be announced to `handle` now? With `record`, an announcement
         is remembered (the `announce=1` form); without it the call changes nothing. A count of
-        zero clears the memory, so a later non-zero count is announced afresh [design]."""
+        zero clears the memory, so a later non-zero count is announced afresh [design].
+
+        `token` (WS2 of Z25, the sender counter) names the set the count is of: a different token is
+        a different set, announced at once even when the count is the same, so a new answer is never
+        held back by the dedupe. The default empty token keeps the count-only rule."""
         if pending <= 0:
             if record:
                 self._last.pop(handle, None)
             return False
         last = self._last.get(handle)
-        fresh = last is None or last[0] != pending or now - last[1] >= self._repeat
+        fresh = last is None or last[0] != pending or last[1] != token or now - last[2] >= self._repeat
         if fresh and record:
             if last is None and len(self._last) >= MAX_TRACKED:
                 self._last.pop(next(iter(self._last)))
-            self._last[handle] = (pending, now)
+            self._last[handle] = (pending, token, now)
         return fresh
 
 

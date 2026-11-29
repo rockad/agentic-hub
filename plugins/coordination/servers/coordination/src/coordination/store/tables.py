@@ -73,6 +73,10 @@ task_index = sa.Table(
     sa.Column("next_offer_at", sa.DateTime(timezone=True), nullable=True),
     sa.Column("expires_at", sa.DateTime(timezone=True), nullable=True),
     sa.Column("released_at", sa.DateTime(timezone=True), nullable=True),
+    #: WS2 of Z25: the SDK task version (`task_versions.version`) the sender last read or caused. A
+    #: sent task in an answered state counts for the sender while this is NULL or below the task's
+    #: version. Migration 6 marks every task that already exists as seen.
+    sa.Column("sender_seen_version", sa.Integer, nullable=True),
 )
 sa.Index("ix_task_index_to_handle", task_index.c.to_handle)
 sa.Index("ix_task_index_from_principal", task_index.c.from_principal)

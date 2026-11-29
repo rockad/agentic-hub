@@ -9,8 +9,10 @@
 #   {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
 #                           "additionalContext": "[a2a] N pending. Call a2a_inbox."}}
 #
-# The text is built here from one count ([1-9][0-9]{0,3}: 1 to 4 digits, not 0, no leading zero) read out of the server's answer; nothing
-# else the server sends is ever copied. Nothing is printed when there is nothing to announce, and on
+# The text is built here from up to two counts ([1-9][0-9]{0,3}: 1 to 4 digits, not 0, no leading zero) read out of the server's answer:
+# the pending count, and (WS2 of Z25) the count of tasks this session sent that have an unread answer,
+# which adds the sentence "[a2a] M of your sent tasks have an answer. Call a2a_get." (never a wake).
+# Nothing else the server sends is ever copied. Nothing is printed when there is nothing to announce, and on
 # every failure. Exits 0 always, so a prompt is never held up (SP1 T11: the prompt proceeds on every
 # failure of a hook anyway).
 #
@@ -75,10 +77,49 @@ code=$(printf '%s' "$resp" | tail -n 1)
 [ "$code" = 200 ] || exit 0
 json=$(printf '%s' "$resp" | sed '$d' | tr '\n' ' ')
 
-# The server's text is "[a2a] N pending. Call a2a_inbox." in additionalContext; take N only.
-n=$(printf '%s' "$json" | sed -n 's/.*"additionalContext"[[:space:]]*:[[:space:]]*"\[a2a\] \([1-9][0-9]\{0,3\}\) pending\. Call a2a_inbox\."[[:space:]]*}.*/\1/p')
-case $n in
-  ''|*[!0-9]*|0*) exit 0 ;; # a count is [1-9][0-9]{0,3}: not 0, no leading zero
+# The server's text in additionalContext is one or two constant sentences, in this order, joined by
+# one space (WS2 of Z25 added the second):
+#   "[a2a] N pending. Call a2a_inbox."
+#   "[a2a] M of your sent tasks have an answer. Call a2a_get."
+# The whole value must be exactly one of the three shapes these make; N and M are the only parts
+# taken from it, and each is [1-9][0-9]{0,3} (1 to 4 digits, not 0, no leading zero). Anything else
+# (an unknown sentence, trailing text) prints nothing.
+ctx=$(printf '%s' "$json" | sed -n 's/.*"additionalContext"[[:space:]]*:[[:space:]]*"\([^"]*\)"[[:space:]]*}.*/\1/p')
+n=''
+m=''
+rest=$ctx
+case $rest in
+  '[a2a] '*' pending. Call a2a_inbox.'*)
+    n=${rest%%' pending. Call a2a_inbox.'*}
+    n=${n#'[a2a] '}
+    rest=${rest#*' pending. Call a2a_inbox.'}
+    case $rest in
+      '') ;;
+      ' '*) rest=${rest# } ;; # exactly one space between the two sentences
+      *) exit 0 ;;
+    esac
+    ;;
 esac
-printf '{"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "[a2a] %s pending. Call a2a_inbox."}}\n' "$n"
+case $rest in
+  '') ;;
+  '[a2a] '*' of your sent tasks have an answer. Call a2a_get.')
+    m=${rest%' of your sent tasks have an answer. Call a2a_get.'}
+    m=${m#'[a2a] '}
+    ;;
+  *) exit 0 ;;
+esac
+a2a_count() { # a count is [1-9][0-9]{0,3} or empty
+  case $1 in
+    '') return 0 ;;
+    *[!0-9]* | 0*) return 1 ;;
+  esac
+  [ "${#1}" -le 4 ]
+}
+a2a_count "$n" || exit 0
+a2a_count "$m" || exit 0
+msg=''
+[ -n "$n" ] && msg="[a2a] $n pending. Call a2a_inbox."
+[ -n "$m" ] && msg="${msg:+$msg }[a2a] $m of your sent tasks have an answer. Call a2a_get."
+[ -n "$msg" ] || exit 0
+printf '{"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "%s"}}\n' "$msg"
 exit 0

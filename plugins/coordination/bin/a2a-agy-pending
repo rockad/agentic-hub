@@ -14,11 +14,15 @@
 #            is the verified injectSteps shape, SP3 P1b and P4b):
 #              "[a2a] N pending. Call a2a_inbox."   with N an integer 1 to 9999 and nothing else varying
 #                                                   (Y5, Y6), when the server says `announce`
+#              "[a2a] M of your sent tasks have an answer. Call a2a_get."
+#                                                   (WS2, Z25) with M an integer 1 to 9999, when the server
+#                                                   says `sent_announce`; the sender update counter, never a wake
 #              "[a2a] listener not armed: re-arm it (skill a2a-wake)."
 #                                                   (AW3, Z23) when the server says `rearm`, the session
 #                                                   has opted in to idle wake and no listener is parked;
 #                                                   the server tells it at most once per 10 minutes
-#            both, in that order separated by one space, when both apply.
+#            each of them present only when it applies, in the order above (pending, sent, re-arm),
+#            separated by one space.
 #   stderr   never written.
 #   exit     always 0, on every failure: a hook must never block or break a model call (Y6, SP3 P5).
 #
@@ -167,6 +171,22 @@ if [ "$announce" = true ]; then
       # (wake/outcomes.py), so a larger count prints as 9999 instead of being lost until the repeat.
       [ "${#n}" -le 4 ] || n=9999
       msg="[a2a] $n pending. Call a2a_inbox."
+      ;;
+  esac
+fi
+
+# WS2 of Z25: the sender update counter. When the server says `sent_announce` (the count of tasks this
+# session sent that have an unread answer is above zero and changed, or ten minutes passed), one more
+# constant sentence is added after the pending one. The count is read as an integer and clamped, like
+# the pending count; no other field of the reply reaches the output, and nothing wakes.
+sent_say=$(printf '%s' "$body" | grep -o '"sent_announce"[[:space:]]*:[[:space:]]*[a-z]*' | head -n 1 | sed 's/^[^:]*:[[:space:]]*//')
+if [ "$sent_say" = true ]; then
+  sn=$(printf '%s' "$body" | grep -o '"sent_answered"[[:space:]]*:[[:space:]]*[-0-9.eE+]*' | head -n 1 | sed 's/^[^:]*:[[:space:]]*//')
+  case $sn in
+    '' | 0* | *[!0-9]*) ;;
+    *)
+      [ "${#sn}" -le 4 ] || sn=9999
+      msg="${msg:+$msg }[a2a] $sn of your sent tasks have an answer. Call a2a_get."
       ;;
   esac
 fi

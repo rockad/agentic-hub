@@ -140,6 +140,35 @@ class InboxResult:
 
 
 @dataclass(frozen=True)
+class SentItem:
+    """One entry of the `sent` listing of `a2a_inbox` (WS2 of Z25): a task this session sent."""
+
+    task: pb.Task
+    #: Who it was sent to: the handle, or the card for a card-addressed task. A server-set identifier.
+    sent_to: str | None
+    #: The task is in an answered state the sender has not read yet (`a2a_get` or `a2a_wait` clears it).
+    answer_unseen: bool
+
+
+@dataclass(frozen=True)
+class SentResult:
+    items: list[SentItem]
+    #: Tasks sent by the session that have an unread answer, in all, not only in `items`.
+    answered_total: int
+
+
+@dataclass(frozen=True)
+class SentCounter:
+    """The sender update counter of one session: how many sent tasks have an unread answer, and a
+    fingerprint of that set (a hash of its (task id, version) pairs) that changes when any answer in
+    it is new, even if the count does not. The fingerprint is for the server's announce memory only;
+    it never goes into a hook line or a reply."""
+
+    count: int
+    fingerprint: str
+
+
+@dataclass(frozen=True)
 class WakeSnapshot:
     """What one wake decision needs (S1-WAKE): the ids of the tasks that make a wake pending (empty:
     nothing is wakeable), the pending count and when the set last changed. Ids, a number and a

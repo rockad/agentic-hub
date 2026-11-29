@@ -30,7 +30,7 @@ from starlette.routing import BaseRoute, Route
 from coordination.auth.middleware import principal_from_scope
 from coordination.auth.records import LOCAL_HARNESS
 from coordination.identity.errors import IdentityError, InvalidRequest, WrongCard
-from coordination.identity.handles import CARD_RE, HANDLE_RE, SESSION_ID_RE
+from coordination.identity.handles import CARD_RE, HANDLE_RE, JOB_ID_RE, SESSION_ID_RE
 from coordination.identity.registry import MAX_LIST
 from coordination.identity.service import IdentityService
 from coordination.text_sanitize import sanitize_preview
@@ -43,7 +43,7 @@ _TITLES = {
     409: "Conflict",
 }
 
-_REGISTER_FIELDS = frozenset({"card", "harness_session_id", "name_hint", "harness_version"})
+_REGISTER_FIELDS = frozenset({"card", "harness_session_id", "name_hint", "harness_version", "job_id"})
 _END_FIELDS = frozenset({"handle", "card", "harness_session_id"})
 MAX_HARNESS_VERSION = 64
 DEFAULT_LIST = 100
@@ -135,14 +135,19 @@ class SessionsEndpoint:
         hsid = self._text(body, "harness_session_id", required=True)
         hint = self._text(body, "name_hint") or ""
         version = self._text(body, "harness_version")
+        job_id = self._text(body, "job_id")
         if hsid is None or not SESSION_ID_RE.match(hsid):
             raise InvalidRequest("harness_session_id is not a valid session id.")
         if version is not None and len(version) > MAX_HARNESS_VERSION:
             raise InvalidRequest("harness_version is too long.")
+        if job_id is not None and not JOB_ID_RE.fullmatch(job_id):
+            raise InvalidRequest("job_id is not a valid job id.")
         if card != card_id:
             raise WrongCard("card does not match the API key.")
         result = await self._identity.register(card_id, key_id, hsid, hint)
         session = result.session
+        if job_id is not None:  # display only (Z27): never an identity, never read for routing or auth
+            await self._identity.registry.set_job_id(session.handle, job_id)
         aliases = await self._identity.registry.aliases(session.handle)
         payload = {
             "handle": session.handle,
@@ -184,6 +189,7 @@ class SessionsEndpoint:
                         "last_seen_at": r.view.last_seen_at.isoformat(),
                         "pending": r.pending,
                         "aliases": [sanitize_preview(a) for a in r.view.aliases],
+                        "job": sanitize_preview(r.view.job_id) if r.view.job_id is not None else None,
                     }
                     for r in rows
                 ]

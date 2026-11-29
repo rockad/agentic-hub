@@ -148,7 +148,7 @@ Our tables [design]:
 | table | purpose | notable columns |
 | --- | --- | --- |
 | `cards` | card registry, loaded from the cards file at start | `card_id`, `harness`, `machine`, `card_json` |
-| `sessions` | registered sessions | `handle` (unique), `card_id`, `harness_session_id`, `registered_at`, `last_seen_at`, `ended_at`, unique on (`card_id`, `harness_session_id`) |
+| `sessions` | registered sessions | `handle` (unique), `card_id`, `harness_session_id`, `registered_at`, `last_seen_at`, `ended_at`, `wake_opted_in`, `job_id` (Z27, migration 7: the display-only background job id), unique on (`card_id`, `harness_session_id`) |
 | `api_keys` | service-issued API keys, hashed [D24] | `key_id` (the `<keyid>` of the key, indexed), `env`, `name`, `scope`, `card_id` (owner card), `peer_id`, `cards_allowed`, `tailnet_node`, `tailnet_login`, `secret_hash`, `created_at`, `expires_at`, `last_used_at`, `revoked_at` (`tailnet_node` and `tailnet_login` bind a `local-harness` key to the machine it was issued for [D17, D23]; a `remote-peer` key with a `peer_id` and `cards_allowed` is the allowlist entry [D18]) |
 | `task_index` | routing and visibility per task | `task_id`, `from_principal`, `origin`, `to_card`, `to_handle`, `addressing`, `hold`, `offer_count`, `last_offered_at`, `next_offer_at`, `expires_at`, `released_at`, `sender_seen_version` (WS2 of Z25: the task version the sender last read, migration 6) |
 | `wakes` | wake budget and wake confirmation | `wake_id`, `handle`, `at`, `pending_n`, `confirmed_at` |
@@ -567,9 +567,12 @@ Session registry. Called by the SessionStart hook scripts of both harnesses [D6]
   "card": "claude-code@<workstation>",
   "harness_session_id": "3f2a9c1d-...-uuid-from-hook-input",
   "name_hint": "agents-bridge-52",
-  "harness_version": "2.1.300"
+  "harness_version": "2.1.300",
+  "job_id": "0a1b2c3d"
 }
 ```
+
+`job_id` is optional (Z27, field-test row B15, migration 7): the id of the Claude Code background job the session runs in, as `claude agents` shows it. The Claude hook sends it from the last component of `CLAUDE_JOB_DIR` (claude-hooks.md section 3), so it is absent for an attended session and for agy. The grammar is `[A-Za-z0-9-]{1,32}` (full match); anything else, an empty string or a non-string is `400 invalid_request` and nothing is registered. **Display only:** it is stored in `sessions.job_id`, listed as `job` by `GET /sessions` and `a2a_peers`, and is never a routing key, never part of a handle or an alias, never used for authentication, and never a separate address (`a2a_send` to a job id is refused like any other string that is not a handle or a card id). A job keeps its id when it is resumed while its session id, and so the handle suffix, changes: the listing shows the same `job` on the old and the new handle, which is the point (B15). A registration that repeats the stored value writes nothing, one with another value replaces it, and one without the field leaves it as it is (an older plugin or an attended resume does not erase a label).
 
 Response `200` (existing) or `201` (new):
 
@@ -599,7 +602,7 @@ Rules [design]:
 - No working directory, hostname beyond the card, process id or file path is accepted or stored. Less data held, less to leak at S3.
 - Refreshing updates `last_seen_at`.
 
-`GET /sessions` lists sessions: `{"sessions":[{"handle","card","liveness","registered_at","last_seen_at","pending","aliases"}]}`, newest `last_seen_at` first. `liveness` is `listening`, `active`, `registered` or `ended` (5.5). local-harness API keys see all cards on the server (own machines only). Decided (Z17): it lists live sessions only by default; `include_ended=1` adds the ended ones. The other query parameters are `handle` (exact), `card` and `limit` (1 to 200, default 100); an unknown parameter or a malformed value is `400`.
+`GET /sessions` lists sessions: `{"sessions":[{"handle","card","liveness","registered_at","last_seen_at","pending","aliases","job"}]}` (`job` is the display-only background job id of `POST /sessions`, always present, `null` when there is none; Z27), newest `last_seen_at` first. `liveness` is `listening`, `active`, `registered` or `ended` (5.5). local-harness API keys see all cards on the server (own machines only). Decided (Z17): it lists live sessions only by default; `include_ended=1` adds the ended ones. The other query parameters are `handle` (exact), `card` and `limit` (1 to 200, default 100); an unknown parameter or a malformed value is `400`.
 
 `POST /sessions/end` with `{"handle": "..."}` or `{"card": "...", "harness_session_id": "..."}` marks the session ended and closes its parked listener with `410`. Called by the SessionEnd hook (1.5 s budget in Claude Code [verified, t1b section 4]) and best-effort by the listener script when its owner process dies. Neither is reliable [verified, SP1 and SP2]: Claude Code sends no MCP `DELETE` on exit, the listener's owner is killed with the session, and `/clear` and `--resume` end nothing. Liveness therefore rests on the parked listener (its connection closes within about a second when the owner dies, SP1 T7) and `last_seen_at` with a TTL, never on this call (5.5). No process id is stored, as above.
 
@@ -786,12 +789,12 @@ Input: none. Output:
   "self": {"handle": "claude-code@<workstation>/my-session~3f2a9c1d", "card": "claude-code@<workstation>"},
   "cards": [
     {"card": "antigravity@<workstation>", "harness": "antigravity", "machine": "<workstation>",
-     "sessions": [{"handle": "antigravity@<workstation>/refactor-1~9b4e7a02", "liveness": "active", "last_seen_at": "..."}]}
+     "sessions": [{"handle": "antigravity@<workstation>/refactor-1~9b4e7a02", "liveness": "active", "last_seen_at": "...", "job": null}]}
   ]
 }
 ```
 
-Only handle names and liveness. No paths, no working directory, no pending counts for other sessions.
+Only handle names, liveness and `job`. No paths, no working directory, no pending counts for other sessions. `job` (Z27, field-test row B15) is the id of the Claude Code background job a session runs in, as `claude agents` shows it, or `null` (always present, so the shape is constant). It is display only: it lets a person who knows a job by its id find the handle it has now, since a resumed job gets a new handle while keeping its job id; it is never an address (send to the handle), never an alias and never used for authentication. The server stores only a value that matched `[A-Za-z0-9-]{1,32}` at registration (3.5).
 
 ### 4.7 `a2a_runs` (read)
 

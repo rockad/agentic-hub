@@ -233,7 +233,9 @@ def catalogue(max_wait_s: int) -> list[ToolSpec]:
         ),
         ToolSpec(
             "a2a_peers",
-            "List the agent cards on this server and their sessions: handle names and liveness only. "
+            "List the agent cards on this server and their sessions: handle names and liveness, and job, the id of a "
+            "Claude Code background job as `claude agents` shows it (null when the session is not one). "
+            "job is for finding a session you know by its job id; it is not an address: send to the handle. "
             "Liveness is listening (a listener is parked), active (a call in the last 15 minutes) or "
             "registered (known, not ended, no call for 15 minutes). registered is not a short state: "
             "the server ends the session only after A2A_SESSION_IDLE_TTL_H (12 hours by default) with no call at all, "
@@ -634,6 +636,8 @@ class McpTools:
                     "handle": sanitize_preview(s.handle),
                     "liveness": s.liveness(now, self._listeners.is_listening(s.handle)),
                     "last_seen_at": s.last_seen_at.isoformat(),
+                    # Z27 (B15): the Claude background job id, display only; always present, null when none
+                    "job": sanitize_preview(s.job_id) if s.job_id is not None else None,
                 }
             )
         cards = [

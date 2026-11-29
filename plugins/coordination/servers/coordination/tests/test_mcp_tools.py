@@ -737,10 +737,29 @@ def test_peers_lists_handle_names_and_liveness_only(env):
     assert set(cards) == {CARD_CLAUDE, CARD_AGY, "claude-code@mac"}
     assert cards[CARD_AGY]["harness"] == "antigravity" and cards[CARD_AGY]["machine"] == "box"
     assert [s["handle"] for s in cards[CARD_CLAUDE]["sessions"]] == [H_CLAUDE2]  # not self, not ended
-    assert {k for s in cards[CARD_AGY]["sessions"] for k in s} == {"handle", "liveness", "last_seen_at"}
+    assert {k for s in cards[CARD_AGY]["sessions"] for k in s} == {"handle", "liveness", "last_seen_at", "job"}  # Z27: job, null here
     assert cards[CARD_AGY]["sessions"][0]["liveness"] == "active"
     env.clock.advance(minutes=20)
     assert c.call(env.keys.claude, "a2a_peers").data["cards"][0]["sessions"][0]["liveness"] == "registered"
+
+
+def test_peers_shows_the_background_job_id_for_display_and_null_for_a_session_without_one(env):
+    """Z27 (B15): `job` is on every listed session (constant shape): the id of a background job, else null."""
+    c = bound(env, H_CLAUDE)
+    env.add_session(H_CLAUDE2, job_id="0a1b2c3d")
+    env.add_session(H_AGY)
+    cards = {card["card"]: card for card in c.call(env.keys.claude, "a2a_peers").data["cards"]}
+    (mine,) = cards[CARD_CLAUDE]["sessions"]
+    assert mine == {"handle": H_CLAUDE2, "liveness": "active", "last_seen_at": mine["last_seen_at"], "job": "0a1b2c3d"}
+    assert [s["job"] for s in cards[CARD_AGY]["sessions"]] == [None]
+
+
+def test_a_job_id_is_not_an_address(env):
+    """Z27: no routing change. `to` takes a handle or a card id; a job id is neither, so nothing is sent."""
+    c = bound(env, H_CLAUDE)
+    env.add_session(H_CLAUDE2, job_id="0a1b2c3d")
+    result = c.call(env.keys.claude, "a2a_send", {"to": "0a1b2c3d", "text": "hello"})
+    assert result.is_error and "task_id" not in result.data
 
 
 def test_runs_is_empty_and_framed(env):

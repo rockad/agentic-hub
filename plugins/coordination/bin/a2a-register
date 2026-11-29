@@ -6,7 +6,8 @@
 #                        print the constant SessionStart context with the handle the server returned
 #   a2a-register end     SessionEnd hook: POST /sessions/end with a 1 s limit
 #
-# Hook input (stdin JSON): session_id, and session_title (the --name value) when a name is set. The
+# Hook input (stdin JSON): session_id, and session_title (the --name value) when a name is set. In a
+# background job the environment also has CLAUDE_JOB_DIR; its last component is sent as `job_id`. The
 # server builds the handle `<card>/<name>~<sid8>` (api 5.1); this script never composes one. It
 # prints a handle only after checking it against the handle grammar and against its own card, so
 # the model never sees anything the server could have bent. Exits 0 on every failure: a down
@@ -116,6 +117,17 @@ title=$(jget session_title)
 hint=$(printf '%s' "$title" | tr -c 'A-Za-z0-9._-' '-' | cut -c1-39)
 body="{\"card\":\"$CARD\",\"harness_session_id\":\"$sid\""
 [ -n "$hint" ] && body="$body,\"name_hint\":\"$hint\""
+# The id of the Claude Code background job, for display next to the handle (decision Z27, B15): the last
+# path component of CLAUDE_JOB_DIR (an absolute path, ~/.claude/jobs/<id>, set only in a background job),
+# the id `claude agents` prints. It survives a resume of the job while the session id does not. Sent only
+# when it is a short token; never used as an address, so a wrong value costs a wrong label and nothing else.
+job=
+case ${CLAUDE_JOB_DIR:-} in
+  /*) job=${CLAUDE_JOB_DIR%/}; job=${job##*/} ;;
+esac
+case $job in *[!A-Za-z0-9-]*) job= ;; esac
+[ "${#job}" -le 32 ] || job=
+[ -n "$job" ] && body="$body,\"job_id\":\"$job\""
 body="$body}"
 
 resp=$(curl -q -sS --proto '=http,https' --noproxy '*' --connect-timeout 2 --max-time 5 -K - -X POST \

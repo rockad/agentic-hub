@@ -9,6 +9,7 @@ until WAKE exists.
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from datetime import timedelta
 
@@ -104,7 +105,9 @@ def test_nothing_the_server_must_not_keep_is_accepted_or_stored(env):
     assert set(row._mapping) == {
         "handle", "card_id", "harness_session_id", "registered_at", "last_seen_at", "ended_at",
         "wake_opted_in",  # AW1 (Z23): a timestamp flag, not data the server must not keep
+        "job_id",  # Z27 (B15): a short display token, never a path, pid or hostname
     }
+    assert row.job_id is None  # nothing but the hook sets it
     assert row.wake_opted_in is None  # a registration never opts in
 
 
@@ -692,7 +695,8 @@ def test_list_shape_all_cards_and_liveness_states(env):
     assert {h: s["liveness"] for h, s in by.items()} == {
         h_listen: "listening", h_active: "active", h_old: "registered", h_ended: "ended", h_agy: "registered",
     }
-    assert set(by[h_active]) == {"handle", "card", "liveness", "registered_at", "last_seen_at", "pending", "aliases"}
+    assert set(by[h_active]) == {"handle", "card", "liveness", "registered_at", "last_seen_at", "pending", "aliases", "job"}
+    assert all(s["job"] is None for s in body["sessions"])  # Z27: constant shape, null without a job
     assert by[h_agy]["card"] == CARD_AGY  # a local-harness key sees every card
     assert [s["handle"] for s in body["sessions"]][0] == h_active  # newest seen first
     assert listing(c, env.keys.agy, include_ended="1").json()["sessions"] == body["sessions"]  # and so does another harness's key
@@ -965,3 +969,43 @@ def test_a2a_peers_description_says_how_long_registered_lasts(env):
     c.initialize(env.keys.claude)
     description = {t["name"]: t for t in c.tools(env.keys.claude)}["a2a_peers"]["description"]
     assert "registered" in description and "A2A_SESSION_IDLE_TTL_H" in description and "hours" in description
+
+
+# Z27 (B15): the background job id, shown next to the handle, display only ----------------------------
+
+
+def test_a_registration_with_a_job_id_stores_it_and_the_listing_shows_it(env):
+    c = env.client()
+    plain = register(c, env.keys.claude, HSID2, name_hint="attended").json()["handle"]
+    r = register(c, env.keys.claude, name_hint="bg", job_id="0a1b2c3d")
+    assert r.status_code == 201 and set(r.json()) == {"handle", "card", "created", "bind_with", "aliases"}  # the answer is unchanged
+    handle = r.json()["handle"]
+    jobs = {s["handle"]: s["job"] for s in listing(c, env.keys.claude).json()["sessions"]}
+    assert jobs == {handle: "0a1b2c3d", plain: None}
+    # A refresh that repeats it, or carries none (an older plugin, an attended resume), leaves it alone.
+    register(c, env.keys.claude, name_hint="bg", job_id="0a1b2c3d")
+    register(c, env.keys.claude, name_hint="bg")
+    assert listing(c, env.keys.claude, handle=handle).json()["sessions"][0]["job"] == "0a1b2c3d"
+    # A different job id for the same session replaces it (the session was resumed under another job).
+    register(c, env.keys.claude, name_hint="bg", job_id="0f1e2d3c")
+    assert listing(c, env.keys.claude, handle=handle).json()["sessions"][0]["job"] == "0f1e2d3c"
+
+
+def test_a_job_id_never_changes_the_handle_or_creates_an_alias(env):
+    c = env.client()
+    with_job = register(c, env.keys.claude, name_hint="bg", job_id="0a1b2c3d").json()
+    without = register(c, env.keys.claude, HSID2, name_hint="bg").json()
+    assert with_job["handle"] == f"{CARD_CLAUDE}/bg~3f2a9c1d" and "0a1b2c3d" not in json.dumps(with_job)
+    assert without["handle"] == f"{CARD_CLAUDE}/bg~9b4e7a02"  # same name, no job: the handle grammar is unchanged
+    assert "job" not in " ".join(with_job["aliases"])
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["", "a b", "x" * 33, "a/b", "a_b", "0a1b2c3d\n", "é", "a.b", 5, ["0a1b2c3d"], {"id": "0a1b2c3d"}, True],
+)
+def test_a_bad_job_id_is_refused_and_nothing_is_stored(env, bad):
+    c = env.client()
+    r = register(c, env.keys.claude, job_id=bad)
+    assert r.status_code == 400 and r.json()["code"] == "invalid_request"
+    assert not env.session_rows()  # the registration did not happen either

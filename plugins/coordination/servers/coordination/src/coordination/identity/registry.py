@@ -51,6 +51,8 @@ class PeerSession:
     handle: str
     card_id: str
     last_seen_at: datetime
+    #: Z27 (B15): the background job id the hook sent, display only; None when there is none.
+    job_id: str | None = None
 
     def liveness(self, now: datetime, listening: bool) -> str:
         """`listening`, `active` or `registered` (spec 5.5); ended sessions are not listed."""
@@ -67,6 +69,7 @@ class SessionView:
     last_seen_at: datetime
     ended_at: datetime | None
     aliases: tuple[str, ...] = field(default_factory=tuple)
+    job_id: str | None = None  # Z27 (B15): display only
 
 
 @dataclass(frozen=True)
@@ -110,13 +113,13 @@ class SessionRegistry:
     async def live_sessions(self) -> list[PeerSession]:
         """Every session that has not ended, newest first (spec 4.6: handle names and liveness)."""
         stmt = (
-            sa.select(sessions.c.handle, sessions.c.card_id, sessions.c.last_seen_at)
+            sa.select(sessions.c.handle, sessions.c.card_id, sessions.c.last_seen_at, sessions.c.job_id)
             .where(sessions.c.ended_at.is_(None))
             .order_by(sessions.c.last_seen_at.desc(), sessions.c.handle)
         )
         async with self._engine.connect() as conn:
             rows = (await conn.execute(stmt)).all()
-        return [PeerSession(r.handle, r.card_id, r.last_seen_at) for r in rows]
+        return [PeerSession(r.handle, r.card_id, r.last_seen_at, r.job_id) for r in rows]
 
     async def list_sessions(
         self,
@@ -138,7 +141,9 @@ class SessionRegistry:
             rows = (await conn.execute(stmt)).all()
             by_handle = await self._aliases_of(conn, [r.handle for r in rows])
         return [
-            SessionView(r.handle, r.card_id, r.registered_at, r.last_seen_at, r.ended_at, tuple(by_handle.get(r.handle, ())))
+            SessionView(
+                r.handle, r.card_id, r.registered_at, r.last_seen_at, r.ended_at, tuple(by_handle.get(r.handle, ())), r.job_id
+            )
             for r in rows
         ]
 
@@ -248,6 +253,18 @@ class SessionRegistry:
             sa.update(sessions)
             .where(sessions.c.handle == handle, sessions.c.ended_at.is_(None))
             .values(last_seen_at=now)
+        )
+        async with self._engine.begin() as conn:
+            await conn.execute(stmt)
+
+    async def set_job_id(self, handle: str, job_id: str) -> None:
+        """Z27 (B15): remember the background job id a registration carried, for display. Written only
+        when it differs, so a refresh that repeats it writes nothing. Never cleared by a registration
+        that carries none (an older plugin, an attended session): see spec 3.5."""
+        stmt = (
+            sa.update(sessions)
+            .where(sessions.c.handle == handle, sa.or_(sessions.c.job_id.is_(None), sessions.c.job_id != job_id))
+            .values(job_id=job_id)
         )
         async with self._engine.begin() as conn:
             await conn.execute(stmt)

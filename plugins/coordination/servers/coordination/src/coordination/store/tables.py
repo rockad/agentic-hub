@@ -105,6 +105,9 @@ sessions = sa.Table(
     sa.Column("ended_at", sa.DateTime(timezone=True), nullable=True),
     #: AW1 (Z23): set on the session's first successful `/wake/listen` park, cleared by `a2a_wake_off`.
     sa.Column("wake_opted_in", sa.DateTime(timezone=True), nullable=True),
+    #: Z27 (B15): the Claude Code background job id the registration hook sent (display only, never a
+    #: routing key or part of a handle). NULL for anything that is not a job or did not say.
+    sa.Column("job_id", sa.String(32), nullable=True),
     sa.UniqueConstraint("card_id", "harness_session_id", name="uq_sessions_card_hsid"),
 )
 

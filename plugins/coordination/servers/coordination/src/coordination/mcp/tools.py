@@ -482,7 +482,10 @@ class McpTools:
                 # card that is not the bound one is `handle_mismatch`. Never a silent answer for
                 # the bound session.
                 await self._checked_handle(card, args["handle"])
-                raise ToolError("handle_mismatch", "That handle is not this session's handle.")
+                raise ToolError(
+                    "handle_mismatch",
+                    "That handle is not this session's handle. Call a2a_hello with it to switch.",
+                )
         elif "handle" in args:
             handle = await self._checked_handle(card, args["handle"])
         else:

@@ -198,6 +198,8 @@ def test_a_bound_session_rejects_a_handle_that_is_not_its_own_on_every_tool(env,
     for handle, code in cases.items():
         result = c.call(env.keys.claude, tool, {**args, "handle": handle})
         assert result.is_error and result.data["error"] == code, (tool, handle, result.text)
+        if code == "handle_mismatch":
+            assert "Call a2a_hello with it to switch." in result.data["message"], result.text
     # Its own handle, and no handle at all, still work: the binding is untouched.
     for extra in ({"handle": H_CLAUDE}, {}):
         result = c.call(env.keys.claude, tool, {**args, **extra})

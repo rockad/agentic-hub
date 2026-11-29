@@ -5,11 +5,12 @@
 (`server_version`), the MCP server info and the agent cards all print it, so a rebuilt server can
 be told from an old one. These tests fail when the server version and the plugin version drift:
 
-- `__version__` equals `pyproject.toml` (a stale install of the package fails here);
+- `__version__` equals `pyproject.toml` (a stale install of the package fails here), and so does the
+  `coordination` entry of `uv.lock` (`uv sync --frozen` trusts the lock);
 - `pyproject.toml` equals the four plugin manifests, `plugin.json`, `.claude-plugin/plugin.json`,
   `.claude-plugin/marketplace.json` and the root `marketplace.json` (a bump of one place only fails here).
 
-The image build runs the suite with only `src/`, `tests/`, `pyproject.toml` and `uv.lock`: the
+The image build runs the suite with only `src/`, `tests/`, `pyproject.toml` and `uv.lock` (the lock test skips if `uv.lock` is absent): the
 manifest tests skip with a reason when the plugin directory is not there, as the layout tests do.
 """
 
@@ -40,6 +41,16 @@ def load(path: Path) -> dict:
 def test_the_server_version_is_the_pyproject_version():
     assert SEMVER.fullmatch(pyproject_version())
     assert coordination.__version__ == pyproject_version(), "the installed package is stale: run `uv sync`"
+
+
+def test_uv_lock_records_the_pyproject_version():
+    """`uv sync --frozen` trusts the lock: a bump of `pyproject.toml` without `uv lock` leaves it stale."""
+    lock = SERVER_DIR / "uv.lock"
+    if not lock.is_file():
+        pytest.skip(f"{lock} is not present in this build context")
+    packages = [p for p in tomllib.loads(lock.read_text())["package"] if p["name"] == "coordination"]
+    assert len(packages) == 1, "uv.lock lists the coordination package once"
+    assert packages[0]["version"] == pyproject_version(), "run `uv lock` in servers/coordination"
 
 
 def test_the_server_version_equals_every_plugin_manifest_version():

@@ -234,8 +234,10 @@ def catalogue(max_wait_s: int) -> list[ToolSpec]:
         ToolSpec(
             "a2a_peers",
             "List the agent cards on this server and their sessions: handle names and liveness, and job, the id of a "
-            "Claude Code background job as `claude agents` shows it (null when the session is not one). "
+            "Claude Code background job as `claude agents` shows it: the job id the session last registered with, or null. "
             "job is for finding a session you know by its job id; it is not an address: send to the handle. "
+            "Several sessions can show the same job (the old and the new handle of a resumed job, a child claude "
+            "started inside a job, or a wrong claim), so prefer the listening or active one. "
             "Liveness is listening (a listener is parked), active (a call in the last 15 minutes) or "
             "registered (known, not ended, no call for 15 minutes). registered is not a short state: "
             "the server ends the session only after A2A_SESSION_IDLE_TTL_H (12 hours by default) with no call at all, "

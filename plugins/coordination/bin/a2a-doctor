@@ -261,7 +261,7 @@ fi
 # Decision Z24: the opt-in background listener. Only the exact value 1 counts (as in the hooks); the
 # value is never echoed, and the line is INFO whatever it says.
 case ${A2A_LISTEN_BACKGROUND:-} in
-  1) info "A2A_LISTEN_BACKGROUND=1: a background Claude session (CLAUDE_CODE_SESSION_ATTENDED=0) runs the listener and registers like an attended one" ;;
+  1) info "A2A_LISTEN_BACKGROUND=1: a background Claude session (CLAUDE_CODE_SESSION_ATTENDED=0) runs the listener and registers like an attended one, if its environment has a numeric CLAUDE_PID; note that a line in the settings file also covers claude -p, SDK, cron and CI runs" ;;
   '') info "A2A_LISTEN_BACKGROUND is not set: a background Claude session is not woken (the default). To let one run the listener, set A2A_LISTEN_BACKGROUND=1 in that session's environment or as a line in the settings file, then restart it" ;;
   *) info "A2A_LISTEN_BACKGROUND is set but is not exactly 1, so it is off: a background Claude session is not woken. Use the value 1 (environment or settings file)" ;;
 esac

@@ -621,7 +621,10 @@ def test_the_background_listener_line_says_off_for_any_other_value_without_echoi
     res = world.run("--no-network", A2A_LISTEN_BACKGROUND=value)
     res.expect("INFO", "A2A_LISTEN_BACKGROUND is set but is not exactly 1")
     res.expect_none("INFO", "runs the listener")
-    assert not any(f"={value}" in line for line in res.out.splitlines() if "A2A_LISTEN_BACKGROUND" in line)
+    bg_lines = [line for line in res.out.splitlines() if "A2A_LISTEN_BACKGROUND" in line]
+    assert bg_lines and not any(f"={value}" in line for line in bg_lines)
+    if value in ("true", "yes"):
+        assert not any(value in line for line in bg_lines), "the value must not appear anywhere in the line"
 
 
 def test_the_background_listener_line_reads_the_settings_file_like_the_hooks(world):

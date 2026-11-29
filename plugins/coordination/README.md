@@ -90,8 +90,9 @@ A2A_CARD=claude-code@mybox
 A2A_AGY_CARD=antigravity@mybox
 A2A_KEY_FILE=/home/user/.config/a2a-coord/keys/claude-code.key
 A2A_AGY_KEY_FILE=/home/user/.config/a2a-coord/keys/antigravity.key
-# optional, off by default: let background Claude sessions run the idle-wake listener (see below)
-A2A_LISTEN_BACKGROUND=1
+# optional, off by default (uncomment only after reading "Background sessions" below: a line here
+# also covers claude -p, SDK, cron and CI runs of the same user)
+# A2A_LISTEN_BACKGROUND=1
 ```
 
 - Only these six names are read. Anything else, a comment (`#`), a blank line and a line without `=` is ignored.
@@ -102,10 +103,11 @@ A2A_LISTEN_BACKGROUND=1
 
 ### Background sessions (opt-in listener)
 
-A Claude Code session started in the background (`claude --bg`) has `CLAUDE_CODE_SESSION_ATTENDED=0`. By default the plugin treats it as unattended: no listener and no hook registration, so it sees an A2A task only when it polls (`a2a_inbox`) and is never woken idle. `A2A_LISTEN_BACKGROUND=1` (decision Z24) lets such a session run the listener, be registered and be woken like an attended one:
+A Claude Code session started in the background (`claude --bg`) has `CLAUDE_CODE_SESSION_ATTENDED=0`; so does every other non-interactive run (`claude -p`, the SDK, cron, CI). By default the plugin treats it as unattended: no listener and no hook registration, so it sees an A2A task only when it polls (`a2a_inbox`) and is never woken idle. `A2A_LISTEN_BACKGROUND=1` (decision Z24) lets such a session run the listener, be registered and be woken like an attended one:
 
-- **Per session:** start it with the variable in its environment, for example `A2A_LISTEN_BACKGROUND=1 claude --bg ...` (whether a background job inherits the launching shell's environment depends on how Claude Code spawns it and is not verified here; the settings file always works).
-- **For every session on the machine:** add the line `A2A_LISTEN_BACKGROUND=1` to the settings file above. A session can still opt out: a non-empty environment value wins over the file, so `A2A_LISTEN_BACKGROUND=0` turns it off for that session.
+- **Per session (recommended):** start it with the variable in its environment, for example `A2A_LISTEN_BACKGROUND=1 claude --bg ...` (whether a background job inherits the launching shell's environment depends on how Claude Code spawns it and is not verified here; the settings file always works).
+- **For every non-interactive run on the machine:** uncomment (or add) the line `A2A_LISTEN_BACKGROUND=1` in the settings file above. **This covers more than background jobs:** every `claude -p`, SDK, cron or CI run of the same user would then register a session, get the handle line in its SessionStart context (which changes scripted output and costs tokens) and start a listener. Opt those out with `A2A_LISTEN_BACKGROUND=0` in their environment: a non-empty environment value wins over the file.
+- **A numeric `CLAUDE_PID` is required** in the background session (the pid of its `claude` process, which Claude Code sets for hooks): without it the listener does not start, because a listener with no real owner pid could outlive its job. `~/.local/state/a2a-coord/listen.log` then says `no numeric CLAUDE_PID or A2A_OWNER_PID`.
 - Only the exact value `1` turns it on; `true`, `yes`, `0` and anything else keep the default. The hooks read the file at every run, but registration happens at session start, so restart a session after changing the setting.
 - **Cost:** a woken background session spends a model turn per wake like an attended one, and each armed listener is a small process (`sh` plus one `curl`) that is re-armed at every turn. Turn it on only for sessions that coordinate with others; leave it off for batch jobs.
 - `a2a-doctor` shows an `INFO` line with the effective setting. The rules, the guards that stay and the verification (the Claude Code wake in a background session was verified on 2026-11-28 with a settings-file hook and a 20 s sleep, not yet with the real listener and its 900 s rounds) are in [`docs/specs/claude-hooks.md`](https://github.com/rockad/agentic-hub/blob/main/plugins/coordination/docs/specs/claude-hooks.md) (section 4, "Background listener", and live check L8).

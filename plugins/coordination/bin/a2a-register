@@ -16,8 +16,9 @@
 # A2A_KEY_FILE (default ~/.config/a2a-coord/keys/claude-code.key, falling back to
 # ~/.config/a2a-coord/api-key), A2A_CARD (default claude-code@<short hostname> [design]),
 # A2A_STATE_DIR (default ${XDG_STATE_HOME:-~/.local/state}/a2a-coord), A2A_LISTEN_BACKGROUND (1 lifts
-# the unattended-session exit, see below). The first three and the last may also be set in ${XDG_CONFIG_HOME:-~/.config}/a2a-coord/settings (KEY=value lines, bin/a2a-lib.sh; the
-# environment wins).
+# the unattended-session exit, see below). The first three and the last may also be set in
+# ${XDG_CONFIG_HOME:-~/.config}/a2a-coord/settings (KEY=value lines, bin/a2a-lib.sh; the environment
+# wins).
 # The key is handed to curl on stdin (`curl -K -`), never in argv; A2A_API_KEY is never read, and
 # is unset so curl does not inherit it.
 
@@ -34,7 +35,8 @@ mode=${1:-}
 case $mode in start|end) ;; *) exit 0 ;; esac
 
 # An unattended or background session is not registered through the hook (decision Z21 item 4): exit
-# before any file or network access, for `start` and `end` alike. Decision Z24: not when
+# before any state-directory or network access (the settings file is read above), for `start` and
+# `end` alike. Decision Z24: not when
 # A2A_LISTEN_BACKGROUND is exactly 1 (environment or settings file): a background session that runs
 # the listener is registered and ended like an attended one, so it has a handle (the listener's
 # registration and its 410 rules need one) and its end post and marker work.

@@ -65,17 +65,17 @@ Effective path as above. Outcomes:
 | mode wider than 0600 (any group or other bit, the owner execute bit, setuid, setgid, sticky) | `WARN`; else `OK` |
 | mode cannot be read | `INFO` |
 
-The config directory (`${XDG_CONFIG_HOME:-$HOME/.config}/a2a-coord`) with a mode wider than 0700 is a `WARN`; a missing one is `INFO`.
+The config directory (`${XDG_CONFIG_HOME:-$HOME/.config}/a2a-coord`) with a mode wider than 0700 is a `WARN`; a missing one is `INFO`. The mode is read with `stat -c %a` and falls back to `stat -f %Lp` (macOS). [verified: `test_a_directory_at_the_settings_path_is_a_fail`, `test_the_settings_file_mode_is_checked_against_0600`, `test_the_config_directory_mode_is_checked_against_0700`, `test_a_settings_file_the_user_does_not_own_is_a_warning` (points at a root-owned system file; skipped as root), `test_an_unreadable_settings_file_is_a_warning`, `test_the_mode_falls_back_to_the_bsd_stat_form` (a fake `stat` that rejects `-c`), `test_an_unreadable_mode_is_info_not_a_failure`] **[unverified]** on a real macOS: the BSD `stat -f %Lp` form is only exercised through the fake, and `-O` on a file owned by another user is checked on Linux only.
 
 **Background listener line** (decision Z24, always one `INFO` line at the end of this section; never `WARN` or `FAIL`, because off is the default and a choice, not a fault):
 
 | `A2A_LISTEN_BACKGROUND` (environment or settings file, as the hooks see it) | Line |
 | --- | --- |
 | unset or empty | `INFO A2A_LISTEN_BACKGROUND is not set: a background Claude session is not woken (the default). To let one run the listener, set A2A_LISTEN_BACKGROUND=1 in that session's environment or as a line in the settings file, then restart it` |
-| exactly `1` | `INFO A2A_LISTEN_BACKGROUND=1: a background Claude session (CLAUDE_CODE_SESSION_ATTENDED=0) runs the listener and registers like an attended one` |
+| exactly `1` | `INFO A2A_LISTEN_BACKGROUND=1: a background Claude session (CLAUDE_CODE_SESSION_ATTENDED=0) runs the listener and registers like an attended one, if its environment has a numeric CLAUDE_PID; note that a line in the settings file also covers claude -p, SDK, cron and CI runs` |
 | anything else | `INFO A2A_LISTEN_BACKGROUND is set but is not exactly 1, so it is off: ...` (the value is not echoed) |
 
-Only the exact value `1` counts, as in `a2a-listen` and `a2a-register`. [verified: `test_the_background_listener_line_says_off_and_how_to_set_it_when_unset`, `test_the_background_listener_line_says_on_for_the_value_1`, `test_the_background_listener_line_says_off_for_any_other_value_without_echoing_it`, `test_the_background_listener_line_reads_the_settings_file_like_the_hooks`] The mode is read with `stat -c %a` and falls back to `stat -f %Lp` (macOS). [verified: `test_a_directory_at_the_settings_path_is_a_fail`, `test_the_settings_file_mode_is_checked_against_0600`, `test_the_config_directory_mode_is_checked_against_0700`, `test_a_settings_file_the_user_does_not_own_is_a_warning` (points at a root-owned system file; skipped as root), `test_an_unreadable_settings_file_is_a_warning`, `test_the_mode_falls_back_to_the_bsd_stat_form` (a fake `stat` that rejects `-c`), `test_an_unreadable_mode_is_info_not_a_failure`] **[unverified]** on a real macOS: the BSD `stat -f %Lp` form is only exercised through the fake, and `-O` on a file owned by another user is checked on Linux only.
+Only the exact value `1` counts, as in `a2a-listen` and `a2a-register`. [verified: `test_the_background_listener_line_says_off_and_how_to_set_it_when_unset`, `test_the_background_listener_line_says_on_for_the_value_1`, `test_the_background_listener_line_says_off_for_any_other_value_without_echoing_it`, `test_the_background_listener_line_reads_the_settings_file_like_the_hooks`]
 
 ### 4.4 Claude key
 

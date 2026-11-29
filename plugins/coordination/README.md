@@ -229,6 +229,8 @@ plugins/coordination/
 
 The version in `plugin.json`, `.claude-plugin/plugin.json` and the plugin's entries in `.claude-plugin/marketplace.json` and the root `marketplace.json` must be equal: `bun scripts/validate-manifests.ts` and `tests/test_plugin_layout.py` check it.
 
+**Bump the version with every functional change.** `claude plugin update` compares the manifest version, not the content: an installed copy at the same version answers "already at the latest" and never picks up a fix (B21; the plugin stayed at 0.1.0 through many changes and was bumped to 0.2.0). Change all four places in one commit, and after a release run `claude plugin marketplace update agentic-hub` and `claude plugin update coordination@agentic-hub` on each machine. The server package version (`servers/coordination/pyproject.toml`) is a separate number and does not move with this one.
+
 The `memory` plugin (`plugin.json`, `docker-compose.yml`, `servers/lookup`) is the structural reference only. This plugin does not depend on it.
 
 ## Documentation index

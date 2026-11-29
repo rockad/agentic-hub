@@ -72,7 +72,7 @@ The config directory (`${XDG_CONFIG_HOME:-$HOME/.config}/a2a-coord`) with a mode
 | `A2A_LISTEN_BACKGROUND` (environment or settings file, as the hooks see it) | Line |
 | --- | --- |
 | unset or empty | `INFO A2A_LISTEN_BACKGROUND is not set: a background Claude session is not woken (the default). To let one run the listener, set A2A_LISTEN_BACKGROUND=1 in that session's environment or as a line in the settings file, then restart it` |
-| exactly `1` | `INFO A2A_LISTEN_BACKGROUND=1: a background Claude session (CLAUDE_CODE_SESSION_ATTENDED=0) runs the listener and registers like an attended one, if its environment has a numeric CLAUDE_PID; note that a line in the settings file also covers claude -p, SDK, cron and CI runs` |
+| exactly `1` | `INFO A2A_LISTEN_BACKGROUND=1: a background Claude session (CLAUDE_CODE_SESSION_ATTENDED=0) runs the listener and registers like an attended one, if its environment has a numeric CLAUDE_PID; note that a line in the settings file also covers every non-interactive run of the user (print mode, SDK, cron, CI)` |
 | anything else | `INFO A2A_LISTEN_BACKGROUND is set but is not exactly 1, so it is off: ...` (the value is not echoed) |
 
 Only the exact value `1` counts, as in `a2a-listen` and `a2a-register`. [verified: `test_the_background_listener_line_says_off_and_how_to_set_it_when_unset`, `test_the_background_listener_line_says_on_for_the_value_1`, `test_the_background_listener_line_says_off_for_any_other_value_without_echoing_it`, `test_the_background_listener_line_reads_the_settings_file_like_the_hooks`]

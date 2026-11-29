@@ -907,6 +907,7 @@ Input: `{"task_id": "uuid", "reason": "optional text, 1 KiB"}`. Output: the task
 | origin kind | `Task.metadata.coord.origin` | `local`, `remote` or `import`; server-set |
 | import record | `Task.metadata.coord.import` | provenance of a task imported from the frozen channel files (admin path only; fields in master-plan.md 9.6) |
 | hold marker | `Task.metadata.coord.hold` | `quarantine` while held; server-set |
+| released count | stored `Task.metadata.coord.reviewed` (never shown to a client) | how many messages a human released last; set by `release`, read by `review show` (6.4) [design, M1] |
 | delivery | `Task.metadata.coord.delivery` | `queued`, `offered`, `accepted` |
 | recipient listening | `Task.metadata.coord.recipientListening` | boolean, so a sender sees "not listening" instead of silent waiting (switchboard badge idea [reported, t1b]) |
 | expiry | `Task.metadata.coord.expiresAt` | ISO 8601 |
@@ -1066,9 +1067,10 @@ Transition table [design except where the user decided]:
 | `WORKING` | `FAILED` | session ended and `A2A_WORKING_TTL_H` passed |
 | `INPUT_REQUIRED` (real) | `SUBMITTED` | originator sends a new message to the task; re-offered |
 | `INPUT_REQUIRED` (real) | `CANCELED` | originator cancel |
+| `SUBMITTED`, `WORKING` or `INPUT_REQUIRED` (real) | `QUARANTINED` | origin `remote` only: the originator sends a follow-up to a task a human already released; the message is appended and the task is held again until a second `a2a-coord review release` [design, M1, 2026-11-29] |
 | `INPUT_REQUIRED` (real) | `FAILED`, `REJECTED` | recipient `a2a_respond` |
 
-A held task rejects any further message from its originator with `UnsupportedOperationError` (-32004), so unreviewed content cannot grow while held.
+A held task rejects any further message from its originator with `UnsupportedOperationError` (-32004), so unreviewed content cannot grow while held. A retry of a message already in the history (the same `message_id`) is answered with the task as it is, so a peer whose follow-up re-held the task can retry safely.
 
 ### 6.3 Trust by origin and "offered until confirmed" [D10]
 
@@ -1091,6 +1093,15 @@ Offered until confirmed [D10, with the schedule as design]:
 
 ### 6.4 Follow-up messages
 
+- **A follow-up from a remote peer is unreviewed content, so whatever state the task is in (`SUBMITTED`, `WORKING`, real `INPUT_REQUIRED`) the message is appended and the task goes back on hold** [design, M1, 2026-11-29; found by the whole-surface security review; tested in `tests/security/test_remote_followup_after_release_is_held.py` and `tests/test_service_remote_followup_hold.py`]:
+  - The task becomes `QUARANTINED`, reported to the peer as `INPUT_REQUIRED` with `coord.hold` and the same constant status text. The hold TTL restarts. One `state_transition` row and one `hold_entered` row are written.
+  - Nothing is offered, counted as pending, listed in `a2a_inbox` or woken until a human runs `a2a-coord review release` again. The recipient sees only the held count, and cannot `a2a_respond` to the task while it is held.
+  - The re-hold takes a slot of the 20-held-per-peer quota and is refused with `429` when none is free, appending nothing.
+  - A task that was `WORKING` becomes `SUBMITTED` on that release, so the recipient confirms it again.
+  - `review show` shows only the messages added since the last release and says how many were released before (the release records the history length in `coord.reviewed`).
+  - A retry of a message already in the history (same `message_id`) is answered with the task as it is, so a peer whose follow-up re-held the task can retry safely.
+  - Before this rule one release left the peer an unreviewed channel into the session.
+- The three rules below are for a local originator (an own-harness key); a local follow-up is never held.
 - Message to a `SUBMITTED` task: appended to history; the task stays `SUBMITTED`.
 - Message to a `WORKING` task: appended and flagged unread for the recipient. It appears in `a2a_inbox` as `kind: "followup"` and counts toward pending and wakes. The flag clears when the recipient calls `a2a_respond` on that task (any state, including `working`).
 - Message to a real `INPUT_REQUIRED` task: appended; the state goes back to `SUBMITTED` and the task is re-offered.
@@ -1401,7 +1412,7 @@ Wake and content:
 
 Trust and auth:
 
-- Remote tasks never reach a session without a human release; unknown remote senders are rejected [D10].
+- Remote tasks never reach a session without a human release; unknown remote senders are rejected [D10]. This covers every message of the task, not only the first: a remote follow-up puts the task back on hold (6.4).
 - Only a human releases a held task: one typed decision per task on a TTY. No code path releases automatically (no rules, no agent pre-screen) [D19].
 - There is no admin HTTP endpoint and no admin API key scope; admin commands use the in-container Unix socket only [D15].
 - A `local-harness` API key is accepted at S2 and S3 only from the Tailscale identity it was issued for, every harness key including <workstation>'s [D17, D23]. `CF-Connecting-IP` is believed only on requests from `cloudflared` on the same host, told apart from `tailscale serve` traffic by the listener it arrived on (port 8121 only, 8.4.1) [D20, D23, D-F].

@@ -120,7 +120,8 @@ class PgServer:
         raise RuntimeError("the test Postgres did not become ready")
 
     def stop(self) -> None:
-        _docker("rm", "-f", self.name, check=False)
+        # -v: also remove the image's anonymous data volume, or every session leaves one behind.
+        _docker("rm", "-fv", self.name, check=False)
 
     def create_database(self, name: str | None = None) -> str:
         name = name or f"t_{uuid.uuid4().hex[:12]}"

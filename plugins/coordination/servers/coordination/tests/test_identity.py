@@ -309,7 +309,7 @@ class ParkedListeners:
     def is_listening(self, handle: str) -> bool:
         return self.status.get(handle) == 0
 
-    def newest_listening(self, card_id: str) -> str | None:
+    def newest_listening(self, card_id: str, *, exclude: str | None = None) -> str | None:
         return None
 
 

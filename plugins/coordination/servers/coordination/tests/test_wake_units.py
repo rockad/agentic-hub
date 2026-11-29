@@ -101,6 +101,24 @@ def test_newest_listener_wins_and_the_old_one_gets_409():
     run(go())
 
 
+def test_newest_listening_can_skip_one_handle():
+    """B9: the sender of a card task is never its recipient, so the table can name the newest
+    OTHER listener of the card."""
+
+    async def go():
+        table = ListenerTable()
+        table.park(H1, CARD, "k1")
+        table.park(H2, CARD, "k1")  # the newest
+        assert table.newest_listening(CARD, exclude=H2) == H1
+        assert table.newest_listening(CARD, exclude=H1) == H2
+        assert table.newest_listening(CARD, exclude="claude-code@box/none~00000000") == H2
+        only = ListenerTable()
+        only.park(H1, CARD, "k1")
+        assert only.newest_listening(CARD, exclude=H1) is None  # the sender alone: nobody else
+
+    run(go())
+
+
 def test_listening_views_agree_with_the_table():
     async def go():
         table = ListenerTable()

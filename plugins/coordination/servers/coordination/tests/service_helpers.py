@@ -40,19 +40,24 @@ class FakeListeners:
     """The parked-listener table, by hand."""
 
     def __init__(self) -> None:
-        self.by_card: dict[str, str] = {}
+        self.parked: list[str] = []  # oldest first: the last one parked is the newest
 
     def park(self, handle: str) -> None:
-        self.by_card[handle.split("/", 1)[0]] = handle
+        if handle in self.parked:
+            self.parked.remove(handle)
+        self.parked.append(handle)
 
     def unpark_all(self) -> None:
-        self.by_card.clear()
+        self.parked.clear()
 
     def is_listening(self, handle: str) -> bool:
-        return handle in self.by_card.values()
+        return handle in self.parked
 
-    def newest_listening(self, card_id: str) -> str | None:
-        return self.by_card.get(card_id)
+    def newest_listening(self, card_id: str, *, exclude: str | None = None) -> str | None:
+        for handle in reversed(self.parked):
+            if handle.split("/", 1)[0] == card_id and handle != exclude:
+                return handle
+        return None
 
 
 class FakeNotifier:

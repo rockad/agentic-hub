@@ -96,17 +96,16 @@ mkdir -p "$STATE" 2>/dev/null || exit 0
 LOG=$STATE/listen.log
 TMP=$STATE/run.$$
 
+TAG='' # " sid=<first 8 characters of the Claude session id>", set once the hook input is read
+
 log() { # one line, no hook input and no server body, ever; the log is capped at 256 KiB
   if [ -f "$LOG" ] && [ "$(wc -c < "$LOG" 2>/dev/null || echo 0)" -gt 262144 ]; then ( : > "$LOG" ) 2>/dev/null; fi
-  printf '%s pid=%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$$" "$*" >> "$LOG" 2>/dev/null
+  printf '%s pid=%s%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$$" "$TAG" "$*" >> "$LOG" 2>/dev/null
 }
 
-# ---- guards ------------------------------------------------------------------------------------
-
-if [ "${CLAUDE_CODE_SESSION_ATTENDED:-}" = "0" ]; then
-  log "guard: CLAUDE_CODE_SESSION_ATTENDED=0 (a non-interactive or background session), exit 0"
-  exit 0
-fi
+# ---- hook input and the log tag ----------------------------------------------------------------
+# Read before the guards so that every log line, the background-session guard included, says which
+# session wrote it: the log is one file for every Claude session on the machine (B14).
 
 input=''
 if [ ! -t 0 ]; then input=$(head -c 1048576 2>/dev/null | tr '\n\r' '  '); fi
@@ -121,6 +120,23 @@ jget() { # a flat string field, first occurrence only: "key" : "value"
 event=$(jget hook_event_name)
 sid=$(jget session_id)
 source_=$(jget source)
+
+# The tag is the first 8 characters of the session id (the sid8 of the handle), and only when the
+# id has the allowed characters: never the whole id, a key or any text of the message.
+case $sid in
+  ''|*[!A-Za-z0-9_-]*) TAG=' sid=-' ;;
+  *)
+    sid_tail=${sid#????????}
+    if [ "$sid_tail" = "$sid" ]; then TAG=" sid=$sid"; else TAG=" sid=${sid%"$sid_tail"}"; fi
+    ;;
+esac
+
+# ---- guards ------------------------------------------------------------------------------------
+
+if [ "${CLAUDE_CODE_SESSION_ATTENDED:-}" = "0" ]; then
+  log "guard: CLAUDE_CODE_SESSION_ATTENDED=0 (a non-interactive or background session), exit 0"
+  exit 0
+fi
 
 case $event in
   Stop|UserPromptSubmit) ;;

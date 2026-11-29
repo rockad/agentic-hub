@@ -587,11 +587,20 @@ class CoordTaskStore:
         async with self._maker() as session:
             return {(r[0], r[1]) for r in (await session.execute(stmt)).all()}
 
+    def _not_sent_by(self, handle: str) -> sa.ColumnElement[bool]:
+        """B9: true unless `handle` is the originating session of the task (`coord.from`, set by the
+        server from the bound handle at send, never from the body). A task with no `from` (an old
+        row, a remote peer's) is sent by nobody. Used only to keep a session away from the queued
+        card tasks it sent itself; it never grants anything."""
+        sender = self._tm.task_metadata["coord"]["from"].as_string()
+        return sa.or_(sender.is_(None), sender != handle)
+
     async def inbox_rows(self, handle: str, card_id: str, limit: int = 200) -> list[tuple[pb.Task, IndexRow]]:
         """What `a2a_inbox` may list for a session, oldest first, never a held task:
 
         - `SUBMITTED` tasks bound to `handle`;
-        - unclaimed `SUBMITTED` card-addressed tasks of `card_id` (the card-level queue);
+        - unclaimed `SUBMITTED` card-addressed tasks of `card_id` (the card-level queue), except the
+          ones `handle` sent itself (B9: a session never sees, and so never claims, its own card task);
         - `WORKING` tasks bound to `handle` (the caller keeps the ones with unread follow-ups).
         """
         ix, tm = task_index, self._tm
@@ -599,7 +608,11 @@ class CoordTaskStore:
         state = tm.status["state"].as_string()
         own = sa.and_(ix.c.to_handle == handle, state.in_([submitted, S.Name(S.TASK_STATE_WORKING)]))
         queued = sa.and_(
-            ix.c.to_card == card_id, ix.c.addressing == "card", ix.c.to_handle.is_(None), state == submitted
+            ix.c.to_card == card_id,
+            ix.c.addressing == "card",
+            ix.c.to_handle.is_(None),
+            state == submitted,
+            self._not_sent_by(handle),
         )
         stmt = (
             sa.select(tm, ix)
@@ -610,18 +623,34 @@ class CoordTaskStore:
         )
         return await self._rows_with_tasks(stmt)
 
-    async def count_pending(self, handle: str, card_id: str, now: datetime, reoffer_max: int) -> PendingCounts:
-        """Counts for `pending_count` and the wake rule (spec 7.4, 7.5), by SQL, no bodies."""
+    def _sent_by(self, handle: str) -> sa.ColumnElement[bool]:
+        """B9: true when `handle` is the originating session of the task (`coord.from`)."""
+        return self._tm.task_metadata["coord"]["from"].as_string() == handle
+
+    async def count_pending(
+        self, handle: str, card_id: str, now: datetime, reoffer_max: int, *, queued_only_from: str | None = None
+    ) -> PendingCounts:
+        """Counts for `pending_count` and the wake rule (spec 7.4, 7.5), by SQL, no bodies.
+        `queued_only_from` narrows only `queued_wakeable`: the queued tasks sent by that handle (B9,
+        the wake target of such a task is the newest listener other than its sender, so the
+        next-newest listener is woken for the tasks of the newest one)."""
         ix, tm = task_index, self._tm
         submitted = tm.status["state"].as_string() == S.Name(S.TASK_STATE_SUBMITTED)
         own = sa.and_(ix.c.to_handle == handle, ix.c.hold.is_(None), submitted)
         queued = sa.and_(
-            ix.c.to_card == card_id, ix.c.addressing == "card", ix.c.to_handle.is_(None), ix.c.hold.is_(None), submitted
+            ix.c.to_card == card_id,
+            ix.c.addressing == "card",
+            ix.c.to_handle.is_(None),
+            ix.c.hold.is_(None),
+            submitted,
+            self._not_sent_by(handle),
         )
         under_cap = ix.c.offer_count < reoffer_max
         due = sa.or_(ix.c.next_offer_at.is_(None), ix.c.next_offer_at <= now)
         own_wake = sa.and_(own, sa.or_(ix.c.offer_count == 0, sa.and_(due, under_cap)))
         queued_wake = sa.and_(queued, due, under_cap)
+        if queued_only_from is not None:
+            queued_wake = sa.and_(queued_wake, self._sent_by(queued_only_from))
 
         def count(cond: sa.ColumnElement[bool]) -> sa.ColumnElement[int]:
             return sa.func.coalesce(sa.func.sum(sa.case((cond, 1), else_=0)), 0)
@@ -636,13 +665,21 @@ class CoordTaskStore:
         return PendingCounts(int(a), int(b), int(c), int(d))
 
     async def wakeable_task_ids(
-        self, handle: str, card_id: str, now: datetime, reoffer_max: int, *, include_queued: bool
+        self,
+        handle: str,
+        card_id: str,
+        now: datetime,
+        reoffer_max: int,
+        *,
+        include_queued: bool,
+        queued_only_from: str | None = None,
     ) -> list[str]:
         """Ids of the `SUBMITTED` tasks that make a wake pending for `handle` (spec 7.4), by the
         same conditions as `count_pending`'s wakeable counts: bound to the handle and new or due
         again under the offer cap, and (only when `include_queued`, that is when the handle is the
-        newest parked listener of its card) unclaimed card tasks that are due. Ids only, no bodies,
-        so the anti-loop rule (S1-WAKE) can tell whether the pending set changed. Capped at 1000."""
+        wake target of queued card tasks) unclaimed card tasks that are due, narrowed to the ones
+        sent by `queued_only_from` when given (B9). Ids only, no bodies, so the anti-loop rule
+        (S1-WAKE) can tell whether the pending set changed. Capped at 1000."""
         ix, tm = task_index, self._tm
         submitted = tm.status["state"].as_string() == S.Name(S.TASK_STATE_SUBMITTED)
         under_cap = ix.c.offer_count < reoffer_max
@@ -663,7 +700,10 @@ class CoordTaskStore:
                 submitted,
                 due,
                 under_cap,
+                self._not_sent_by(handle),
             )
+            if queued_only_from is not None:
+                queued = sa.and_(queued, self._sent_by(queued_only_from))
             wanted = sa.or_(own, queued)
         stmt = (
             sa.select(ix.c.task_id)

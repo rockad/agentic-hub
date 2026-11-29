@@ -164,6 +164,54 @@ def test_the_handle_argument_fallback_is_card_checked(env):
     assert c.call(env.keys.claude, "a2a_inbox").text == NOT_BOUND  # the argument was not remembered
 
 
+#: One valid call per tool that takes the optional `handle` argument (B10). The checks run before
+#: the handler touches its other arguments, so the ids below never need to exist.
+_TOOLS_WITH_HANDLE = {
+    "a2a_inbox": {},
+    "a2a_get": {"task_id": "00000000-0000-4000-8000-000000000000"},
+    "a2a_wait": {"timeout_seconds": 1},
+    "a2a_peers": {},
+    "a2a_runs": {},
+    "a2a_wake_off": {},
+    "a2a_send": {"to": CARD_AGY, "text": "x"},
+    "a2a_respond": {"task_id": "00000000-0000-4000-8000-000000000000", "state": "working"},
+    "a2a_cancel": {"task_id": "00000000-0000-4000-8000-000000000000"},
+}
+
+
+@pytest.mark.parametrize("tool", sorted(_TOOLS_WITH_HANDLE))
+def test_a_bound_session_rejects_a_handle_that_is_not_its_own_on_every_tool(env, tool):
+    """B10: the `handle` argument is the fallback of a client that cannot keep an MCP session; for a
+    BOUND session it must agree with the binding, never be silently ignored. Same error shape as
+    `a2a_hello`: another card's handle is `wrong_card`, an unknown one `unknown_handle`, a live
+    sibling of the same card `handle_mismatch`."""
+    env.add_session(H_AGY)
+    env.add_session(H_CLAUDE2)
+    c = bound(env)
+    args = _TOOLS_WITH_HANDLE[tool]
+    cases = {
+        H_AGY: "wrong_card",
+        H_CLAUDE2: "handle_mismatch",
+        f"{CARD_CLAUDE}/nobody~aaaaaaa7": "unknown_handle",
+        "not a handle": "unknown_handle",
+    }
+    for handle, code in cases.items():
+        result = c.call(env.keys.claude, tool, {**args, "handle": handle})
+        assert result.is_error and result.data["error"] == code, (tool, handle, result.text)
+        if code == "handle_mismatch":
+            assert "Call a2a_hello with it to switch." in result.data["message"], result.text
+    # Its own handle, and no handle at all, still work: the binding is untouched.
+    for extra in ({"handle": H_CLAUDE}, {}):
+        result = c.call(env.keys.claude, tool, {**args, **extra})
+        assert result.is_error is False or result.data["error"] not in {"handle_mismatch", "wrong_card", "not_bound"}, (tool, extra, result.text)
+    assert c.call(env.keys.claude, "a2a_peers").is_error is False  # still bound
+
+
+def test_a_bound_sessions_own_handle_argument_is_accepted(env):
+    c = bound(env)
+    assert c.call(env.keys.claude, "a2a_inbox", {"handle": H_CLAUDE}).is_error is False
+
+
 def test_a_bound_session_that_ended_is_refused(env):
     c = bound(env)
     env.end_session(H_CLAUDE)

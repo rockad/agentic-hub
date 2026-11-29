@@ -14,7 +14,9 @@ Identity (spec 5.4, 5.4.1) is resolved per call by `_handle`:
   and a conversation whose session had ended revives on its next call (Z17).
 - every other client: the handle `a2a_hello` bound to its `Mcp-Session-Id`.
 - either, when neither exists: the optional `handle` argument, accepted only for a live session of
-  the calling key's card (spec 3.4 fallback), else the constant error `NOT_BOUND_TEXT`.
+  the calling key's card (spec 3.4 fallback), else the constant error `NOT_BOUND_TEXT`. A bound
+  session that also passes a `handle` must pass its own (B10): another card's handle is
+  `wrong_card`, an unknown one `unknown_handle`, a live sibling `handle_mismatch`.
 
 Failures come back as MCP tool results with `isError: true`, so the model can read them and act.
 A service error becomes `<code>: <message>`; its text is a constant or an identifier, never a task
@@ -123,7 +125,7 @@ class CallContext:
 
 _HANDLE_ARG = {
     "type": "string",
-    "description": "Optional. Your handle, only for a client that cannot keep an MCP session. The server accepts it for a live session of your own card.",
+    "description": "Optional. Your handle, only for a client that cannot keep an MCP session. The server accepts it for a live session of your own card; a bound session must pass its own handle or none.",
 }
 _READ = {"readOnlyHint": True, "openWorldHint": False}
 _WRITE = {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False}
@@ -473,6 +475,17 @@ class McpTools:
             handle = await self._agy_handle(card, ctx.principal.key_id, conv, root, parent)
         elif ctx.session.handle is not None and not is_agy_card(card):
             handle = await self._checked_handle(card, ctx.session.handle)
+            if args.get("handle") is not None and args["handle"] != handle:
+                # B10: for a bound session the argument is a fallback that must agree with the
+                # binding. Another card's handle is `wrong_card` and an unknown one
+                # `unknown_handle`, as in `a2a_hello` (`_checked_handle`); a live handle of this
+                # card that is not the bound one is `handle_mismatch`. Never a silent answer for
+                # the bound session.
+                await self._checked_handle(card, args["handle"])
+                raise ToolError(
+                    "handle_mismatch",
+                    "That handle is not this session's handle. Call a2a_hello with it to switch.",
+                )
         elif "handle" in args:
             handle = await self._checked_handle(card, args["handle"])
         else:

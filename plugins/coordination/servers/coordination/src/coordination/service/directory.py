@@ -52,8 +52,9 @@ class Directory:
             row = (await conn.execute(sa.select(sessions).where(sessions.c.handle == handle))).one_or_none()
         return _session(row) if row is not None else None
 
-    async def newest_active(self, card_id: str, now: datetime) -> Session | None:
-        """The newest registered `active` session under the card (the D29 second choice)."""
+    async def newest_active(self, card_id: str, now: datetime, *, exclude: str | None = None) -> Session | None:
+        """The newest registered `active` session under the card (the D29 second choice), other
+        than `exclude` (B9: the sender of a card task is never its recipient)."""
         stmt = (
             sa.select(sessions)
             .where(
@@ -64,6 +65,8 @@ class Directory:
             .order_by(sessions.c.registered_at.desc(), sessions.c.handle)
             .limit(1)
         )
+        if exclude is not None:
+            stmt = stmt.where(sessions.c.handle != exclude)
         async with self._engine.connect() as conn:
             row = (await conn.execute(stmt)).one_or_none()
         return _session(row) if row is not None else None

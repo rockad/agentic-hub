@@ -54,7 +54,7 @@ backup:       last good dump 0.0 h ago (null = unknown)
 | Line | Meaning | When to act |
 | --- | --- | --- |
 | `stage`, `env` | The exposure stage and `A2A_ENV` | `env` must match the key prefix: a `dev` stack accepts only `a2ak_dev_` keys |
-| `sessions` | Registered sessions, those active in the last 15 minutes, ended ones; `MCP sessions bound` is the in-memory Claude Code binding map | A session that should be live and shows `ended`: its hooks cannot reach the server (run `a2a-doctor`) |
+| `sessions` | Registered sessions (not ended; an idle one stays registered until the 12 h idle TTL, `A2A_SESSION_IDLE_TTL_H`, ends it), those active in the last 15 minutes, ended ones; `MCP sessions bound` is the in-memory Claude Code binding map | A session that should be live and shows `ended`: its hooks cannot reach the server (run `a2a-doctor`) |
 | `listeners` | Parked `/wake/listen` requests, one per idle Claude Code session | 0 while Claude sessions are idle: the wake hooks are not running |
 | `pending` | Submitted tasks, tasks queued at a card, tasks **held for review**, working tasks | `held` above 0: a remote peer waits for a human (section 12) |
 | `wake budgets` | Wakes per handle in the last hour against the limit (`A2A_WAKE_BUDGET_PER_H`, 20 in the shipped stack; see section 2 to change it) | A handle near its limit: something is looping |

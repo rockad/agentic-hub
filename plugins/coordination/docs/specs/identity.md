@@ -117,7 +117,7 @@ Request, strict (an unknown field is `400`; names are listed in the error, value
 
 ## 8. Liveness (spec 5.5)
 
-- `listening`: a parked listener exists (the `ListenerView`; `NoListeners` until WAKE). `active`: a call in the last 15 minutes. `registered`: known, not ended. `ended`: `ended_at` is set; it wins over everything [verified for all four, with a hand-moved clock].
+- `listening`: a parked listener exists (the `ListenerView`; `NoListeners` until WAKE). `active`: a call in the last 15 minutes. `registered`: known, not ended, no call for 15 minutes; it lasts until the idle expiry below (`A2A_SESSION_IDLE_TTL_H`, 12 h by default), so an idle session reads `registered` for hours by design (B6; a parked listener is `listening` and never expires while parked). `ended`: `ended_at` is set; it wins over everything [verified for all four, with a hand-moved clock; verified that a session idle just under the TTL stays `registered` and listed, and is ended just after it, `tests/test_identity.py`].
 - Any authenticated tool call refreshes `last_seen_at` (at most once per 30 s per handle, S1-MCP); a registration refresh is immediate [verified].
 - The idle expiry is the service layer's sweep (`A2A_SESSION_IDLE_TTL_H`, S1-STATE) [verified through `service.sweep()`], and `IdentityService.end_idle`, which also fires the end hooks and writes the audit row (section 6). The app lifespan runs the sweep loop, and the sweep calls `IdentityService.end_idle` (Z18).
 - `a2a/cards.py` (`SessionLister`) still computes the same states by itself; it could call `identity.liveness_state`. Not touched: it is S1-A2A's file.

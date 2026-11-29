@@ -942,3 +942,26 @@ def test_the_touch_of_a_tool_call_makes_a_session_active_and_the_idle_ttl_ends_i
     assert listing(c, env.keys.claude).json()["sessions"] == []  # live only by default (Z17)
     assert listing(c, env.keys.claude, include_ended="1").json()["sessions"][0]["liveness"] == "ended"
     assert timedelta(hours=env.config.session_idle_ttl_h) > timedelta(minutes=15)
+
+
+def test_registered_is_not_a_short_state_it_lasts_until_the_idle_ttl_ends_the_session(env):
+    """B6: an idle session reads `registered` (not `active`) after 15 minutes and stays listed as such
+    until `A2A_SESSION_IDLE_TTL_H` (12 h by default) with no call; the sweep ends it only after that."""
+    assert env.config.session_idle_ttl_h == 12  # the documented default
+    c = env.client()
+    register(c, env.keys.claude, name_hint="resting")
+    env.clock.advance(minutes=16)
+    assert listing(c, env.keys.claude).json()["sessions"][0]["liveness"] == "registered"
+    env.clock.advance(hours=11, minutes=43)  # 11 h 59 min since the last call: one minute inside the TTL
+    assert run(env.service.sweep()).sessions_ended == 0
+    assert listing(c, env.keys.claude).json()["sessions"][0]["liveness"] == "registered"
+    env.clock.advance(minutes=2)  # one minute past it
+    assert run(env.service.sweep()).sessions_ended == 1
+    assert listing(c, env.keys.claude).json()["sessions"] == []
+
+
+def test_a2a_peers_description_says_how_long_registered_lasts(env):
+    c = env.client()
+    c.initialize(env.keys.claude)
+    description = {t["name"]: t for t in c.tools(env.keys.claude)}["a2a_peers"]["description"]
+    assert "registered" in description and "A2A_SESSION_IDLE_TTL_H" in description and "hours" in description

@@ -286,6 +286,7 @@ When the doctor passes, the `a2a_` tools are available in a new Claude Code or a
 - A first backup and a restore test: [`operations.md`](operations.md) sections 5 to 7.
 - Stopping it, changing a flag, rotating a key: [`operations.md`](operations.md).
 - What the service does not do: [`operations.md`](operations.md) section 16 (known limits).
+- The S1 exit gate, run with live Claude Code and agy sessions: [`s1-gate-live-checklist.md`](s1-gate-live-checklist.md).
 
 ## 14. Dry walk-through
 

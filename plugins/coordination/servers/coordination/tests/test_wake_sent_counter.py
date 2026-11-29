@@ -197,3 +197,86 @@ def test_the_announcement_does_not_confirm_or_touch_the_pending_announce_memory(
             assert (view["pending"], view["announce"], view["sent_announce"]) == (1, True, False)
 
     run_wake(wk, scenario)
+
+
+# -- review round 1 ---------------------------------------------------------------------------------
+
+
+def test_a_new_answer_is_said_at_the_next_prompt_even_when_the_count_is_unchanged(pg_db):
+    """Prompt 1 says 1; the model reads task A; task B is answered; at prompt 2 the count is still 1 but
+    the unread set is a different one, so it is said now, not after ten minutes."""
+    wk = make_wake_env(pg_db)
+
+    async def scenario(wk):
+        await sessions3(wk)
+        async with wk.client() as http:
+            a = await answered(wk)
+            assert context(await hook(http, wk)) == SENT % 1  # prompt 1
+            assert await hook(http, wk) == {}  # the same set: quiet
+            await wk.app.state.service.get_task(wk.caller(H_CLAUDE), a.id, mark_seen=True)  # the model reads A
+            await answered(wk, "failed")  # B is answered: the count is 1 again
+            assert context(await hook(http, wk)) == SENT % 1  # prompt 2: said at once
+            assert await hook(http, wk) == {}  # and still deduped afterwards
+            # the same on the GET form
+            c = await answered(wk, "rejected")
+            first = await get(http, wk)
+            assert (first["sent_answered"], first["sent_announce"]) == (2, True)
+            await wk.app.state.service.get_task(wk.caller(H_CLAUDE), c.id, mark_seen=True)
+            await answered(wk, "completed")
+            again = await get(http, wk)
+            assert (again["sent_answered"], again["sent_announce"]) == (2, True)  # 2 -> 2 with a new member
+            assert (await get(http, wk))["sent_announce"] is False
+            wk.clock.advance(minutes=10)
+            assert (await get(http, wk))["sent_announce"] is True  # the unchanged set still repeats at ten minutes
+
+    run_wake(wk, scenario)
+
+
+def test_a_question_asked_again_on_the_same_task_is_a_new_answer(pg_db):
+    wk = make_wake_env(pg_db)
+
+    async def scenario(wk):
+        await sessions3(wk)
+        async with wk.client() as http:
+            service = wk.app.state.service
+            task = await answered(wk, "input_required", text="first?")
+            assert context(await hook(http, wk)) == SENT % 1
+            await service.get_task(wk.caller(H_CLAUDE), task.id, mark_seen=True)
+            await service.send_message(wk.caller(H_CLAUDE), "antigravity@box", _followup(task.id))
+            await service.respond(wk.caller(H_AGY), task.id, "input_required", text="second?")
+            assert context(await hook(http, wk)) == SENT % 1  # same task id, same count, a new version
+
+    run_wake(wk, scenario)
+
+
+def _followup(task_id: str):
+    import uuid
+
+    from a2a.types import a2a_pb2 as pb
+
+    msg = pb.Message(message_id=str(uuid.uuid4()), role=pb.Role.ROLE_USER, task_id=task_id)
+    msg.parts.add(text="the blue one")
+    return msg
+
+
+def test_a_failing_counter_degrades_to_zero_and_never_breaks_the_pending_reply(pg_db, caplog):
+    wk = make_wake_env(pg_db)
+
+    async def scenario(wk):
+        await sessions3(wk)
+        async with wk.client() as http:
+            await wk.send(H_CLAUDE, "for you")  # one pending task
+
+            async def boom(handle: str):
+                raise RuntimeError(f"database exploded for {CANARY}")
+
+            wk.app.state.service.sent_counter = boom
+            view = await get(http, wk)  # still a 200 (the helper asserts it)
+            assert (view["pending"], view["announce"]) == (1, True)
+            assert (view["sent_answered"], view["sent_announce"]) == (0, False)
+            wk.clock.advance(minutes=10)
+            assert context(await hook(http, wk)) == PENDING % 1  # the pending line survives, no sent sentence
+        logged = "\n".join(rec.getMessage() + repr(getattr(rec, "fields", "")) for rec in caplog.records)
+        assert "sent counter failed" in logged and CANARY not in logged
+
+    run_wake(wk, scenario)

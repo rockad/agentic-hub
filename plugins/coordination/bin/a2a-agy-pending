@@ -14,14 +14,15 @@
 #            is the verified injectSteps shape, SP3 P1b and P4b):
 #              "[a2a] N pending. Call a2a_inbox."   with N an integer 1 to 9999 and nothing else varying
 #                                                   (Y5, Y6), when the server says `announce`
+#              "[a2a] M of your sent tasks have an answer. Call a2a_get."
+#                                                   (WS2, Z25) with M an integer 1 to 9999, when the server
+#                                                   says `sent_announce`; the sender update counter, never a wake
 #              "[a2a] listener not armed: re-arm it (skill a2a-wake)."
 #                                                   (AW3, Z23) when the server says `rearm`, the session
 #                                                   has opted in to idle wake and no listener is parked;
 #                                                   the server tells it at most once per 10 minutes
-#              "[a2a] M of your sent tasks have an answer. Call a2a_get."
-#                                                   (WS2, Z25) with M an integer 1 to 9999, when the server
-#                                                   says `sent_announce`; the sender update counter, never a wake
-#            each of them present only when it applies, in the order above, separated by one space.
+#            each of them present only when it applies, in the order above (pending, sent, re-arm),
+#            separated by one space.
 #   stderr   never written.
 #   exit     always 0, on every failure: a hook must never block or break a model call (Y6, SP3 P5).
 #

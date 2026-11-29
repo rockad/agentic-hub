@@ -158,6 +158,17 @@ class SentResult:
 
 
 @dataclass(frozen=True)
+class SentCounter:
+    """The sender update counter of one session: how many sent tasks have an unread answer, and a
+    fingerprint of that set (a hash of its (task id, version) pairs) that changes when any answer in
+    it is new, even if the count does not. The fingerprint is for the server's announce memory only;
+    it never goes into a hook line or a reply."""
+
+    count: int
+    fingerprint: str
+
+
+@dataclass(frozen=True)
 class WakeSnapshot:
     """What one wake decision needs (S1-WAKE): the ids of the tasks that make a wake pending (empty:
     nothing is wakeable), the pending count and when the set last changed. Ids, a number and a

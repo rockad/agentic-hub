@@ -37,6 +37,7 @@ and `has_wake_pending`).
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -85,6 +86,7 @@ from coordination.service.types import (
     Caller,
     InboxItem,
     InboxResult,
+    SentCounter,
     SentItem,
     SentResult,
     ServiceSettings,
@@ -666,6 +668,21 @@ class CoordinationService:
         if card is None or session is None or session.ended:
             return 0
         return await self._store.count_sent_answered(handle, card)
+
+    async def sent_counter(self, handle: str) -> SentCounter:
+        """`sent_answered_count` plus a fingerprint of the unread set (its (task id, version) pairs), so the
+        announce memory can tell a NEW answer from the same one even when the count is unchanged: the
+        sender read task A, then task B was answered, and the count is still 1. The fingerprint is never
+        shown to anybody."""
+        card = card_of(handle)
+        session = await self._dir.session(handle) if card else None
+        if card is None or session is None or session.ended:
+            return SentCounter(0, "")
+        limit = 1000
+        pairs = await self._store.sent_unseen(handle, card, limit)
+        count = len(pairs) if len(pairs) < limit else await self._store.count_sent_answered(handle, card)
+        digest = hashlib.sha256(";".join(f"{task_id}:{version}" for task_id, version in pairs).encode())
+        return SentCounter(count, digest.hexdigest()[:16] if pairs else "")
 
     async def sent_tasks(self, caller: Caller, *, limit: int = 10) -> SentResult:
         """The `sent` listing of `a2a_inbox` (B16): the tasks this session sent, most recently changed first, each

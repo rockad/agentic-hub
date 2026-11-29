@@ -303,3 +303,27 @@ def test_the_sent_listing_needs_a_live_bound_session_and_a_sane_limit(config):
             return errors
 
     assert run(go()) == ["Forbidden", InvalidParams.__name__, InvalidParams.__name__]
+
+
+def test_the_counter_fingerprint_changes_with_any_new_answer_and_never_with_a_repeat(config):
+    async def go():
+        async with service_env(config) as env:
+            await setup(env)
+            me, them = local(CARD_A, H_A1), local(CARD_B, H_B1)
+            empty = await env.service.sent_counter(H_A1)
+            a = await sent_task(env, text="a")
+            await env.service.respond(them, a.id, "completed")
+            one = await env.service.sent_counter(H_A1)
+            repeat = await env.service.sent_counter(H_A1)
+            await env.service.get_task(me, a.id, mark_seen=True)
+            b = await sent_task(env, text="b")
+            await env.service.respond(them, b.id, "failed")
+            swapped = await env.service.sent_counter(H_A1)  # A read, B answered: the count is 1 again
+            await env.service.get_task(me, b.id, mark_seen=True)
+            return empty, one, repeat, swapped, await env.service.sent_counter(H_A1), await env.service.sent_counter("nope")
+
+    empty, one, repeat, swapped, cleared, unknown = run(go())
+    assert (empty.count, empty.fingerprint) == (0, "") and (cleared.count, cleared.fingerprint) == (0, "")
+    assert (unknown.count, unknown.fingerprint) == (0, "")
+    assert one == repeat and one.count == swapped.count == 1
+    assert one.fingerprint != swapped.fingerprint and len(one.fingerprint) == 16

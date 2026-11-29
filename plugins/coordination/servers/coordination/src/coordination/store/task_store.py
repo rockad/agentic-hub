@@ -675,6 +675,9 @@ class CoordTaskStore:
         )
 
     def _sent_from(self) -> sa.Join:
+        # An inner join on `task_versions`: a task with no version row (the SP5 D10 hazard that
+        # `check_integrity` counts as `tasks_without_version`) is left out of the count and the listing
+        # rather than guessed at, because "unread at its version" has no meaning without one.
         ix, tm, vm = task_index, self._tm, TaskVersionModel
         return ix.join(tm.__table__, tm.id == ix.c.task_id).join(
             vm.__table__, sa.and_(vm.task_id == tm.id, vm.owner == tm.owner)
@@ -691,6 +694,20 @@ class CoordTaskStore:
         )
         async with self._maker() as session:
             return int((await session.execute(stmt)).scalar_one())
+
+    async def sent_unseen(self, handle: str, card_id: str, limit: int = 1000) -> list[tuple[str, int]]:
+        """(task id, version) of the tasks `handle` sent that have an unread answer, ordered by id, at
+        most `limit`. Ids and numbers only: the wake endpoint fingerprints the set with them so a NEW
+        answer is announced even when the count did not change."""
+        stmt = (
+            sa.select(task_index.c.task_id, TaskVersionModel.version)
+            .select_from(self._sent_from())
+            .where(self._sent_by_session(handle, card_id), self._sent_unseen_answer())
+            .order_by(task_index.c.task_id)
+            .limit(limit)
+        )
+        async with self._maker() as session:
+            return [(r[0], int(r[1])) for r in (await session.execute(stmt)).all()]
 
     async def sent_rows(self, handle: str, card_id: str, limit: int) -> list[SentRow]:
         """The tasks `handle` sent, most recently changed first, each flagged `unseen` by the rule of

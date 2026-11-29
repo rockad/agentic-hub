@@ -14,7 +14,10 @@ The real app over a real Postgres (`mcp_helpers`), a JSON-RPC client, a hand-mov
 
 from __future__ import annotations
 
+import uuid
+
 import pytest
+from a2a.types import a2a_pb2 as pb
 from conftest import run
 from mcp_helpers import CARD_AGY, CARD_CLAUDE, H_AGY, H_CLAUDE, H_CLAUDE2, local_caller, make_env
 
@@ -201,3 +204,73 @@ def test_an_agy_session_lists_what_it_sent_by_conversation_id(env):
     assert [(t["task_id"], t["answer_unseen"]) for t in listed.tasks] == [(task.id, True)] and listed.data["sent_answered"] == 1
     c.call(env.keys.agy, "a2a_get", {"task_id": task.id}, meta=agy_meta(conv))
     assert c.call(env.keys.agy, "a2a_inbox", {"sent": True}, meta=agy_meta(conv)).data["sent_answered"] == 0
+
+
+# -- review round 1: a wait clears only what it returns ------------------------------------------
+
+
+def ask(env, tid: str, text: str = "which one?") -> None:
+    run(env.service.respond(agy(), tid, "input_required", text=text))
+
+
+def test_a_wait_that_times_out_on_a_question_leaves_it_counted(env):
+    c = bound(env)
+    env.add_session(H_AGY)
+    tid = send_and_answer(env, c, "input_required", "which one?")
+    assert sent(env, c).data["sent_answered"] == 1
+    result = c.call(env.keys.claude, "a2a_wait", {"timeout_seconds": 3, "task_ids": [tid]})
+    assert result.data == {"timed_out": True}  # the question was never shown ...
+    after = sent(env, c)
+    assert after.data["sent_answered"] == 1 and after.tasks[0]["answer_unseen"] is True  # ... so it still counts
+
+
+def test_a_wait_that_returns_the_task_clears_it(env):
+    c = bound(env)
+    env.add_session(H_AGY)
+    tid = c.call(env.keys.claude, "a2a_send", {"to": H_AGY, "text": "x"}).data["task_id"]
+    fired = []
+
+    async def ask_during(now: float) -> None:
+        if now >= 2 and not fired:
+            fired.append(1)
+            await env.service.respond(agy(), tid, "input_required", text="which one?")
+
+    env.on_sleep.append(ask_during)
+    result = c.call(env.keys.claude, "a2a_wait", {"timeout_seconds": 30, "task_ids": [tid]})
+    assert result.tasks[0]["state"] == "TASK_STATE_INPUT_REQUIRED"  # shown: the state changed during the wait
+    assert sent(env, c).data["sent_answered"] == 0
+
+
+def test_a_new_question_with_an_unchanged_state_during_a_wait_is_not_hidden(env):
+    """input_required, read, a follow-up, input_required again between two polls: the state the wait
+    watches never looks different, so nothing is returned, and the new question must stay counted."""
+    c = bound(env)
+    env.add_session(H_AGY)
+    tid = send_and_answer(env, c, "input_required", "first question")
+    assert not c.call(env.keys.claude, "a2a_get", {"task_id": tid}).is_error  # read: count 0
+    assert sent(env, c).data["sent_answered"] == 0
+    fired = []
+
+    async def follow_up_and_ask_again(now: float) -> None:
+        if now >= 1 and not fired:
+            fired.append(1)
+            me = local_caller(CARD_CLAUDE, handle=H_CLAUDE)
+            message = pb.Message(message_id=str(uuid.uuid4()), role=pb.Role.ROLE_USER, task_id=tid)
+            message.parts.add(text="the blue one")
+            await env.service.send_message(me, CARD_AGY, message)
+            await env.service.respond(agy(), tid, "input_required", text="second question")
+
+    env.on_sleep.append(follow_up_and_ask_again)
+    result = c.call(env.keys.claude, "a2a_wait", {"timeout_seconds": 3, "task_ids": [tid]})
+    assert result.data == {"timed_out": True}
+    after = sent(env, c)
+    assert after.data["sent_answered"] == 1 and after.tasks[0]["answer_unseen"] is True
+
+
+def test_sent_refuses_include_followups(env):
+    c = bound(env)
+    for value in (True, False):
+        result = sent(env, c, include_followups=value)
+        assert result.is_error and result.data["error"] == "invalid_params"
+        assert "include_followups" in result.data["message"]
+    assert not sent(env, c).is_error

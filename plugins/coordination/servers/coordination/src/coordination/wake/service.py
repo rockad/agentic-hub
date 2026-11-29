@@ -45,6 +45,7 @@ from coordination.config import Config
 from coordination.identity.registry import SessionRegistry
 from coordination.service.directory import Session
 from coordination.service.protocol import TaskService
+from coordination.service.types import SentCounter
 from coordination.wake.outcomes import ENDED, GONE, MAX_COUNT, ROUND_END, Release, woken
 from coordination.wake.rules import (
     ANTI_LOOP_STREAK,
@@ -310,8 +311,20 @@ class WakeService:
             told = self._announcer.check(key, 1 if opted_in and not listening else 0, now, record=True)
         # WS2 of Z25: the sender update counter rides on the same call. Its own announce memory
         # (`<handle>|sent`), so it neither suppresses nor is suppressed by the pending count.
-        sent = await self._svc.sent_answered_count(handle)
-        sent_say = self._announcer.check(handle + "|sent", sent, self._clock.now(), record=announce) if announce else False
+        # The memory is keyed by the count AND a fingerprint of the unread set, so a new answer is said at
+        # the next prompt even when the count did not change (task A read, task B answered). A failure of
+        # the count degrades to zero: it must never turn the pending reply into an error.
+        try:
+            counter = await self._svc.sent_counter(handle)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("sent counter failed", extra={"fields": {"error": type(exc).__name__}})
+            counter = SentCounter(0, "")
+        sent = counter.count
+        sent_say = (
+            self._announcer.check(handle + "|sent", sent, self._clock.now(), record=announce, token=counter.fingerprint)
+            if announce
+            else False
+        )
         return PendingView(
             count,
             say,

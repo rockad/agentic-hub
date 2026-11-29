@@ -375,3 +375,20 @@ def test_the_table_is_the_listener_view_and_the_service_is_the_notifier():
     assert isinstance(_Probe(), Notifier)
     # the real service has the same method, so the task service can be given it as its notifier
     assert inspect.iscoroutinefunction(WakeService.notify_pending)
+
+
+def test_announcer_token_makes_a_different_set_fresh_but_a_repeat_is_not():
+    from datetime import UTC, datetime, timedelta
+
+    from coordination.wake.rules import Announcer
+
+    now = datetime(2026, 11, 29, tzinfo=UTC)
+    ann = Announcer()
+    assert ann.check("h", 1, now, record=True, token="a") is True
+    assert ann.check("h", 1, now, record=True, token="a") is False
+    assert ann.check("h", 1, now, record=False, token="b") is True  # peeking records nothing
+    assert ann.check("h", 1, now, record=True, token="b") is True  # same count, another set
+    assert ann.check("h", 1, now + timedelta(minutes=10), record=True, token="b") is True  # ten minutes
+    assert ann.check("h", 0, now, record=True, token="b") is False and ann.check("h", 1, now, record=True, token="b") is True
+    plain = Announcer()  # no token: the count-only rule of spec 7.5 is unchanged
+    assert plain.check("h", 2, now, record=True) is True and plain.check("h", 2, now, record=True) is False

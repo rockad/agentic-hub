@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Protocol, runtime_checkable
 
 from a2a.types import a2a_pb2 as pb
-from coordination.service.types import Caller, InboxResult, SentResult, SweepResult, WakeSnapshot
+from coordination.service.types import Caller, InboxResult, SentCounter, SentResult, SweepResult, WakeSnapshot
 
 
 @runtime_checkable
@@ -52,6 +52,8 @@ class TaskService(Protocol):
     async def pending_count(self, handle: str) -> int: ...
 
     async def sent_answered_count(self, handle: str) -> int: ...
+
+    async def sent_counter(self, handle: str) -> SentCounter: ...
 
     async def has_wake_pending(self, handle: str) -> bool: ...
 

@@ -408,7 +408,7 @@ Tick a box when it is done and say so in the commit that changes it. Items marke
   - [x] B16 (#136, the sent listing), B17 (#137, the ToolSearch note) and B20 (#135, the opt-in background listener); B19 is the PM session's
 - [x] Z24 WS1b (#135, plugin 0.2.1) and Z25 WS2 (#136, plugin 0.2.2) merged
 - [ ] Z28 live check L8 (the user): run one background job with `A2A_LISTEN_BACKGROUND=1 claude --bg ...` and read `~/.local/state/a2a-coord/listen.log`: `background session: A2A_LISTEN_BACKGROUND=1 ...` means the job has `CLAUDE_PID` and inherited the variable; `no numeric CLAUDE_PID or A2A_OWNER_PID` means the opt-in does nothing there [unverified]
-- [ ] Z29 WS-B: local database dumps on a verified schedule (`servers/backup/backup.sh`), so that `a2a-coord status` stops saying `backup: last good dump null`; run `restore-test.sh`; the restic job (`a2a-restic-backup.sh`, user-installed) waits for a repository and a 0600 password file that the user creates. Waiting for the user's go
+- [x] Z29 WS-B done 2026-11-29 without a schedule (user: no nightly dump is needed on this machine): the user created the `dump_ro` role and the secret, one dump was taken by hand, `a2a-coord status` shows a real age and a scratch restore passed [verified by the PM]; `restore-test.sh` was not used because it writes into the project's database. Take another dump on demand with `docker compose --profile backup run --rm --no-deps dump once` (`A2A_UID=0 A2A_GID=0`). The restic job (`a2a-restic-backup.sh`, user-installed) still waits for a repository and a 0600 password file that the user creates
 - [ ] Before any S2 exposure: B13 (one error shape for unknown card, no session, not yours and not found, for remote-peer callers) with Phase 3A (S2-LISTEN and the guess counter); also from the S1-DOC findings: `a2a-coord expose check` is a stub, no 8121 listener yet, `A2A_KEY_PEPPER` is not wired through compose, `a2a-coord status` does not flag a stale dump
 - [ ] S1-GATE: the user's live checks with Claude Code and agy, with the field-test ledger as evidence; Opus final verification (section 4.8 lists the agy items)
 
@@ -564,7 +564,7 @@ AW: agy idle wake (3.9)
 - [ ] (user) Give Doc-Cr access to the private repository (cognitive-engine review; an action, no design choice)
 - [ ] (user) Z29: later, create the restic repository and a 0600 password file for `a2a-restic-backup.sh` (the agents never read it)
 - [ ] (user) Z30: once coordination, clarify and Jev are finished, take the cognitive-engine items in one batched `/clarify` round: L-g1, the Stage 2 go and cap, RFC 006, the Lookup cutover
-- [ ] (user) The go for WS-A (Z27 and B22) and WS-B (Z29)
+- [x] (user) The go for WS-A (Z27 and B22) and WS-B (Z29), given 2026-11-29; WS-B is done (see 4.2), WS-A is building
 
 ### 4.8 AGY-CHECK (after agy quota resets)
 

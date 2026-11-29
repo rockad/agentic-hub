@@ -21,6 +21,7 @@ from typing import Any
 
 import pytest
 import sqlalchemy as sa
+from a2a.server.cluster.version import TaskVersion
 from conftest import run
 from sqlalchemy.ext.asyncio import AsyncEngine
 from store_helpers import FakeClock, S, entry, migrated_engine, new_task, set_state
@@ -98,7 +99,8 @@ def test_control_a_good_transition_commits_state_version_index_and_audit_togethe
 
     before, after, version = run(go())
     assert (before[0], after[0]) == (S.TASK_STATE_SUBMITTED, S.TASK_STATE_WORKING)
-    assert int(after[1]._value) == int(before[1]._value) + 1 == int(version._value)
+    assert (before[1], after[1]) == (TaskVersion(1), TaskVersion(2))  # the version moved by one ...
+    assert version == after[1]  # ... and the transition returned the version it stored
     assert (before[2].to_handle, before[2].next_offer_at) == (None, None)  # the change is real
     assert (after[2].to_handle, after[2].next_offer_at) == (INDEX_CHANGE["to_handle"], OFFER_AT)
     assert (before[3], after[3]) == (0, 1)

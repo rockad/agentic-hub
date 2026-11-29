@@ -185,7 +185,7 @@ Built on `feat/coordination-agy-idle-wake` (single PR for AW1 to AW4). The `/wak
 
 Built on `feat/coordination-sender-counter` (plugin 0.2.2, unreleased; PR #136, Opus review round 1 fixed). The session that **sent** a task learns that it has an answer at its next prompt, without any wake. The decision (master plan 12.3, Z25): the server counts the sender's sent tasks that changed state to completed, failed, rejected, input_required or canceled, once per task; the existing hook line gains one constant sentence; `a2a_get` or `a2a_wait` on the task clears it. No wake, no change to the anti-loop rule (7.4), no peer text in the line.
 
-**What counts.** `CoordinationService.sent_answered_count(handle)`, by SQL (`CoordTaskStore.count_sent_answered`), no bodies:
+**What counts.** `CoordinationService.sent_counter(handle).count`, by SQL (`CoordTaskStore.count_sent_answered`), no bodies:
 
 - the task was sent by this session: `task_index.from_principal` is the session's card (indexed) **and** the task's `coord.from` is the session's handle (set by the server at send, never from the body). A remote peer's task has the peer as principal and no `from`, so it is never "sent by" a session;
 - the state is one of `ANSWERED_NAMES` (completed, failed, rejected, input_required, canceled) and the task is not held (`hold` is NULL: a quarantined task is stored `input_required` and is not an answer);

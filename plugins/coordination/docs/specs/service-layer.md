@@ -26,7 +26,7 @@ Every method that acts for a caller takes a `Caller`. `CoordinationService` sati
 | `get_task(caller, task_id, history_length, mark_seen)`, `list_tasks` | `GetTask`, `ListTasks`, `a2a_get` | visibility in SQL; a task the caller cannot see is `TaskNotFound`; `mark_seen` (`a2a_get`, `a2a_wait`) clears the task from the sender update counter when the caller is the session that sent it (WS2 of Z25) |
 | `cancel_task(caller, task_id, reason=None)` | `CancelTask`, `a2a_cancel` | originator only; allowed on a held task |
 | `inbox(caller, limit, include_followups)` | `a2a_inbox` | records offers; claims queued card tasks |
-| `sent_tasks(caller, limit)`, `sent_answered_count(handle)` | `a2a_inbox` with `sent: true` (B16); the sender update counter (WS2 of Z25) | read only, no bodies in the count; the count never wakes anybody |
+| `sent_tasks(caller, limit)`, `sent_counter(handle)` (the count and a fingerprint of the unread set) | `a2a_inbox` with `sent: true` (B16); the sender update counter (WS2 of Z25) | read only, no bodies in the count; the count never wakes anybody |
 | `claim(caller, task_id)` | the atomic claim of a card task | `AlreadyClaimed` for the loser |
 | `respond(caller, task_id, state, text, artifacts)` | `a2a_respond` | `working` on `SUBMITTED` is the confirmation |
 | `pending_count(handle)`, `has_wake_pending(handle)` | spec 7.5 and 7.4 | no bodies; the wake budget and anti-loop rule are WAKE's |

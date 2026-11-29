@@ -33,13 +33,29 @@ from coordination.text_sanitize import sanitize_preview
 HELD_LIMIT = 200
 
 
+def _released_count(task: pb.Task) -> int:
+    """Messages a human already released (`coord.reviewed`, set by `release_hold`); 0 for a first hold.
+    Clamped, so a damaged value can only show more, never fewer, messages."""
+    try:
+        count = int(C.coord_get(task).get("reviewed", 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+    return max(0, min(count, len(task.history)))
+
+
+def _unreviewed(task: pb.Task) -> list[pb.Message]:
+    """The messages added since the last release (a remote follow-up put the task back on hold, M1)."""
+    return list(task.history)[_released_count(task) :]
+
+
 def _text_bytes(task: pb.Task) -> int:
-    return sum(len(p.text.encode()) for m in task.history for p in m.parts if p.WhichOneof("content") == "text")
+    return sum(len(p.text.encode()) for m in _unreviewed(task) for p in m.parts if p.WhichOneof("content") == "text")
 
 
 def _summary(task: pb.Task, index: IndexRow) -> dict[str, Any]:
     block = C.coord_get(task)
     return {
+        "already_released": _released_count(task),
         "task_id": task.id,
         "peer": sanitize_preview(index.from_principal),
         "card": sanitize_preview(index.to_card) if index.to_card is not None else None,
@@ -72,7 +88,8 @@ class ReviewAdmin:
         task_id = self._task_id(args)
         for task, index in await self._held():
             if task.id == task_id:
-                return {**_summary(task, index), "frame": build_frame([task_to_dict(task)])}
+                shown = len(_unreviewed(task))
+                return {**_summary(task, index), "frame": build_frame([task_to_dict(task, history_length=shown)])}
         raise AdminError("not_found", f"no held task {task_id}")
 
     async def release(self, args: Mapping[str, Any], actor: str) -> dict[str, Any]:

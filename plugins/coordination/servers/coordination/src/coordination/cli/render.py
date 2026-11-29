@@ -98,6 +98,8 @@ def review_show(out: TextIO, result: dict[str, Any]) -> None:
     print(f"  card:     {clean(result.get('card') or '-')}", file=out)
     print(f"  received: {ts(result.get('received_at'))}   expires: {ts(result.get('expires_at'))}", file=out)
     print(f"  size:     {result['size_bytes']} bytes of text", file=out)
+    if result.get("already_released"):
+        print(f"  (a human already released the first {int(result['already_released'])} message(s); only what came after is shown)", file=out)
     if frame.get("truncated"):
         print("  (the text below is cut at the display cap)", file=out)
     for task in frame.get("tasks", []):

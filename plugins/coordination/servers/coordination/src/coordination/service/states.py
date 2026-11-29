@@ -95,6 +95,8 @@ TRANSITIONS: frozenset[tuple[State, State, Actor]] = frozenset(
         *_rows(State.QUARANTINED, State.REJECTED, Actor.ADMIN),
         *_rows(State.QUARANTINED, State.REJECTED, Actor.SYSTEM),
         *_rows(State.QUARANTINED, State.CANCELED, Actor.ORIGINATOR),
+        # A remote originator's follow-up to a task that was already released puts it back on hold (M1).
+        *_rows((State.SUBMITTED, State.WORKING, State.INPUT_REQUIRED), State.QUARANTINED, Actor.ORIGINATOR),
         # SUBMITTED: confirmation, one-step confirm and move, cancel, expiry.
         *_rows(State.SUBMITTED, State.WORKING, Actor.RECIPIENT),
         *_rows(State.SUBMITTED, _RESPOND, Actor.RECIPIENT),

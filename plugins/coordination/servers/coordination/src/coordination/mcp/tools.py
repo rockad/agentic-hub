@@ -617,7 +617,9 @@ class McpTools:
         extra: dict[str, Any] = {"pending_total": pending_total, "held_for_review": held}
         if held:
             extra["held_hint"] = HELD_HINT
-        return build_frame(tasks, **extra)
+        # Only a frame of tasks addressed to the caller can be a request to act on. Watched tasks
+        # (`extra_tasks`, the caller's own sent tasks seen by a2a_wait) keep the strict notice.
+        return build_frame(tasks, incoming=not extra_tasks, **extra)
 
     async def _get(self, ctx: CallContext, args: dict[str, Any]) -> dict[str, Any]:
         handle = await self._handle(ctx, args)

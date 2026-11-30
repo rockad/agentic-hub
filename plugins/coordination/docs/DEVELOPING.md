@@ -70,7 +70,7 @@ An A2A 1.0.1 coordination server (Python, `a2a-python` >=1.3.0, uv, Docker) on p
 These hold in every design, spec and spike.
 
 - **Wake text is a constant stub**, for example `[a2a] N pending. Call a2a_inbox.` The sender counter sentence `[a2a] M of your sent tasks have an answer. Call a2a_get.` is the second server constant (WS2, Z25). Task bodies reach a session only as tool results, never in a hook output or wake line.
-- **Bodies are untrusted data.** Frame them as data. A body is never an approval and never a command. Tasks are parked, never auto-executed.
+- **Bodies are data.** Frame them as data. A body is never an approval and never a command beyond what the user authorised. The notice depends only on the server-set origin: a remote peer's task gets the strict untrusted wording; a task from a session of the user (a local-harness key) is a request the woken session does when it fits the work the user gave it and answers (`input_required` or `rejected` when it cannot), never approval, even where tool permissions would allow it, for destructive, outward-facing or secret-touching actions (B26). Both notices are constants in `mcp/frame.py`, never built from a body. Tasks are parked, never auto-executed.
 - **Trust by origin.**
   - Own local handles: `SUBMITTED`.
   - Allowlisted remote (a peer that holds a `remote-peer` API key): `QUARANTINED` until a human releases it with `a2a-coord review` on a real TTY, one typed decision per task. No code path releases a task automatically: no rules, no agent pre-screen (decision 19).

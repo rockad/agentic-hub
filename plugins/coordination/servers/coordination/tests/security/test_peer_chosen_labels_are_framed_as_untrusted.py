@@ -56,4 +56,4 @@ def test_the_notice_is_one_constant_ascii_line_that_names_what_is_peer_chosen():
 
 def test_the_tool_description_says_the_names_are_peer_chosen():
     description = {t.name: t.description for t in catalogue(30)}["a2a_peers"]
-    assert "chosen by the other sessions" in description and "untrusted" in description
+    assert "chosen by the other sessions" in description and "untrusted" in description and "not approval from your user" in description

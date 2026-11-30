@@ -71,7 +71,7 @@ def test_no_tool_argument_is_a_path_a_url_a_command_or_a_credential():
 
 
 def test_no_configuration_field_or_variable_holds_a_credential_for_another_service():
-    own_secrets = {"key_pepper", "push_enc_key", "db_password_file"}
+    own_secrets = {"key_pepper", "key_pepper_file", "key_pepper_source", "push_enc_key", "db_password_file"}  # the pepper file path and its source (S-d) are ours
     names = {f.name for f in dataclasses.fields(Config)}
     foreign = [n for n in names | {v.lower() for v in ENV_VARS} if re.search(r"openrouter|anthropic|claude|gemini|agy|jev|cognitive|token|credential", n, re.I)]
     assert foreign == []

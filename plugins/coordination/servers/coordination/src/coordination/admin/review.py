@@ -34,6 +34,15 @@ from coordination.text_sanitize import sanitize_preview
 HELD_LIMIT = 200
 
 
+def _coord(task: pb.Task) -> tuple[dict[str, Any], bool]:
+    """The `coord` block and whether it could not be read: a NaN or infinite number in it does not serialise,
+    and one such task must not break `review list` for every other task."""
+    try:
+        return C.coord_get(task), False
+    except (ValueError, OverflowError):
+        return {}, True
+
+
 def _released(task: pb.Task) -> tuple[int, bool]:
     """(messages a human already released, whether the record is damaged).
 
@@ -41,14 +50,22 @@ def _released(task: pb.Task) -> tuple[int, bool]:
     always has at least one message past the released ones, so a value that is not a whole number, is
     negative, or reaches the end of the history cannot be genuine. It is reported as DAMAGED, and the
     caller then shows the FULL history: a damaged record must make the human see more, never less."""
-    raw = C.coord_get(task).get("reviewed")
+    block, unreadable = _coord(task)
+    if unreadable:
+        return 0, True
+    raw = block.get("reviewed")
     if raw is None:
         return 0, False
     if isinstance(raw, bool) or not isinstance(raw, int | float):
         return 0, True
-    if raw != int(raw) or not 0 <= int(raw) < len(task.history):
+    try:
+        whole = raw == int(raw)
+        count = int(raw)
+    except (ValueError, OverflowError):  # NaN or infinity: a number that is no count at all
         return 0, True
-    return int(raw), False
+    if not whole or not 0 <= count < len(task.history):
+        return 0, True
+    return count, False
 
 
 def _released_count(task: pb.Task) -> int:
@@ -66,7 +83,7 @@ def _text_bytes(task: pb.Task) -> int:
 
 
 def _summary(task: pb.Task, index: IndexRow) -> dict[str, Any]:
-    block = C.coord_get(task)
+    block, _ = _coord(task)
     released, damaged = _released(task)
     return {
         "already_released": released,
@@ -111,11 +128,11 @@ class ReviewAdmin:
                     raise AdminError("invalid_args", "all is true or false")
                 # `all`: the full history, so a follow-up is read in the context of what was released before.
                 shown = len(task.history) if every else len(_unreviewed(task))
-                return {
-                    **_summary(task, index),
-                    "all": bool(every),
-                    "frame": build_frame([task_to_dict(task, history_length=shown)]),
-                }
+                try:
+                    frame = build_frame([task_to_dict(task, history_length=shown)])
+                except (ValueError, OverflowError):  # the metadata does not serialise (see `_coord`)
+                    raise AdminError("damaged", "the stored task cannot be shown; deny it or let it expire") from None
+                return {**_summary(task, index), "all": bool(every), "frame": frame}
         raise AdminError("not_found", f"no held task {task_id}")
 
     async def release(self, args: Mapping[str, Any], actor: str) -> dict[str, Any]:

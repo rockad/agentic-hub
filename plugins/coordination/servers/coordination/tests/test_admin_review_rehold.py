@@ -135,3 +135,42 @@ def test_show_all_keeps_the_display_cap():
     assert shown["frame"]["truncated"] is True
     assert len(render_text(shown["frame"]).encode()) <= MAX_RESULT_BYTES
     assert texts(shown["frame"])[1] == "new follow-up"  # the longest text is cut first, the new message survives
+
+
+# -- NaN and infinity: one bad task must not break `review list` for the others --------------------------
+
+
+def nan_task(value: float, task_id: str) -> pb.Task:
+    task = make_task(["first", "second"])
+    task.id = task_id
+    task.metadata.fields["coord"].struct_value.fields["reviewed"].number_value = value  # a Struct can hold it, JSON cannot
+    return task
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")], ids=["nan", "inf", "-inf"])
+def test_a_non_finite_reviewed_is_damaged_and_does_not_break_the_list(value):
+    good, bad = make_task(["only"]), nan_task(value, "task-with-a-bad-record")
+
+    class Both(FakeTasks):
+        async def held_tasks(self, card_id=None, limit=200):
+            return [(bad, index_row(bad)), (good, index_row(good))]
+
+    listed = asyncio.run(ReviewAdmin(None, Both(good)).list_held())["held"]  # type: ignore[arg-type]
+    assert [h["task_id"] for h in listed] == ["task-with-a-bad-record", good.id]  # both listed, no exception
+    assert listed[0]["reviewed_damaged"] is True and listed[0]["already_released"] == 0
+    assert listed[1]["reviewed_damaged"] is False
+    assert _released(bad) == (0, True)
+
+
+def test_showing_a_task_whose_metadata_does_not_serialise_fails_closed():
+    bad = nan_task(float("nan"), "task-with-a-bad-record")
+    with pytest.raises(AdminError) as e:
+        asyncio.run(review_of(bad).show({"task_id": bad.id}))
+    assert e.value.code == "damaged"
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf")], ids=["nan", "inf"])
+def test_int_of_a_non_finite_number_is_damaged_not_an_exception(value, monkeypatch):
+    """Even if the block reader hands back such a number (it does not today), `_released` calls it damaged."""
+    monkeypatch.setattr(C, "coord_get", lambda _task: {"reviewed": value})
+    assert _released(make_task(["a", "b"])) == (0, True)

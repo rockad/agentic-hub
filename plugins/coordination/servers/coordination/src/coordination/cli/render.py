@@ -85,9 +85,35 @@ def review_list(out: TextIO, result: dict[str, Any]) -> None:
         return
     table(
         out,
-        ["TASK ID", "PEER", "CARD", "RECEIVED", "SIZE"],
-        [[h["task_id"], h["peer"], h.get("card"), ts(h.get("received_at")), f"{h['size_bytes']} B"] for h in held],
-    )
+        ["TASK ID", "PEER", "CARD", "HELD SINCE", "SIZE", "NOTE"],
+        [
+            [
+                h["task_id"], h["peer"], h.get("card"),
+                # The time of the CURRENT hold; an older server sends only the first message's time.
+                ts(h.get("held_at") or h.get("received_at")), f"{h['size_bytes']} B", _hold_note(h),
+            ]
+            for h in held
+        ],
+    )  # fmt: skip
+
+
+def _hold_note(h: dict[str, Any]) -> str | None:
+    if h.get("reviewed_damaged"):
+        return "RELEASE RECORD DAMAGED: full history is new"
+    released = int(h.get("already_released") or 0)
+    if released:
+        return f"RE-HELD: {int(h.get('new_messages') or 0)} new"
+    return None
+
+
+def rehold_notice(held: dict[str, Any]) -> list[str]:
+    """What a human must know before releasing again: this is not a first hold, and how much is new."""
+    if held.get("reviewed_damaged"):
+        return ["RE-HELD with a damaged release record: the whole history counts as new."]
+    if int(held.get("already_released") or 0) > 0:
+        n = int(held.get("new_messages") or 0)
+        return [f"RE-HELD: {n} new message(s) since the last release (size above counts only those)"]
+    return []
 
 
 def review_show(out: TextIO, result: dict[str, Any]) -> None:
@@ -96,16 +122,30 @@ def review_show(out: TextIO, result: dict[str, Any]) -> None:
     print(f"  task:     {clean(result['task_id'])}", file=out)
     print(f"  peer:     {clean(result['peer'])}", file=out)
     print(f"  card:     {clean(result.get('card') or '-')}", file=out)
-    print(f"  received: {ts(result.get('received_at'))}   expires: {ts(result.get('expires_at'))}", file=out)
+    print(
+        f"  received: {ts(result.get('received_at'))}   held since: {ts(result.get('held_at'))}   expires: {ts(result.get('expires_at'))}",
+        file=out,
+    )
     print(f"  size:     {result['size_bytes']} bytes of text", file=out)
-    if result.get("already_released"):
-        print(f"  (a human already released the first {int(result['already_released'])} message(s); only what came after is shown)", file=out)
+    released = int(result.get("already_released") or 0)
+    show_all = bool(result.get("all"))
+    if result.get("reviewed_damaged"):
+        print("  (the release record of this task is damaged: the whole history is shown and counts as new)", file=out)
+    elif released and show_all:
+        print(f"  (RE-HELD: the first {released} message(s) were released earlier and are marked; the {int(result.get('new_messages') or 0)} after them are new)", file=out)
+    elif released:
+        print(
+            f"  (RE-HELD: {released} earlier message(s) released before are hidden; "
+            f"`a2a-coord review show {clean(result['task_id'])} --all` shows them)",
+            file=out,
+        )
     if frame.get("truncated"):
         print("  (the text below is cut at the display cap)", file=out)
     for task in frame.get("tasks", []):
-        for message in task.get("messages", []):
+        for number, message in enumerate(task.get("messages", [])):
+            marker = " [released earlier]" if show_all and number < released else ""
             print("", file=out)
-            print(f"--- message {clean(message.get('message_id', ''))} ({clean(message.get('role', ''))}) ---", file=out)
+            print(f"--- message {clean(message.get('message_id', ''))} ({clean(message.get('role', ''))}){marker} ---", file=out)
             for part in message.get("parts", []):
                 kind = part.get("type")
                 if kind == "text" and "text" in part:

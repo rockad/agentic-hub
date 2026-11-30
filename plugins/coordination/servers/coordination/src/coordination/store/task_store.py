@@ -145,6 +145,18 @@ class IndexConflict(Exception):
         self.task_id = task_id
 
 
+@dataclass(frozen=True)
+class HeldCap:
+    """At most `limit` held tasks for `principal`, checked inside the writing transaction (M1 minor 4)."""
+
+    principal: str
+    limit: int
+
+
+class HeldCapReached(Exception):
+    """A write that carried a `HeldCap` found the principal already at its limit. Nothing was written."""
+
+
 #: Builds the audit rows of one transition from the task before and after it. It runs once per
 #: compare-and-swap attempt, inside `transition`, and must be free of side effects.
 AuditBuilder = Callable[[pb.Task, pb.Task], Sequence[AuditRow]]
@@ -298,19 +310,29 @@ class CoordTaskStore:
     # -- create -----------------------------------------------------------------------------
 
     async def create(
-        self, task: pb.Task, entry: IndexEntry, *, audit_rows: Sequence[AuditRow] = ()
+        self,
+        task: pb.Task,
+        entry: IndexEntry,
+        *,
+        audit_rows: Sequence[AuditRow] = (),
+        held_cap: HeldCap | None = None,
     ) -> TaskVersion:
         """Store a new task, its version row (1), its index row and its audit rows in one
         transaction (Z6): a failed audit insert leaves no task, no version and no index row.
 
         The status timestamp is set from the clock when the caller left it unset, so retention can
         age every task. Raises `TaskExists` if the id is taken; nothing is written then.
+
+        `held_cap` makes the per-peer held-task quota atomic with the insert: the count is taken under a
+        per-principal lock inside this transaction and `HeldCapReached` is raised, with nothing written,
+        when the principal is already at the limit.
         """
         if not task.status.HasField("timestamp"):
             task.status.timestamp.FromDatetime(self._clock.now())
         model = self._db._to_orm(task, OWNER)  # noqa: SLF001 - SDK helper, pinned version
         try:
             async with self._maker.begin() as session:
+                await self._enforce_held_cap(session, held_cap)
                 # Same lock order as the SDK's own save: the version row before the task row.
                 await session.execute(sa.insert(TaskVersionModel).values(task_id=task.id, owner=OWNER, version=1))
                 session.add(model)
@@ -427,6 +449,7 @@ class CoordTaskStore:
         index_update: Mapping[str, Any] | IndexUpdateBuilder | None = None,
         index_expect: Mapping[str, Any] | None = None,
         audit: AuditBuilder | None = None,
+        held_cap: HeldCap | None = None,
     ) -> TransitionResult:
         """Move a task on, by compare-and-swap. The only way a stored task changes.
 
@@ -446,8 +469,13 @@ class CoordTaskStore:
         index row does not hold the named values, nothing is written and `IndexConflict` is
         raised (the atomic claim of a card-addressed task, together with its state change).
 
-        Raises `TaskNotFound`, `TransitionRefused` (carries the current state), `IndexConflict`
-        or `TransitionContention`; whatever `mutate` or `audit` raises passes through untouched.
+        `held_cap` is the same for the per-peer held-task quota: the count runs inside the writing
+        transaction, under a per-principal lock taken before anything is written, and the transition
+        is refused with `HeldCapReached` (nothing written) when the principal is at the limit. It is
+        for a transition that puts a task on hold: the task is not held when it is counted.
+
+        Raises `TaskNotFound`, `TransitionRefused` (carries the current state), `IndexConflict`,
+        `HeldCapReached` or `TransitionContention`; whatever `mutate` or `audit` raises passes through untouched.
         """
         if isinstance(index_update, Mapping):
             self._check_index_columns(index_update)
@@ -469,7 +497,9 @@ class CoordTaskStore:
             if callable(index_update) and index_values:
                 self._check_index_columns(index_values)
             try:
-                version = await self._write_transition(task, stored.version, index_values, index_expect, rows)
+                version = await self._write_transition(
+                    task, stored.version, index_values, index_expect, rows, held_cap
+                )
             except ConcurrentTaskModificationError:
                 lost += 1
                 continue
@@ -489,10 +519,13 @@ class CoordTaskStore:
         index_update: Mapping[str, Any] | None,
         index_expect: Mapping[str, Any] | None,
         audit_rows: Sequence[AuditRow],
+        held_cap: HeldCap | None = None,
     ) -> TaskVersion:
         """The one transaction of a transition. Raises `ConcurrentTaskModificationError` when the
-        version moved since it was read, `IndexConflict` when `index_expect` is not met."""
+        version moved since it was read, `IndexConflict` when `index_expect` is not met,
+        `HeldCapReached` when `held_cap` is."""
         async with self._maker.begin() as session:
+            await self._enforce_held_cap(session, held_cap)
             # The version row is locked before the task row, as in the SDK's own save, so two
             # writers of one task cannot deadlock.
             if prev_version.is_missing:
@@ -518,6 +551,26 @@ class CoordTaskStore:
             for row in audit_rows:
                 await insert_audit(session, row)
         return TaskVersion(new_version)
+
+    async def _enforce_held_cap(self, session: AsyncSession, cap: HeldCap | None) -> None:
+        """Serialise the writers that add a held task for one principal, then count. The advisory lock
+        is transaction-scoped (released at commit or rollback) and is taken before anything is written,
+        so a writer that waits for it sees the earlier writer's committed hold when it counts (in a
+        READ COMMITTED transaction, pinned below)."""
+        if cap is None:
+            return
+        # The count must see what the writer before us committed, so this transaction is READ COMMITTED whatever
+        # the database default is: under REPEATABLE READ the snapshot is taken by the lock statement itself, before the
+        # lock is granted, and every waiting writer would count the same stale number (reproduced: 21 to 23 held).
+        # This has to be the first thing the transaction does; SQLAlchemy refuses it otherwise, and the check below
+        # fails closed if the level is still not READ COMMITTED.
+        await session.connection(execution_options={"isolation_level": "READ COMMITTED"})
+        level = (await session.execute(sa.text("SELECT current_setting('transaction_isolation')"))).scalar_one()
+        if level != "read committed":
+            raise RuntimeError(f"the held-task quota needs READ COMMITTED, the transaction is {level}")
+        await session.execute(sa.text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": f"held:{cap.principal}"})
+        if await self._count_held(session, cap.principal) >= cap.limit:
+            raise HeldCapReached(cap.principal)
 
     @staticmethod
     def _check_index_columns(values: Mapping[str, Any]) -> None:
@@ -563,6 +616,10 @@ class CoordTaskStore:
 
     async def count_held(self, principal: str) -> int:
         """Tasks `principal` sent that are held right now (hold set, still `INPUT_REQUIRED`)."""
+        async with self._maker() as session:
+            return await self._count_held(session, principal)
+
+    async def _count_held(self, session: AsyncSession, principal: str) -> int:
         stmt = (
             sa.select(sa.func.count())
             .select_from(task_index.join(self._tm.__table__, self._tm.id == task_index.c.task_id))
@@ -572,8 +629,7 @@ class CoordTaskStore:
                 self._tm.status["state"].as_string() == S.Name(S.TASK_STATE_INPUT_REQUIRED),
             )
         )
-        async with self._maker() as session:
-            return (await session.execute(stmt)).scalar_one()
+        return (await session.execute(stmt)).scalar_one()
 
     async def count_held_for_card(self, card_id: str) -> int:
         """Held tasks addressed to `card_id`, for the "held for review" count. No bodies."""

@@ -83,7 +83,12 @@ def build_parser() -> argparse.ArgumentParser:
         ("release", "release one held task to SUBMITTED after a typed phrase"),
         ("deny", "reject one held task (reason denied_by_human) after a typed phrase"),
     ):
-        review_sub.add_parser(name, allow_abbrev=False, help=text).add_argument("task_id")
+        review_cmd = review_sub.add_parser(name, allow_abbrev=False, help=text)
+        review_cmd.add_argument("task_id")
+        if name == "show":
+            review_cmd.add_argument(
+                "--all", action="store_true", help="show the whole history, the messages released earlier marked as such"
+            )
 
     # -- status, card check, stubs ----------------------------------------------------------
     as_json(add("status", help="sessions, listeners, pending, wake budgets, stale offers, schema"))
@@ -220,7 +225,8 @@ class _Cli:
 
     def _review_show(self, a: argparse.Namespace) -> int:
         require_real_terminal(self.terminal, self.environ, "review show")
-        result = self.client.call("review.show", {"task_id": a.task_id})
+        args = {"task_id": a.task_id, **({"all": True} if a.all else {})}
+        result = self.client.call("review.show", args)
         render.review_show(self.out, result)
         return 0
 
@@ -229,6 +235,9 @@ class _Cli:
         # What the human is about to decide on: peer, card and size, never the body.
         held = self.client.call("review.show", {"task_id": a.task_id})
         print(f"task {render.clean(held['task_id'])} from {render.clean(held['peer'])} to {render.clean(held.get('card') or '-')}, {held['size_bytes']} bytes", file=self.out)
+        if action == "release":
+            for line in render.rehold_notice(held):
+                print(line, file=self.out)
         phrase = phrase_for(action, a.task_id)
         if not confirm(self.terminal, f"Type '{phrase}' to {action} this task: ", phrase):
             return self.fail(f"the phrase did not match; nothing was {done}")

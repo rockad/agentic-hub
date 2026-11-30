@@ -116,14 +116,23 @@ def test_every_from_to_actor_triple_against_the_real_state_machine(config):
     outcomes = run(go())
     allowed = invalid = 0
     for frm, to, actor, ok, final, v_after, v_before, rows in outcomes:
-        assert ok == is_allowed(frm, to, actor), (frm, to, actor)
+        # The three rows into QUARANTINED (M1) belong to `_follow_up` alone: the generic `_transition`
+        # refuses them, because it would write `coord.hold` without the index hold, the expiry or the
+        # `hold_entered` audit row, and the task would look held while still being offered.
+        assert ok == (is_allowed(frm, to, actor) and to is not State.QUARANTINED), (frm, to, actor)
         if ok:
             allowed += 1
             assert final is to and rows == 1
         else:
             invalid += 1
             assert final is frm and v_after == v_before and rows == 0, (frm, to, actor)
-    assert allowed == len(TRANSITIONS) == 24 and invalid == 256 - 24
+    follow_up_only = {t for t in TRANSITIONS if t[1] is State.QUARANTINED}
+    assert follow_up_only == {  # pinned: still in the table, reached only through `_follow_up`
+        (State.SUBMITTED, State.QUARANTINED, Actor.ORIGINATOR),
+        (State.WORKING, State.QUARANTINED, Actor.ORIGINATOR),
+        (State.INPUT_REQUIRED, State.QUARANTINED, Actor.ORIGINATOR),
+    }
+    assert allowed == len(TRANSITIONS) - len(follow_up_only) == 21 and invalid == 256 - 21
 
 
 @pytest.mark.parametrize("terminal", sorted(TERMINAL, key=lambda s: s.value))

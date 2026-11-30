@@ -276,12 +276,13 @@ docker compose exec -T coordination a2a-coord key revoke <key id>
 Tasks from a `remote-peer` key are held for a human. They never reach a session until you release them, one task at a time, on a terminal. There is no batch form, no `--yes` and no "release all"; the only automatic exit from a held state is expiry to `REJECTED` after 72 hours (`A2A_QUARANTINE_TTL_H`, fixed at that default in the shipped stack, section 2).
 
 ```sh
-docker compose exec -T coordination a2a-coord review            # list: id, peer, card, received, size; no body
-docker compose exec -it coordination a2a-coord review show <task id>      # the body, inside an untrusted-data frame
+docker compose exec -T coordination a2a-coord review            # list: id, peer, card, held since, size, RE-HELD note; no body
+docker compose exec -it coordination a2a-coord review show <task id>      # the body, inside an untrusted-data frame (--all: earlier released messages too)
 docker compose exec -it coordination a2a-coord review release <task id>   # type: release <last 6 characters of the task id>
 docker compose exec -it coordination a2a-coord review deny <task id>      # type: deny <last 6 characters of the task id>
 ```
 
+- A task that shows `RE-HELD` was released before and its peer then sent more: `show` displays only the new messages and says how many earlier ones are hidden; run `show <task id> --all` to read them in order (the released ones are marked) before you decide, and `release` repeats the new-message count before it asks for the phrase.
 - The confirmation is read from `/dev/tty`, not stdin. A wrong phrase leaves the task held. `deny` rejects with the reason `denied_by_human`; `release` moves it to `SUBMITTED` for the recipient session.
 - `show`, `release` and `deny` refuse without a terminal, and while an agent-session variable (`CLAUDE*`, `ANTIGRAVITY*`, `AGY_*`, `CI`) is set. This is friction against accidents and scripted calls, not proof of a human.
 - **Releasing does not approve the content.** The recipient session still decides what to do with the text, which stays framed as untrusted data. Read the body before you release.

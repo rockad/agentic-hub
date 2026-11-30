@@ -83,14 +83,8 @@ esac
 
 URL=${A2A_SERVER_URL:-http://127.0.0.1:8120}
 URL=${URL%/}
-# only http(s) and plain URL characters, so a value can never turn into a curl option
-case $URL in
-  http://* | https://*) ;;
-  *) exit 0 ;;
-esac
-case $URL in
-  *[!A-Za-z0-9._~:/@%-]*) exit 0 ;;
-esac
+# The URL is checked once the log exists (below, a2a-lib.sh a2a_url_check): plain http URL characters
+# only, and plain http only to a loopback host, so the bearer key is never sent in cleartext elsewhere.
 ROUND=$(num "${A2A_ROUND_S:-}" 900 1 900)
 MAXS=$(num "${A2A_LISTEN_MAX_S:-}" 43200 1 604800)
 POLL=$(num "${A2A_POLL_S:-}" 1 1 60)
@@ -114,6 +108,18 @@ log() { # one line, no server body, ever; the log is capped at 256 KiB
   if [ -f "$LOG" ] && [ "$(wc -c < "$LOG" 2> /dev/null || echo 0)" -gt 262144 ]; then ( : > "$LOG" ) 2> /dev/null; fi
   printf '%s pid=%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$$" "$*" >> "$LOG" 2> /dev/null
 }
+
+# One constant line when the settings file was not trusted (a2a-lib.sh, S3-SEC m3): never a path or a value.
+[ -z "${A2A_CFG_NOTE:-}" ] || log "$A2A_CFG_NOTE"
+# The bearer key goes to this URL: plain http only to a loopback host (a2a_url_check, S3-SEC m3). A missing
+# lib leaves the function undefined (status 127), which refuses too. The URL itself is never logged.
+a2a_url_check "$URL"
+case $? in
+  0) ;;
+  1) log "refused: A2A_SERVER_URL is not a plain http(s) URL, exit 0"; exit 0 ;;
+  2) log "refused: A2A_SERVER_URL is plain http to a host that is not loopback, exit 0"; exit 0 ;;
+  *) log "refused: the URL rule is not available, exit 0"; exit 0 ;;
+esac
 
 # ---- owner process -----------------------------------------------------------------------------
 

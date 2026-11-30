@@ -21,17 +21,37 @@
 #   - A value with a control character, or longer than 512 bytes, is dropped: the name stays unset.
 #   - An environment variable that is already set and not empty wins over the file.
 #   - A missing or unreadable file is ignored, silently.
+#   - A file that cannot be trusted is ignored too (S3-SEC m3): one that the user does not own, one
+#     whose mode has a group or other write bit, and a symlink whose TARGET is either (`test -O` and
+#     `find -L` look through the link). A permission slip on this file would otherwise let another
+#     account change A2A_SERVER_URL and collect the bearer key. The function then sets the constant
+#     A2A_CFG_NOTE (never a path or a value) for a script that has a log to write it to; the other
+#     scripts stay silent. The mode check is a positive one (`find ... -print` must name the file), so
+#     a missing or failing `find` means "not trusted", never "trusted".
 #
 # The function prints nothing, changes no shell option, leaves no variable behind except the names
-# above (its own are prefixed `a2a_cfg_` and unset at the end), and returns 0 whatever happens. It
-# starts no process: the common path is shell built-ins only. The names are set, not exported.
+# above and A2A_CFG_NOTE (its own are prefixed `a2a_cfg_` and unset at the end), and returns 0 whatever
+# happens. The names are set, not exported. A file that exists is checked with one `find`; with no
+# file the function starts no process.
 
 a2a_load_config() {
   a2a_cfg_file=${A2A_SETTINGS_FILE:-${XDG_CONFIG_HOME:-${HOME:-/nonexistent}/.config}/a2a-coord/settings}
+  A2A_CFG_NOTE=
+  a2a_cfg_ok=0
   # -O: a file the user does not own is not trusted (another local user could point the hooks at
-  # their own listener and collect the bearer key); the mode is `a2a-doctor`s to report.
+  # their own listener and collect the bearer key).
   # shellcheck disable=SC3067 # -O is not in POSIX, but dash, bash and busybox all have it
-  if [ -f "$a2a_cfg_file" ] && [ -r "$a2a_cfg_file" ] && [ -O "$a2a_cfg_file" ]; then
+  if [ -f "$a2a_cfg_file" ] && [ -r "$a2a_cfg_file" ]; then
+    # shellcheck disable=SC3067
+    if [ -O "$a2a_cfg_file" ] &&
+      [ -n "$(find -L "$a2a_cfg_file" -maxdepth 0 ! -perm -020 ! -perm -002 -print 2>/dev/null)" ]; then
+      a2a_cfg_ok=1
+    else
+      # shellcheck disable=SC2034 # read by the scripts that source this library
+      A2A_CFG_NOTE="settings file ignored: group or other can write it, or it is not the user's own file"
+    fi
+  fi
+  if [ "$a2a_cfg_ok" = 1 ]; then
     a2a_cfg_cr=$(printf '\r')
     # The redirection comes after `2>/dev/null` so that a failed open prints nothing either.
     while IFS= read -r a2a_cfg_line || [ -n "$a2a_cfg_line" ]; do
@@ -70,8 +90,73 @@ a2a_load_config() {
       esac
     done 2>/dev/null < "$a2a_cfg_file"
   fi
-  unset a2a_cfg_file a2a_cfg_cr a2a_cfg_line a2a_cfg_name a2a_cfg_val
+  unset a2a_cfg_file a2a_cfg_ok a2a_cfg_cr a2a_cfg_line a2a_cfg_name a2a_cfg_val
   return 0
+}
+
+# The server URL rule (S3-SEC m3), one place for every hook script and the doctor:
+#
+#   a2a_url_check <url>     the URL as the caller holds it, trailing slash already dropped
+#
+# Returns 0 when the bearer key may be sent to it, 1 when it is not a plain http(s) URL (the old
+# rule: `http://` or `https://` followed by something, and only the characters A-Za-z0-9._~:/@%-, so a
+# value can never turn into a curl option), 2 when it is `http://` to a host that is not loopback.
+# Plain http is for the documented dev case only: the authority must be exactly 127.0.0.1, localhost
+# or [::1], with an optional :port of 1 to 5 digits. Any other host (a name, an address, a
+# userinfo@host that merely starts with one of these) must be https://. `[::1]` is the one place the
+# brackets are accepted, in either scheme; a bracket anywhere else is a bad shape. The function
+# prints nothing, starts no process and leaves no variable behind.
+a2a_url_check() {
+  case $1 in
+    http://?*) a2a_uc_http=1 ;;
+    https://?*) a2a_uc_http=0 ;;
+    *) return 1 ;;
+  esac
+  a2a_uc_rest=${1#*://}
+  a2a_uc_auth=${a2a_uc_rest%%/*}
+  # host and port of the authority; the one colon-bearing host is the exact literal [::1]
+  a2a_uc_port=
+  a2a_uc_hasport=0
+  case $a2a_uc_auth in
+    '[::1]')
+      a2a_uc_host=$a2a_uc_auth
+      ;;
+    '[::1]:'*)
+      a2a_uc_host='[::1]'
+      a2a_uc_port=${a2a_uc_auth#'[::1]:'}
+      a2a_uc_hasport=1
+      ;;
+    *:*)
+      a2a_uc_host=${a2a_uc_auth%%:*}
+      a2a_uc_port=${a2a_uc_auth#*:}
+      a2a_uc_hasport=1
+      ;;
+    *) a2a_uc_host=$a2a_uc_auth ;;
+  esac
+  # the character rule, with the exact literal [::1] stood in for by a plain word
+  a2a_uc_chk="$a2a_uc_rest"
+  case $a2a_uc_auth in
+    '[::1]' | '[::1]:'*) a2a_uc_chk="ip6loop${a2a_uc_rest#'[::1]'}" ;;
+  esac
+  a2a_uc_rc=0
+  case $a2a_uc_chk in
+    *[!A-Za-z0-9._~:/@%-]*) a2a_uc_rc=1 ;;
+  esac
+  a2a_uc_loop=0
+  case $a2a_uc_host in
+    127.0.0.1 | localhost | '[::1]') a2a_uc_loop=1 ;;
+  esac
+  if [ "$a2a_uc_rc" = 0 ] && [ "$a2a_uc_loop" = 1 ] && [ "$a2a_uc_hasport" = 1 ]; then
+    # a loopback host with a colon needs a real port: 1 to 5 digits
+    case $a2a_uc_port in
+      '' | *[!0-9]*) a2a_uc_rc=1 ;;
+      *) [ "${#a2a_uc_port}" -le 5 ] || a2a_uc_rc=1 ;;
+    esac
+  fi
+  if [ "$a2a_uc_rc" = 0 ] && [ "$a2a_uc_http" = 1 ] && [ "$a2a_uc_loop" = 0 ]; then a2a_uc_rc=2; fi
+  set -- "$a2a_uc_rc"
+  unset a2a_uc_http a2a_uc_rest a2a_uc_auth a2a_uc_port a2a_uc_hasport a2a_uc_host a2a_uc_chk a2a_uc_rc a2a_uc_loop
+  return "$1"
 }
 
 # Per-harness key table and resolver helper (Z22, docs/specs/harness-keys.md):

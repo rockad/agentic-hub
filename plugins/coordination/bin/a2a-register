@@ -45,15 +45,11 @@ if [ "${CLAUDE_CODE_SESSION_ATTENDED:-}" = "0" ] && [ "${A2A_LISTEN_BACKGROUND:-
 
 URL=${A2A_SERVER_URL:-http://127.0.0.1:8120}
 URL=${URL%/}
-# The URL can come from the settings file now: only http(s) and plain URL characters, as in the agy
-# scripts, so a value can never turn into a curl option (Opus review of PR #102).
-case $URL in
-  http://* | https://*) ;;
-  *) exit 0 ;;
-esac
-case $URL in
-  *[!A-Za-z0-9._~:/@%-]*) exit 0 ;;
-esac
+# The URL can come from the settings file: only http(s) and plain URL characters (so a value can never
+# turn into a curl option, Opus review of PR #102), and plain http only to a loopback host (a2a-lib.sh
+# a2a_url_check, S3-SEC m3: the bearer key is never sent in cleartext to another host). Refusal is silent.
+# A missing lib leaves the function undefined, which also refuses.
+a2a_url_check "$URL" || exit 0
 STATE=${A2A_STATE_DIR:-${XDG_STATE_HOME:-${HOME:-/nonexistent}/.local/state}/a2a-coord}
 KEYFILE=""
 a2a_resolve_keyfile claude-code && KEYFILE="$A2A_RESOLVED_KEYFILE"

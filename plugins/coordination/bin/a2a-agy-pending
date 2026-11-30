@@ -131,13 +131,9 @@ case $ws in
 esac
 
 command -v curl >/dev/null 2>&1 || nothing
-case $SERVER_URL in
-  http://* | https://*) ;;
-  *) nothing ;;
-esac
-case $SERVER_URL in
-  *[!A-Za-z0-9._~:/@%-]*) nothing ;;
-esac
+# Plain http URL characters only, and plain http only to a loopback host (a2a-lib.sh a2a_url_check,
+# S3-SEC m3); a missing lib leaves the function undefined, which refuses too.
+a2a_url_check "$SERVER_URL" || nothing
 
 [ -r "$KEY_FILE" ] || nothing
 key=$(head -c 65536 "$KEY_FILE" 2>/dev/null | tr '\n' ' ' | grep -o 'a2ak_[A-Za-z0-9_-]*' | head -n 1)

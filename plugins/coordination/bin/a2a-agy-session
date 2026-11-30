@@ -123,13 +123,9 @@ case $ws in
 esac
 
 command -v curl >/dev/null 2>&1 || silent
-case $SERVER_URL in
-  http://* | https://*) ;;
-  *) silent ;;
-esac
-case $SERVER_URL in
-  *[!A-Za-z0-9._~:/@%-]*) silent ;;
-esac
+# Plain http URL characters only, and plain http only to a loopback host (a2a-lib.sh a2a_url_check,
+# S3-SEC m3); a missing lib leaves the function undefined, which refuses too.
+a2a_url_check "$SERVER_URL" || silent
 
 # The card: harness@machine, the grammar of server-api.md 5.1.
 card=${A2A_AGY_CARD:-}

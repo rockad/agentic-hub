@@ -277,9 +277,17 @@ def build_server_app(
     cards = load_cards_or_empty(config.cards_file)
     a2a = build_a2a(config, service, task_store, directory, engine, clock, registry=cards, listeners=table)
     keys = SqlKeyAdminStore(engine)  # the S1-AUTH store, plus list and rotate for the admin commands
+    # What `expose check` measures (m2) is what is built here, so each is one variable that goes to BOTH the
+    # thing that uses it and the check. None is "not installed", and the check then FAILs, as it should at
+    # s1: the per-key limiter (S3-LIMITS), the handle guess counter and the 8121 listener (S2-LISTEN) are not
+    # built. Whoever installs one passes the real object or bind here, and the item flips by itself.
+    rate_limiter: RateLimiter | None = None
+    guess_counter: object | None = None
+    public_listener_bind: Callable[[], str | None] | None = None
     admin = build_admin(
         config, clock, engine, service, task_store, audit, directory, cards,
         keys=keys, mcp=mcp, listener_count=table.count,
+        rate_limiter=rate_limiter, guess_counter=guess_counter, public_listener_bind=public_listener_bind,
     )  # fmt: skip
     # The two hand-overs to S1-WAKE (admin.md section 6, identity.md section 6): a revoked key's
     # parked listeners are answered `403`, an ended session's `410`.
@@ -331,6 +339,7 @@ def build_server_app(
         admin=admin,
         identity=identity,  # the service the `/mcp` tools use, so the routes and the tools share one registry
         wake=wake,
+        rate_limiter=rate_limiter,
         lifespan=lifespan,
     )
     app.state.engine = engine  # so a test that does not run the lifespan can dispose it

@@ -12,9 +12,12 @@ from coordination.admin.ops import AdminOps
 from coordination.admin.protocol import AdminError
 from coordination.admin.status import StatusAdmin
 from coordination.admin.keystore import KeyAdminStore
-from coordination.a2a.cards import CardRegistry
+from coordination.a2a.cards import CardDefinition, CardRegistry
 from coordination.clock import Clock
 from coordination.config import Config
+
+
+PROBE_CARDS = CardRegistry({"claude-code@box": CardDefinition("claude-code@box")})
 
 
 class FakeClock(Clock):
@@ -46,6 +49,22 @@ class FakeEngine:
         return FakeConnection()
 
 
+class HeldProbe:
+    """The service's probe, answering that a remote first message lands held."""
+
+    async def probe_remote_quarantine(self, card_id: str) -> bool:
+        return True
+
+
+#: everything the three measured items read, installed (m2); `test_expose_check_measured.py` flips each
+WIRED = dict(
+    quarantine_probe=HeldProbe(),
+    rate_limiter=object(),
+    guess_counter=object(),
+    public_listener_bind=lambda: "127.0.0.1:8121",
+)
+
+
 def test_expose_check_pre_flip_s2_passes_without_public_host_or_pepper(tmp_path):
     async def go():
         last_ok = tmp_path / "last_ok"
@@ -58,16 +77,15 @@ def test_expose_check_pre_flip_s2_passes_without_public_host_or_pepper(tmp_path)
             allowed_hosts=("127.0.0.1:8120", "box.tail1234.ts.net"),
             key_pepper="",
             dump_last_ok_file=str(last_ok),
+            public_listener_enabled=True,
         )
         status_admin = StatusAdmin(
             config,
             FakeClock(now),
             FakeEngine(),
             FakeKeyAdminStore(),
-            CardRegistry({}),
-            remote_quarantine_enforced=True,
-            rate_limits_and_guess_counter_enabled=True,
-            public_listener_loopback_bound=True,
+            PROBE_CARDS,
+            **WIRED,
         )
         res = await status_admin.expose_check()
 
@@ -95,16 +113,15 @@ def test_expose_check_s3_all_pass(tmp_path):
             allowed_hosts=("a2a.example.org", "127.0.0.1:8120"),
             key_pepper="secret-pepper",
             dump_last_ok_file=str(last_ok),
+            public_listener_enabled=True,
         )
         status_admin = StatusAdmin(
             config,
             FakeClock(now),
             FakeEngine(),
             FakeKeyAdminStore(),
-            CardRegistry({}),
-            remote_quarantine_enforced=True,
-            rate_limits_and_guess_counter_enabled=True,
-            public_listener_loopback_bound=True,
+            PROBE_CARDS,
+            **WIRED,
         )
         res = await status_admin.expose_check()
 
@@ -130,6 +147,7 @@ def test_expose_check_fails_closed_on_missing_x5_flags_and_36h_boundary(tmp_path
             allowed_hosts=("127.0.0.1:8120", "*"),
             key_pepper="secret-pepper",
             dump_last_ok_file=str(last_ok),
+            public_listener_enabled=True,
         )
         status_admin = StatusAdmin(config, FakeClock(now), FakeEngine(), FakeKeyAdminStore(), CardRegistry({}))
         res = await status_admin.expose_check()
@@ -159,16 +177,15 @@ def test_expose_check_sanitizes_hosts_in_details_and_problems(tmp_path):
             allowed_hosts=("other\x1b[31m.example.org\u202e",),
             key_pepper="",
             dump_last_ok_file=str(last_ok),
+            public_listener_enabled=True,
         )
         status_admin = StatusAdmin(
             config,
             FakeClock(now),
             FakeEngine(),
             FakeKeyAdminStore(),
-            CardRegistry({}),
-            remote_quarantine_enforced=True,
-            rate_limits_and_guess_counter_enabled=True,
-            public_listener_loopback_bound=True,
+            PROBE_CARDS,
+            **WIRED,
         )
         res = await status_admin.expose_check()
         assert res["ok"] is False

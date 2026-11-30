@@ -40,10 +40,18 @@ def build_admin(
     keys: KeyAdminStore | None = None,
     mcp: McpEndpoint | None = None,
     listener_count: Callable[[], int] | None = None,
+    rate_limiter: object | None = None,
+    guess_counter: object | None = None,
+    public_listener_bind: Callable[[], str | None] | None = None,
 ) -> AdminServer:
     """The admin socket for one server process. Revoking a key drops its MCP sessions (S1-MCP's
     `McpSessions.drop_key`); the parked-listener hook is registered by S1-WAKE on
-    `server.hooks`. `listener_count` is likewise WAKE's, for `status`."""
+    `server.hooks`. `listener_count` is likewise WAKE's, for `status`.
+
+    `expose check` measures what it is given (m2): `service` is its quarantine probe, and
+    `rate_limiter`, `guess_counter` and `public_listener_bind` are the objects the server was built
+    with, the SAME ones the middleware and the listener use. `None` means not installed, which the
+    check reports as FAIL; there is no value that makes an item pass by itself."""
     keys = keys if keys is not None else SqlKeyAdminStore(engine)
     hooks = RevokeHooks()
     if mcp is not None:
@@ -58,6 +66,10 @@ def build_admin(
         registry,
         mcp_session_count=(lambda: len(mcp.sessions)) if mcp is not None else None,
         listener_count=listener_count,
+        quarantine_probe=service,
+        rate_limiter=rate_limiter,
+        guess_counter=guess_counter,
+        public_listener_bind=public_listener_bind,
     )
     return AdminServer(config.admin_socket, AdminOps(key_admin, review, status), hooks)
 

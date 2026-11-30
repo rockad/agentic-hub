@@ -31,9 +31,10 @@ no longer in the file, a defined card with no live session).
 
 from __future__ import annotations
 
+import ipaddress
 from collections.abc import Callable
 from datetime import timedelta
-from typing import Any
+from typing import Any, Protocol
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -59,6 +60,12 @@ STALE_OFFER_LIST = 20
 WAKE_WINDOW = timedelta(hours=1)
 
 
+class QuarantineProbe(Protocol):
+    """What `expose check` asks the service: does a remote peer's first message to this card land held?"""
+
+    async def probe_remote_quarantine(self, card_id: str) -> bool: ...
+
+
 class StatusAdmin:
     def __init__(
         self,
@@ -70,9 +77,10 @@ class StatusAdmin:
         *,
         mcp_session_count: Callable[[], int] | None = None,
         listener_count: Callable[[], int] | None = None,
-        remote_quarantine_enforced: bool = True,
-        rate_limits_and_guess_counter_enabled: bool = False,
-        public_listener_loopback_bound: bool = False,
+        quarantine_probe: QuarantineProbe | None = None,
+        rate_limiter: object | None = None,
+        guess_counter: object | None = None,
+        public_listener_bind: Callable[[], str | None] | None = None,
     ) -> None:
         self._config = config
         self._clock = clock
@@ -81,9 +89,10 @@ class StatusAdmin:
         self._registry = registry
         self._mcp_session_count = mcp_session_count
         self._listener_count = listener_count
-        self._remote_quarantine_enforced = remote_quarantine_enforced
-        self._rate_limits_and_guess_counter_enabled = rate_limits_and_guess_counter_enabled
-        self._public_listener_loopback_bound = public_listener_loopback_bound
+        self._quarantine_probe = quarantine_probe
+        self._rate_limiter = rate_limiter
+        self._guess_counter = guess_counter
+        self._public_listener_bind = public_listener_bind
 
     # -- status -----------------------------------------------------------------------------
 
@@ -346,41 +355,44 @@ class StatusAdmin:
         elif config.exposure_stage == "s3" and pub_host is None:
             problems.append("public hostname could not be determined from A2A_PUBLIC_URL")
 
+        # The next three items are measured (m2, 2026-11-29 review): each reads the object the server was
+        # built with, and an input that was never wired is a FAIL, never a default PASS.
+        quarantine_ok, quarantine_detail = await self._measure_quarantine()
         checks.append({
             "item": "remote_quarantine",
-            "status": "pass" if self._remote_quarantine_enforced else "fail",
-            "detail": (
-                "remote-peer quarantine enforced"
-                if self._remote_quarantine_enforced
-                else "quarantine is not enforced for remote-peer keys"
-            ),
+            "status": "pass" if quarantine_ok else "fail",
+            "detail": quarantine_detail,
         })
-        if not self._remote_quarantine_enforced:
-            problems.append("quarantine is not enforced for remote-peer keys")
+        if not quarantine_ok:
+            problems.append(quarantine_detail)
 
+        missing = [
+            name
+            for name, installed in (("rate limiter", self._rate_limiter), ("handle guess counter", self._guess_counter))
+            if installed is None
+        ]
+        limits_ok = not missing
+        limits_detail = (
+            "per-key rate limiter and handle guess counter installed"
+            if limits_ok
+            else f"per-key rate limits and handle guess counter are not enabled (not installed: {', '.join(missing)})"
+        )
         checks.append({
             "item": "rate_limits_and_guess_counter",
-            "status": "pass" if self._rate_limits_and_guess_counter_enabled else "fail",
-            "detail": (
-                "per-key rate limits and handle guess counter enabled"
-                if self._rate_limits_and_guess_counter_enabled
-                else "per-key rate limits and handle guess counter are not enabled"
-            ),
+            "status": "pass" if limits_ok else "fail",
+            "detail": limits_detail,
         })
-        if not self._rate_limits_and_guess_counter_enabled:
-            problems.append("per-key rate limits and handle guess counter are not enabled")
+        if not limits_ok:
+            problems.append(limits_detail)
 
+        listener_ok, listener_detail = self._measure_public_listener()
         checks.append({
             "item": "public_listener_loopback",
-            "status": "pass" if self._public_listener_loopback_bound else "fail",
-            "detail": (
-                "port 8121 bound to host loopback"
-                if self._public_listener_loopback_bound
-                else "port 8121 public listener is not bound to host loopback"
-            ),
+            "status": "pass" if listener_ok else "fail",
+            "detail": listener_detail,
         })
-        if not self._public_listener_loopback_bound:
-            problems.append("port 8121 public listener is not bound to host loopback")
+        if not listener_ok:
+            problems.append(listener_detail)
 
         age = dump_age_h(config.dump_last_ok_file, now)
         backup_fresh = age is not None and age < 36.0
@@ -412,6 +424,48 @@ class StatusAdmin:
             "manual": manual,
             "problems": problems,
         }
+
+
+    async def _measure_quarantine(self) -> tuple[bool, str]:
+        """The live probe of the service's remote admission, on the first card the cards file defines."""
+        if self._quarantine_probe is None:
+            return False, "quarantine is not verified: no admission probe is wired"
+        card_ids = self._registry.ids()
+        if not card_ids:
+            return False, "quarantine is not verified: the cards file defines no card to probe"
+        try:
+            held = await self._quarantine_probe.probe_remote_quarantine(card_ids[0])
+        except Exception:  # a probe that cannot run is an unmet condition, not a crash of the report
+            return False, "quarantine is not verified: the admission probe failed"
+        if held:
+            return True, "remote-peer quarantine enforced (live admission probe)"
+        return False, "quarantine is not enforced for remote-peer keys (live admission probe)"
+
+    def _measure_public_listener(self) -> tuple[bool, str]:
+        """The setting is on and a listener reports a loopback bind."""
+        if not self._config.public_listener_enabled:
+            return False, "port 8121 public listener is not enabled (A2A_PUBLIC_LISTEN)"
+        bind = self._public_listener_bind() if self._public_listener_bind is not None else None
+        if bind is None:
+            return False, "port 8121 public listener is not running in this process"
+        if _is_loopback_bind(bind):
+            return True, f"public listener bound to loopback ({sanitize_preview(bind)})"
+        return False, f"port 8121 public listener is not bound to loopback ({sanitize_preview(bind)})"
+
+
+def _is_loopback_bind(bind: str) -> bool:
+    """`host:port`, `[v6]:port` or a bare host; True for `localhost` and any loopback address."""
+    host = bind.strip()
+    if host.startswith("["):
+        host = host[1:].split("]", 1)[0]
+    elif host.count(":") == 1:
+        host = host.rsplit(":", 1)[0]
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def _card_problems(card: pb.AgentCard, card_id: str, config: Config, sentence: str) -> list[str]:

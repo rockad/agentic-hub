@@ -380,9 +380,29 @@ def make_server(app: Starlette, uvicorn_config):
     return WakeShutdownServer(uvicorn_config)
 
 
-def main() -> None:
+def uvicorn_config(app: Starlette, config: Config, host: str, port: int):  # type: ignore[no-untyped-def]
+    """The uvicorn config `main` serves with. `proxy_headers` is OFF unless `A2A_TRUSTED_PROXY_IPS` names
+    peers, and then only those peers are believed (m6, 2026-11-29 review). uvicorn's own default trusts
+    `X-Forwarded-For` from 127.0.0.1, so any loopback request could choose the client address that
+    `scope["client"]` carries to the rate limit, the audit actor and the trusted-peer check. The variable
+    keeps its documented meaning ("peers whose `X-Forwarded-*` headers are honoured"); this does not widen it.
+    `log_config=None`: uvicorn's loggers propagate to the redacting JSON handler set up in `main`."""
     import uvicorn
 
+    trusted = config.trusted_proxy_ips
+    return uvicorn.Config(
+        app,
+        host=host,
+        port=port,
+        workers=WORKERS,
+        log_level=config.log_level,
+        log_config=None,
+        proxy_headers=bool(trusted),
+        forwarded_allow_ips=",".join(trusted) if trusted else None,
+    )
+
+
+def main() -> None:
     from coordination.auth.startup import startup_check
 
     # Spec 1.6: every start-up condition, then S1-PG's database check (which also runs the
@@ -396,7 +416,7 @@ def main() -> None:
     # wake listeners (S1-WAKE).
     server = make_server(
         app,
-        uvicorn.Config(app, host=host, port=port, workers=WORKERS, log_level=config.log_level, log_config=None),
+        uvicorn_config(app, config, host, port),
     )
     server.run()
     if not server.started:

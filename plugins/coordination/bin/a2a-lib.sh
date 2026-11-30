@@ -159,6 +159,27 @@ a2a_url_check() {
   return "$1"
 }
 
+# The state directory rule (S3-SEC m4), for the scripts that keep markers and temp files in it:
+#
+#   a2a_state_dir <dir>
+#
+# Makes <dir> (created with umask 077, so a new one is 0700) and returns 0 only when it is a real
+# directory, not a symlink, owned by this user, and mode exactly 0700. An own directory that is looser
+# (one the user made by hand, 0755 or 0775) is tightened with chmod 700 and checked again; a symlink,
+# a directory of another user or one that cannot be made 0700 returns 1 and nothing is written there.
+# The temp files of a run are never named here: a caller makes its own with `mktemp -d` inside it.
+# Prints nothing, leaves no variable behind.
+a2a_state_dir() {
+  [ -n "$1" ] || return 1
+  [ ! -L "$1" ] || return 1
+  (umask 077 && mkdir -p "$1") 2>/dev/null || return 1
+  # shellcheck disable=SC3067 # -O is not in POSIX, but dash, bash and busybox all have it
+  [ ! -L "$1" ] && [ -d "$1" ] && [ -w "$1" ] && [ -O "$1" ] || return 1
+  [ -z "$(find "$1" -maxdepth 0 -type d -perm 0700 -print 2>/dev/null)" ] || return 0
+  chmod 700 "$1" 2>/dev/null || return 1
+  [ -n "$(find "$1" -maxdepth 0 -type d -perm 0700 -print 2>/dev/null)" ]
+}
+
 # Per-harness key table and resolver helper (Z22, docs/specs/harness-keys.md):
 # | Harness id   | Card prefix      | Canonical key file                   | Settings override | One-release fallback source              |
 # | claude-code  | claude-code@     | $CFGDIR/keys/claude-code.key         | A2A_KEY_FILE      | $CFGDIR/api-key                          |

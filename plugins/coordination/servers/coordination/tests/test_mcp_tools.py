@@ -736,6 +736,57 @@ def test_wait_on_watched_tasks_returns_when_one_changes_state(env):
     assert task["messages"][-1]["parts"][0]["text"] == "all done" and result.data["untrusted"] is True
 
 
+def _agy_sends_to_claude(env, text: str):
+    async def send() -> None:
+        message = pb.Message(message_id=str(uuid.uuid4()), role=pb.Role.ROLE_USER)
+        message.parts.add(text=text)
+        await env.service.send_message(local_caller(CARD_AGY, handle=H_AGY), CARD_CLAUDE, message, metadata={"coord": {"to": H_CLAUDE}})
+
+    return send
+
+
+def test_a_wait_that_holds_a_changed_watched_task_and_a_local_inbox_item_stays_strict(env):
+    """`incoming=not extra_tasks` (review of PR #142, minor 4): a changed watched task is the caller's own sent
+    task, so the frame that mixes it with a local inbox item must carry the strict notice. A build that hard-codes
+    `incoming=True` in `_inbox_frame` fails here."""
+    c = bound(env)
+    env.add_session(H_AGY)
+    tid = c.call(env.keys.claude, "a2a_send", {"to": H_AGY, "text": "x"}).data["task_id"]
+    fired = []
+    send_new = _agy_sends_to_claude(env, "a new local request")
+
+    async def both(now: float) -> None:
+        if now >= 2 and not fired:
+            fired.append(1)
+            await env.service.respond(local_caller(CARD_AGY, handle=H_AGY), tid, "completed", text="all done")
+            await send_new()
+
+    env.on_sleep.append(both)
+    result = c.call(env.keys.claude, "a2a_wait", {"timeout_seconds": 30, "task_ids": [tid]})
+    texts = [t["messages"][-1]["parts"][0]["text"] for t in result.tasks]
+    assert "all done" in texts and "a new local request" in texts, texts  # the changed task and the inbox item
+    assert {t["origin"]["kind"] for t in result.tasks} == {"local"}
+    assert result.data["notice"] == F.UNTRUSTED_NOTICE
+
+
+def test_a_wait_whose_watched_task_did_not_change_still_carries_the_accept_notice_for_an_inbox_item(env):
+    c = bound(env)
+    env.add_session(H_AGY)
+    tid = c.call(env.keys.claude, "a2a_send", {"to": H_AGY, "text": "x"}).data["task_id"]
+    fired = []
+    send_new = _agy_sends_to_claude(env, "a new local request")
+
+    async def one(now: float) -> None:
+        if now >= 2 and not fired:
+            fired.append(1)
+            await send_new()
+
+    env.on_sleep.append(one)
+    result = c.call(env.keys.claude, "a2a_wait", {"timeout_seconds": 30, "task_ids": [tid]})
+    assert [t["messages"][-1]["parts"][0]["text"] for t in result.tasks] == ["a new local request"]
+    assert result.data["notice"] == F.LOCAL_REQUEST_NOTICE
+
+
 def test_wait_on_an_already_finished_watched_task_returns_at_once_and_unknown_ids_fail(env):
     sender = bound(env)
     env.add_session(H_AGY)

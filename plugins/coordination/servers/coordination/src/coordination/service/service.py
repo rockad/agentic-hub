@@ -82,6 +82,7 @@ from coordination.service.states import (
 )
 from coordination.service.types import (
     CARD_RE,
+    CONTEXT_ID_RE,
     HANDLE_RE,
     Caller,
     InboxItem,
@@ -218,6 +219,12 @@ class CoordinationService:
             raise InvalidParams("a client message has role ROLE_USER")
         if not message.message_id or len(message.message_id) > MAX_MESSAGE_ID:
             raise InvalidParams("message_id is required")
+        # Client-chosen and shown to models and humans: the charset and the 36-character column limit (m1).
+        # The value is never echoed in the refusal.
+        if message.context_id and not CONTEXT_ID_RE.fullmatch(message.context_id):
+            raise InvalidParams(
+                "context_id must be 1 to 36 characters: letters, digits and _ . : -, starting with a letter or digit"
+            )
         if not 1 <= len(message.parts) <= MAX_PARTS:
             raise InvalidParams(f"a message has 1 to {MAX_PARTS} parts")
         for part in message.parts:

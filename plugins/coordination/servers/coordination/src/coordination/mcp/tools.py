@@ -46,6 +46,7 @@ from coordination.mcp.frame import (
     MAX_PART_BYTES,
     UNTRUSTED_NOTICE,
     build_frame,
+    context_id_of,
     render_text,
     task_to_dict,
 )
@@ -63,7 +64,7 @@ from coordination.mcp.sessions import (
 from coordination.service import Caller, CoordinationService, ListenerView, NoListeners, SentResult
 from coordination.service import coord as C
 from coordination.service.errors import ServiceError
-from coordination.service.types import CARD_RE, HANDLE_RE, card_of
+from coordination.service.types import CARD_RE, HANDLE_RE, MAX_CONTEXT_ID, card_of
 from coordination.text_sanitize import sanitize_preview
 
 log = logging.getLogger("coordination.mcp")
@@ -270,7 +271,11 @@ def catalogue(max_wait_s: int) -> list[ToolSpec]:
                     "text": {"type": "string", "maxLength": 32768},
                     "data": {"type": "object", "description": "Optional structured payload, at most 16 KiB serialised"},
                     "task_id": {"type": "string", "description": "Continue an existing task you can see", "maxLength": 64},
-                    "context_id": {"type": "string", "maxLength": 128},
+                    "context_id": {
+                        "type": "string",
+                        "description": "Optional thread label: letters, digits and _ . : - only, starting with a letter or digit",
+                        "maxLength": MAX_CONTEXT_ID,
+                    },
                     "wait_seconds": {"type": "integer", "minimum": 0, "maximum": max_wait_s, "default": 0},
                     "handle": _HANDLE_ARG,
                 },
@@ -775,7 +780,7 @@ class McpTools:
         block = C.coord_get(task)
         out: dict[str, Any] = {
             "task_id": task.id,
-            "context_id": task.context_id,
+            "context_id": context_id_of(task),
             "state": pb.TaskState.Name(task.status.state),
             "delivery": block.get("delivery"),
             "recipient_listening": bool(block.get("recipientListening", False)),
@@ -796,7 +801,7 @@ class McpTools:
         return ok(
             {
                 "task_id": task.id,
-                "context_id": task.context_id,
+                "context_id": context_id_of(task),
                 "state": pb.TaskState.Name(task.status.state),
                 "delivery": C.coord_get(task).get("delivery"),
             }

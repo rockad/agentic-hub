@@ -20,6 +20,11 @@ CARD_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}@[a-z0-9][a-z0-9-]{0,31}$")
 HANDLE_RE = re.compile(
     r"^[a-z0-9][a-z0-9-]{0,31}@[a-z0-9][a-z0-9-]{0,31}/[a-z0-9][a-z0-9._-]{0,38}~[0-9a-f]{8}$"
 )
+#: The most a `context_id` may hold: the SDK's `tasks.context_id` column is `String(36)` (a uuid4 is 36).
+MAX_CONTEXT_ID = 36
+#: A client-chosen `context_id` (m1, 2026-11-29 review): the session-id charset capped at the column. Match it
+#: with `fullmatch`; a `$` anchor would let a trailing newline through.
+CONTEXT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,%d}$" % (MAX_CONTEXT_ID - 1))
 
 #: Namespace of the task ids derived for idempotency (see `CoordinationService.send_message`).
 _TASK_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "urn:agentic-hub:coordination:v1:task")

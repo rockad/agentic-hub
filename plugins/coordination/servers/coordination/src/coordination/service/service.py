@@ -97,6 +97,8 @@ from coordination.service.types import (
 )
 from coordination.store.task_store import (
     CoordTaskStore,
+    HeldCap,
+    HeldCapReached,
     IndexConflict,
     IndexEntry,
     IndexRow,
@@ -284,8 +286,12 @@ class CoordinationService:
             expires_at=admission.expires_at,
             next_offer_at=admission.next_offer_at,
         )
+        held_cap = HeldCap(principal, MAX_HELD_PER_PEER) if admission.state is State.QUARANTINED else None
         try:
-            await self._store.create(task, entry, audit_rows=rows)
+            # `held_cap`: the quota is checked again inside the insert, atomically (the count in `_admit_remote` is only the early exit).
+            await self._store.create(task, entry, audit_rows=rows, held_cap=held_cap)
+        except HeldCapReached:
+            raise QuotaExceeded("held-task quota for this peer", HELD_QUOTA_RETRY_AFTER_S) from None
         except TaskExists:  # a concurrent repeat of the same message_id won the insert
             again = await self._store.get(task_id, caller.viewer)
             if again is None:
@@ -379,6 +385,12 @@ class CoordinationService:
             return await self._view(task, index)  # idempotent repeat (also of a follow-up that re-held the task)
         if state in TERMINAL or state is State.QUARANTINED:
             raise UnsupportedOperation("the task is held or finished")
+        if not caller.local and (
+            index.to_card not in caller.cards_allowed or not await self._dir.card_exists(index.to_card or "")
+        ):
+            # Same check and the same constant answer as a new task (X3): a peer whose card grant was removed, or
+            # whose card is gone, adds nothing to its old task. The message is not appended, nothing is held again.
+            raise CardNotAllowed("card not allowed")
         if len(task.history) >= MAX_HISTORY:
             raise InvalidParams(f"a task keeps at most {MAX_HISTORY} messages")
         if not caller.local:
@@ -449,14 +461,19 @@ class CoordinationService:
                 rows.append(self._audit.hold_entered_row(actor=caller.actor, task_id=task.id, origin=caller.origin))
             return rows
 
-        result = await self._guarded_transition(
-            task.id,
-            allowed_from={S.TASK_STATE_SUBMITTED, S.TASK_STATE_WORKING, S.TASK_STATE_INPUT_REQUIRED},
-            mutate=mutate,
-            viewer=caller.viewer,
-            index_update=index_update if (reoffer or rehold) else None,
-            audit=audit,
-        )
+        try:
+            result = await self._guarded_transition(
+                task.id,
+                allowed_from={S.TASK_STATE_SUBMITTED, S.TASK_STATE_WORKING, S.TASK_STATE_INPUT_REQUIRED},
+                mutate=mutate,
+                viewer=caller.viewer,
+                index_update=index_update if (reoffer or rehold) else None,
+                audit=audit,
+                # The check above is only the early exit: this one runs inside the write, under a per-peer lock.
+                held_cap=HeldCap(caller.principal, MAX_HELD_PER_PEER) if rehold else None,
+            )
+        except HeldCapReached:
+            raise QuotaExceeded("held-task quota for this peer", HELD_QUOTA_RETRY_AFTER_S) from None
         fresh = await self._store.get_index(task.id)
         after = logical_state(result.task)
         if after is State.WORKING or (after is State.SUBMITTED and reoffer):
@@ -1057,7 +1074,13 @@ class CoordinationService:
 
         `mutate(task, was)` runs after the state, the status message and the hold marker have been
         set for the new state, with `was` the logical state the task had; it adds the rest.
+
+        Never `to=QUARANTINED` (M1 review, minor 1): putting a task back on hold writes the hold in the
+        task, the index (`hold`, `expires_at`, offers cleared) and a `hold_entered` row together, which
+        only `_follow_up` does. The table of spec 6.2 keeps the three rows; this refuses them.
         """
+        if to is State.QUARANTINED:
+            raise InvalidTransition("a task goes back on hold only by a remote follow-up")
         allowed_raw = {RAW[s] for s in sources(to, actor)}
 
         def do_mutate(task: pb.Task) -> None:
@@ -1068,8 +1091,6 @@ class CoordinationService:
             task.status.ClearField("message")
             if current is State.QUARANTINED:
                 C.coord_set(task, hold=None)
-            if to is State.QUARANTINED:  # only a remote follow-up goes back on hold (M1; `_follow_up` writes its own)
-                C.coord_set(task, hold=HOLD_QUARANTINE)
             mutate(task, current)
 
         def audit(before: pb.Task, after: pb.Task) -> Sequence[AuditRow]:

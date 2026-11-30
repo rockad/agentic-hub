@@ -555,9 +555,19 @@ class CoordTaskStore:
     async def _enforce_held_cap(self, session: AsyncSession, cap: HeldCap | None) -> None:
         """Serialise the writers that add a held task for one principal, then count. The advisory lock
         is transaction-scoped (released at commit or rollback) and is taken before anything is written,
-        so a writer that waits for it sees the earlier writer's committed hold when it counts."""
+        so a writer that waits for it sees the earlier writer's committed hold when it counts (in a
+        READ COMMITTED transaction, pinned below)."""
         if cap is None:
             return
+        # The count must see what the writer before us committed, so this transaction is READ COMMITTED whatever
+        # the database default is: under REPEATABLE READ the snapshot is taken by the lock statement itself, before the
+        # lock is granted, and every waiting writer would count the same stale number (reproduced: 21 to 23 held).
+        # This has to be the first thing the transaction does; SQLAlchemy refuses it otherwise, and the check below
+        # fails closed if the level is still not READ COMMITTED.
+        await session.connection(execution_options={"isolation_level": "READ COMMITTED"})
+        level = (await session.execute(sa.text("SELECT current_setting('transaction_isolation')"))).scalar_one()
+        if level != "read committed":
+            raise RuntimeError(f"the held-task quota needs READ COMMITTED, the transaction is {level}")
         await session.execute(sa.text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": f"held:{cap.principal}"})
         if await self._count_held(session, cap.principal) >= cap.limit:
             raise HeldCapReached(cap.principal)

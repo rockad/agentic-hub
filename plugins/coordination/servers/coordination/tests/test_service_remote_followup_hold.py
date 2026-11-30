@@ -8,6 +8,7 @@ import asyncio
 from datetime import timedelta
 
 import pytest
+import sqlalchemy as sa
 
 from a2a.types import a2a_pb2 as pb
 from conftest import run
@@ -135,7 +136,7 @@ def test_the_re_hold_restarts_the_hold_ttl_in_both_released_states(config, answe
     assert index.expires_at == at + timedelta(hours=ttl_h)
 
 
-async def _peer_at_the_cap_with_released_tasks(env, peer, released: int):
+async def _peer_at_the_cap_with_released_tasks(env, peer, released: int, principal: str = "peer:p"):
     """The peer holds MAX_HELD_PER_PEER - 1 tasks, and `released` other tasks are released (SUBMITTED)."""
     ids = []
     for i in range(released):
@@ -146,7 +147,7 @@ async def _peer_at_the_cap_with_released_tasks(env, peer, released: int):
     for i in range(MAX_HELD_PER_PEER - 1):
         env.clock.advance(seconds=61)
         await env.service.send_message(peer, CARD_A, msg(f"h{i}"), metadata=to_meta(H_A1))
-    assert await env.store.count_held("peer:p") == MAX_HELD_PER_PEER - 1
+    assert await real_count(env, principal) == MAX_HELD_PER_PEER - 1
     return ids
 
 
@@ -227,3 +228,112 @@ def test_a_peer_whose_card_grant_was_removed_cannot_follow_up_its_old_task(confi
     after, index, entered = run(go())
     assert after.status.state == S.TASK_STATE_SUBMITTED and len(after.history) == 1
     assert index.hold is None and len(entered) == 1  # only the first hold
+
+
+# -- the atomic quota under real concurrency (review of PR #143: minors 1, 2 and 4) ----------------------------
+
+
+async def real_count(env, principal: str) -> int:
+    """`count_held` as the class has it, whatever a test did to the instance."""
+    return await type(env.store).count_held(env.store, principal)
+
+
+async def _blind_early_count(env):
+    """The early exit in `send_message` reads the count before any of the racing writers commit, so in a real race
+    every request passes it. Blinding it makes that certain; only the check inside the write is left."""
+
+    async def stale(_principal):
+        return 0
+
+    env.store.count_held = stale
+
+
+async def _race_round(env, n: int) -> None:
+    """One free slot, then 5 follow-ups to released tasks and 4 brand-new sends of one peer at once: exactly one wins."""
+    peer = remote(f"race{n}", (CARD_A,), key_id=f"r{n}234abcd")
+    ids = await _peer_at_the_cap_with_released_tasks(env, peer, 5, principal=f"peer:race{n}")
+    env.clock.advance(seconds=61)
+    requests = [env.service.send_message(peer, CARD_A, _with_task(msg(f"f{i}"), t)) for i, t in enumerate(ids)]
+    requests += [env.service.send_message(peer, CARD_A, msg(f"new{i}"), metadata=to_meta(H_A1)) for i in range(4)]
+    results = await asyncio.gather(*requests, return_exceptions=True)
+    winners = [r for r in results if isinstance(r, pb.Task)]
+    refused = [r for r in results if isinstance(r, QuotaExceeded)]
+    assert len(winners) == 1 and len(refused) == 8, (n, results)
+    assert await real_count(env, f"peer:race{n}") == MAX_HELD_PER_PEER
+    # two first holds per released task are not counted twice: 5 + 19 first holds, plus the one re-hold or new hold
+    entered = [r for r in await env.audit_rows("hold_entered") if r.actor == f"r{n}234abcd"]
+    assert len(entered) == 5 + (MAX_HELD_PER_PEER - 1) + 1, (n, len(entered))
+
+
+def test_a_mixed_race_for_the_last_slot_has_exactly_one_winner_in_every_round(config):
+    """The lock-removal mutant must fail this one: without the advisory lock every writer counts 19 and passes."""
+
+    async def go():
+        async with service_env(config) as env:
+            await env.add_session(H_A1)
+            await _blind_early_count(env)
+            for n in range(3):
+                await _race_round(env, n)
+
+    run(go())
+
+
+def test_the_race_still_has_one_winner_when_the_database_defaults_to_repeatable_read(config, pg_server):
+    """Review of PR #143, minor 2: under REPEATABLE READ the snapshot is taken by the lock statement itself, so a
+    waiting writer counts a stale number. The held-cap transactions pin READ COMMITTED, whatever the default is."""
+    database = config.db_url.rsplit("/", 1)[1]
+    pg_server.psql("postgres", f"ALTER DATABASE \"{database}\" SET default_transaction_isolation = 'repeatable read'")
+
+    async def go():
+        async with service_env(config) as env:  # a new engine: its connections get the new default
+            async with env.engine.connect() as conn:
+                level = (await conn.execute(sa.text("SHOW transaction_isolation"))).scalar_one()
+            assert level == "repeatable read", level  # the setup did what it says
+            await env.add_session(H_A1)
+            await _blind_early_count(env)
+            for n in range(3):
+                await _race_round(env, n)
+
+    run(go())
+
+
+@pytest.mark.parametrize("blind", [False, True], ids=["early_check_live", "early_check_blind_write_check_only"])
+def test_the_same_new_message_sent_several_times_at_once_at_the_last_slot_returns_one_task(config, blind):
+    """Review of PR #143, minor 1: a retry of a NEW task at the last free slot is the task, not a 429. The cap check
+    runs before the insert can meet the primary key, so the refusal branch looks the task up first."""
+
+    async def go():
+        async with service_env(config) as env:
+            await env.add_session(H_A1)
+            peer = remote("p", (CARD_A,))
+            for i in range(MAX_HELD_PER_PEER - 1):
+                env.clock.advance(seconds=61)
+                await env.service.send_message(peer, CARD_A, msg(f"h{i}"), metadata=to_meta(H_A1))
+            if blind:  # every request reaches the write, so the refusal branch of the insert is the one under test
+                await _blind_early_count(env)
+            env.clock.advance(seconds=61)
+            same = msg("the last slot", message_id="m-last")
+            results = await asyncio.gather(*(env.service.send_message(peer, CARD_A, same, metadata=to_meta(H_A1)) for _ in range(3)), return_exceptions=True)
+            after = await env.service.send_message(peer, CARD_A, same, metadata=to_meta(H_A1))  # and once more, later
+            return results, after, await real_count(env, "peer:p"), len(await env.audit_rows("hold_entered"))
+
+    results, after, held, entered = run(go())
+    assert all(isinstance(r, pb.Task) for r in results), results  # no 429 for a repeat
+    assert len({t.id for t in results} | {after.id}) == 1
+    assert held == MAX_HELD_PER_PEER and entered == MAX_HELD_PER_PEER  # one slot taken, one hold row for it
+
+
+def test_a_different_new_message_at_a_full_quota_is_still_refused(config):
+    async def go():
+        async with service_env(config) as env:
+            await env.add_session(H_A1)
+            peer = remote("p", (CARD_A,))
+            for i in range(MAX_HELD_PER_PEER):
+                env.clock.advance(seconds=61)
+                await env.service.send_message(peer, CARD_A, msg(f"h{i}"), metadata=to_meta(H_A1))
+            await _blind_early_count(env)  # reach the write
+            env.clock.advance(seconds=61)
+            with pytest.raises(QuotaExceeded, match="held-task quota"):
+                await env.service.send_message(peer, CARD_A, msg("one too many", message_id="m-over"), metadata=to_meta(H_A1))
+
+    run(go())

@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+import sqlalchemy as sa
 
 from conftest import run
 from coordination.store.task_store import HeldCap, HeldCapReached, TaskNotFound
@@ -91,3 +92,27 @@ def test_the_cap_is_for_a_write_that_adds_a_hold_a_missing_task_is_still_not_fou
                 await store.transition("nope", allowed_from={S.TASK_STATE_WORKING}, mutate=set_state(S.TASK_STATE_INPUT_REQUIRED), held_cap=HeldCap(PEER, 1))
 
     run(go())
+
+
+@pytest.mark.filterwarnings("ignore:Connection is already established")  # SQLAlchemy says it could not pin; our check refuses
+def test_the_cap_check_runs_read_committed_and_fails_closed_otherwise(config, pg_server):
+    """Review of PR #143, minor 2: the level is pinned for the check whatever the database default is, and a
+    transaction that already ran a statement (so it may have a snapshot) cannot be pinned and is refused."""
+    database = config.db_url.rsplit("/", 1)[1]
+    pg_server.psql("postgres", f"ALTER DATABASE \"{database}\" SET default_transaction_isolation = 'repeatable read'")
+
+    async def go():
+        async with migrated_store(config) as store:
+            async with store._maker.begin() as session:  # noqa: SLF001
+                default = (await session.execute(sa.text("SHOW transaction_isolation"))).scalar_one()
+            async with store._maker.begin() as session:  # noqa: SLF001
+                await store._enforce_held_cap(session, HeldCap(PEER, 5))  # noqa: SLF001
+                pinned = (await session.execute(sa.text("SHOW transaction_isolation"))).scalar_one()
+            async with store._maker.begin() as session:  # noqa: SLF001
+                await session.execute(sa.text("SELECT 1"))  # a statement first: the snapshot may exist already
+                with pytest.raises(RuntimeError, match="needs READ COMMITTED"):
+                    await store._enforce_held_cap(session, HeldCap(PEER, 5))  # noqa: SLF001
+            return default, pinned
+
+    default, pinned = run(go())
+    assert default == "repeatable read" and pinned == "read committed"

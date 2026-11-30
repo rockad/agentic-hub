@@ -243,7 +243,15 @@ class CoordinationService:
                 raise TaskNotFound("no such task or context")  # a context of someone else: not found
 
         now = self._clock.now()
-        admission = await self._admit(caller, tenant, to, now)
+        try:
+            admission = await self._admit(caller, tenant, to, now)
+        except QuotaExceeded:
+            # The same message sent at once: the first request may have committed after the lookup above, taking
+            # the last slot, so this one's early quota check refuses. A repeat is the first task and costs no quota.
+            again = await self._store.get(task_id, caller.viewer)
+            if again is None:
+                raise
+            return await self._view_of(again.task)
 
         context_id = message.context_id or str(uuid.uuid4())
         task = pb.Task(id=task_id, context_id=context_id)
@@ -291,6 +299,12 @@ class CoordinationService:
             # `held_cap`: the quota is checked again inside the insert, atomically (the count in `_admit_remote` is only the early exit).
             await self._store.create(task, entry, audit_rows=rows, held_cap=held_cap)
         except HeldCapReached:
+            # A concurrent repeat of this same message_id may have just taken the last slot: the cap check runs
+            # before the insert can meet the primary key, so look for the task first (as `TaskExists` does). A
+            # repeat costs no quota; only a genuinely new task over the cap is refused.
+            again = await self._store.get(task_id, caller.viewer)
+            if again is not None:
+                return await self._view_of(again.task)
             raise QuotaExceeded("held-task quota for this peer", HELD_QUOTA_RETRY_AFTER_S) from None
         except TaskExists:  # a concurrent repeat of the same message_id won the insert
             again = await self._store.get(task_id, caller.viewer)

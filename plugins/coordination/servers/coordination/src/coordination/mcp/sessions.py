@@ -45,6 +45,9 @@ from coordination.identity.registry import TOUCH_RESOLUTION, CardInfo, PeerSessi
 
 #: The in-memory map is bounded: a client that never sends `DELETE` (Claude Code) would grow it.
 MAX_MCP_SESSIONS = 4096
+#: One key's share of that map (S-b, 2026-11-29 review): a key over it loses ITS OWN least recently used
+#: session, so one key cannot evict every other key's binding by sending many `initialize` calls.
+MAX_MCP_SESSIONS_PER_KEY = 256
 
 __all__ = [
     "AGY_CONVERSATION_KEY",
@@ -52,6 +55,7 @@ __all__ = [
     "AGY_PARENT_KEY",
     "AGY_ROOT_KEY",
     "MAX_MCP_SESSIONS",
+    "MAX_MCP_SESSIONS_PER_KEY",
     "MAX_NAME",
     "SESSION_ID_RE",
     "TOUCH_RESOLUTION",
@@ -86,17 +90,36 @@ class McpSessions:
     "Not bound" recovery. Dropped lazily, on `create`.
     """
 
-    def __init__(self, clock: Clock, *, idle_ttl_s: float, max_sessions: int = MAX_MCP_SESSIONS) -> None:
+    def __init__(
+        self,
+        clock: Clock,
+        *,
+        idle_ttl_s: float,
+        max_sessions: int = MAX_MCP_SESSIONS,
+        max_per_key: int = MAX_MCP_SESSIONS_PER_KEY,
+    ) -> None:
+        if max_per_key < 1:
+            raise ValueError("max_per_key must be at least 1")
         self._clock = clock
         self._idle_ttl_s = idle_ttl_s
         self._max = max_sessions
+        self._max_per_key = max_per_key
         self._by_id: OrderedDict[str, McpSession] = OrderedDict()
+
+    @property
+    def max_per_key(self) -> int:
+        return self._max_per_key
 
     def __len__(self) -> int:
         return len(self._by_id)
 
     def create(self, session_id: str, key_id: str, card_id: str) -> McpSession:
         self._expire()
+        # A key at its cap loses its own least recently used session first (the map is in use order), so a
+        # flood from one key never reaches another key's entries (S-b). The global bound below is the backstop.
+        own = [sid for sid, s in self._by_id.items() if s.key_id == key_id]
+        for sid in own[: max(0, len(own) - self._max_per_key + 1)]:
+            del self._by_id[sid]
         while len(self._by_id) >= self._max:
             self._by_id.popitem(last=False)  # the least recently used
         now = self._clock.monotonic()

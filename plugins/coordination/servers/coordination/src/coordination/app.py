@@ -380,6 +380,18 @@ def make_server(app: Starlette, uvicorn_config):
     return WakeShutdownServer(uvicorn_config)
 
 
+def log_pepper_source(config: Config) -> None:
+    """One line at start: where the key pepper came from. The plain variable is deprecated for one release
+    (S-d); the value is never in the line."""
+    if config.key_pepper_source == "env":
+        logging.getLogger(__name__).warning(
+            "A2A_KEY_PEPPER is deprecated and will be removed: it is visible in the container environment. "
+            "Put the pepper in a secret file and set A2A_KEY_PEPPER_FILE."
+        )
+    elif config.key_pepper_source == "file":
+        logging.getLogger(__name__).info("key pepper read from A2A_KEY_PEPPER_FILE")
+
+
 def uvicorn_config(app: Starlette, config: Config, host: str, port: int):  # type: ignore[no-untyped-def]
     """The uvicorn config `main` serves with. `proxy_headers` is OFF unless `A2A_TRUSTED_PROXY_IPS` names
     peers, and then only those peers are believed (m6, 2026-11-29 review). uvicorn's own default trusts
@@ -409,6 +421,7 @@ def main() -> None:
     # migrations and refuses a schema newer than this code). Exits non-zero with one line.
     config = startup_check(workers=WORKERS)
     configure_logging(config.log_level, secrets=(config.key_pepper or "", config.push_enc_key or ""))
+    log_pepper_source(config)
     host, port = config.listen_host_port
     app = build_server_app(config)
     # log_config=None: uvicorn's loggers propagate to the redacting JSON handler set above.

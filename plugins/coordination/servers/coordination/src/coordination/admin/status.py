@@ -408,7 +408,13 @@ class StatusAdmin:
         checks.append({
             "item": "key_pepper",
             "status": "pass" if pepper_ok else "info",
-            "detail": "key_pepper configured" if pepper_ok else "key_pepper not configured (optional)",
+            "detail": (
+                "key_pepper not configured (optional)"
+                if not pepper_ok
+                else "key_pepper configured (from a secret file)"
+                if config.key_pepper_source == "file"
+                else "key_pepper configured (from the environment, deprecated: use A2A_KEY_PEPPER_FILE)"
+            ),
         })
 
         manual = [

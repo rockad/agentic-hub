@@ -5,6 +5,9 @@
 #   ${A2A_SECRETS_DIR:-${HOME}/.config/a2a-coord/secrets}/a2a_db_password    server and Postgres
 #   ${A2A_SECRETS_DIR:-${HOME}/.config/a2a-coord/secrets}/pg_dump_password   the dump_ro role, mounted only into the dump service (profile backup)
 # Each file is mode 0600. servers/coordination/README.md says how to create them.
+# Optional: the key pepper, as a secret file. Create ${A2A_SECRETS_DIR:-...}/a2a_key_pepper (0600) and set
+#   A2A_KEY_PEPPER_SECRET_FILE=<that path>; the server reads it through A2A_KEY_PEPPER_FILE. The plain
+#   variable A2A_KEY_PEPPER still works for this release and is deprecated.
 #
 # Compose outside Swarm bind-mounts a file secret as it is on the host: owner and mode are not
 # changed (uid, gid and mode on a service secret are ignored). The server therefore has to run as
@@ -54,6 +57,7 @@ services:
       - "127.0.0.1:${A2A_PORT:-8120}:8120"
     secrets:
       - a2a_db_password
+      - a2a_key_pepper
     environment:
       A2A_DB_URL: ${A2A_DB_URL:-postgresql+asyncpg://coordination@postgres:5432/coordination}  # no password in the URL
       A2A_DB_PASSWORD_FILE: /run/secrets/a2a_db_password
@@ -64,7 +68,10 @@ services:
       A2A_EXPOSURE_STAGE: ${A2A_EXPOSURE_STAGE:-s1}
       A2A_ALLOW_WRITES: ${A2A_ALLOW_WRITES:-0}
       A2A_ALLOWED_HOSTS: ${A2A_ALLOWED_HOSTS:-127.0.0.1:${A2A_PORT:-8120},localhost:${A2A_PORT:-8120}}
-      A2A_KEY_PEPPER: ${A2A_KEY_PEPPER:-}
+      # The key pepper is optional. A2A_KEY_PEPPER_FILE is the secret file (S-d); with no pepper secret set up
+      # (A2A_KEY_PEPPER_SECRET_FILE unset) it is an empty /dev/null, which the server reads as "no pepper".
+      A2A_KEY_PEPPER_FILE: /run/secrets/a2a_key_pepper
+      A2A_KEY_PEPPER: ${A2A_KEY_PEPPER:-}  # DEPRECATED, removed in the next release: visible in `docker inspect`
       A2A_DUMP_LAST_OK_FILE: /var/lib/a2a-backup/last_ok  # written by the dump sidecar (S1-BKP), read-only here
     volumes:
       - a2a-data:/data  # go-live import run artefacts only, not the database
@@ -129,6 +136,8 @@ services:
 secrets:
   a2a_db_password:
     file: ${A2A_SECRETS_DIR:-${HOME}/.config/a2a-coord/secrets}/a2a_db_password
+  a2a_key_pepper:  # optional: the HMAC pepper for API key hashing; /dev/null (empty) means none
+    file: ${A2A_KEY_PEPPER_SECRET_FILE:-/dev/null}
   pg_dump_password:  # mounted only into the dump service
     file: ${A2A_SECRETS_DIR:-${HOME}/.config/a2a-coord/secrets}/pg_dump_password
 

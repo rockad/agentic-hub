@@ -1,8 +1,10 @@
 """The one configuration module.
 
 Reads exactly the variables listed in docs/specs/server-api.md section 1.5, from
-the environment and nowhere else (no file, no `.env`). Nothing else in the
-server reads `os.environ`. Defaults are the ones the spec states.
+the environment and nowhere else (no `.env`). Nothing else in the server reads
+`os.environ`. Defaults are the ones the spec states. The one file it opens is the
+secret file `A2A_KEY_PEPPER_FILE` names (S-d: a pepper kept out of the container
+environment), read once here and never logged.
 
 Two rows of that table are not read here because they are not server variables:
 `COMPOSE_PROFILES` belongs to Docker Compose. `A2A_PORT` and `A2A_PUBLIC_PORT`
@@ -29,6 +31,29 @@ LOG_LEVELS = ("debug", "info", "warning", "error", "critical")
 
 class ConfigError(ValueError):
     """A variable is present but cannot be parsed. The message names the variable."""
+
+
+#: The most a secret file may hold. A pepper is a few dozen characters; a bigger file is a mistake.
+MAX_SECRET_FILE_BYTES = 65536
+
+
+def _read_secret_file(name: str, path: str) -> str | None:
+    """The content of a secret file as text, minus one trailing newline; None when it is empty. Errors
+    name the variable and the path, never the content."""
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read(MAX_SECRET_FILE_BYTES + 1)
+    except OSError as exc:
+        raise ConfigError(f"{name}: cannot read {path} ({exc.strerror or type(exc).__name__})") from None
+    if len(raw) > MAX_SECRET_FILE_BYTES:
+        raise ConfigError(f"{name}: {path} is larger than {MAX_SECRET_FILE_BYTES} bytes")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ConfigError(f"{name}: {path} is not UTF-8 text") from None
+    # one trailing line ending, the way `echo` and an editor leave one; nothing else is trimmed
+    text = text.removesuffix("\r\n") if text.endswith("\r\n") else text.removesuffix("\n")
+    return text or None
 
 
 def _str(name: str, raw: str) -> str:
@@ -94,7 +119,8 @@ class Config:
     allowed_origins: tuple[str, ...] = ()
     trusted_proxy_ips: tuple[str, ...] = ()
     cards_file: str = "/config/cards.yaml"
-    key_pepper: str | None = field(default=None, repr=False)  # secret
+    key_pepper: str | None = field(default=None, repr=False)  # secret: from A2A_KEY_PEPPER_FILE, else A2A_KEY_PEPPER
+    key_pepper_file: str | None = None  # A2A_KEY_PEPPER_FILE, a path (S-d)
     wake_round_s: int = 900
     wake_budget_per_h: int = 20
     reoffer_after_s: int = 600
@@ -118,6 +144,8 @@ class Config:
     # `A2A_PUBLIC_LISTEN` is "started at s2 and s3, not at s1". Unset, it follows the stage; set to
     # a value, it is on; set to the empty string, it is off. See `from_env`.
     public_listener_enabled: bool = False
+    # Derived (S-d): where `key_pepper` came from, `file`, `env` (deprecated for one release) or `none`.
+    key_pepper_source: str = "none"
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str]) -> Config:
@@ -141,6 +169,7 @@ class Config:
         stage = values.get("exposure_stage", cls.exposure_stage)
         explicit = environ.get("A2A_PUBLIC_LISTEN")
         values["public_listener_enabled"] = (stage != "s1") if explicit is None else explicit.strip() != ""
+        _resolve_pepper(values)
         return cls(**values)
 
     @property
@@ -150,6 +179,23 @@ class Config:
         if not sep or not host:
             raise ConfigError(f"A2A_LISTEN: expected host:port, got {self.listen!r}")
         return host, _int("A2A_LISTEN", port)
+
+
+def _resolve_pepper(values: dict[str, Any]) -> None:
+    """S-d: the pepper comes from the file when there is one, else from the deprecated plain variable. An
+    empty file is "no file pepper" (compose mounts `/dev/null` when no pepper secret is set up). Both with a
+    value is an error: a silent winner could hash new keys with the wrong pepper."""
+    path = values.get("key_pepper_file")
+    plain = values.get("key_pepper")
+    from_file = _read_secret_file("A2A_KEY_PEPPER_FILE", path) if path else None
+    if from_file is not None and plain:
+        raise ConfigError("A2A_KEY_PEPPER and A2A_KEY_PEPPER_FILE are both set; use A2A_KEY_PEPPER_FILE only")
+    if from_file is not None:
+        values["key_pepper"], values["key_pepper_source"] = from_file, "file"
+    elif plain:
+        values["key_pepper_source"] = "env"
+    else:
+        values["key_pepper"], values["key_pepper_source"] = None, "none"
 
 
 # attribute -> (environment variable, parser). Secrets (key_pepper, push_enc_key)
@@ -172,6 +218,7 @@ _SPEC: dict[str, tuple[str, Callable[[str, str], Any]]] = {
     "trusted_proxy_ips": ("A2A_TRUSTED_PROXY_IPS", _csv),
     "cards_file": ("A2A_CARDS_FILE", _str),
     "key_pepper": ("A2A_KEY_PEPPER", _opt_str),
+    "key_pepper_file": ("A2A_KEY_PEPPER_FILE", _opt_str),
     "wake_round_s": ("A2A_WAKE_ROUND_S", _int),
     "wake_budget_per_h": ("A2A_WAKE_BUDGET_PER_H", _int),
     "reoffer_after_s": ("A2A_REOFFER_AFTER_S", _int),
@@ -197,7 +244,7 @@ _SPEC: dict[str, tuple[str, Callable[[str, str], Any]]] = {
 ENV_VARS: tuple[str, ...] = tuple(name for name, _ in _SPEC.values())
 
 #: Fields that are computed from variables in `_SPEC` and are not variables themselves.
-DERIVED = frozenset({"public_listener_enabled"})
+DERIVED = frozenset({"public_listener_enabled", "key_pepper_source"})
 
 assert set(_SPEC) | DERIVED == {f.name for f in fields(Config)}, "Config fields and _SPEC differ"
 

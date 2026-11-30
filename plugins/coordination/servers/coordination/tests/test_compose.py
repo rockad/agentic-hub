@@ -46,11 +46,15 @@ def test_password_comes_from_secret_files_outside_the_repo(compose):
     for name, secret in compose["secrets"].items():
         assert set(secret) == {"file"}, name
         path = secret["file"]
+        if name == "a2a_key_pepper":  # optional (S-d): a host path the user names, else an empty /dev/null
+            assert path == "${A2A_KEY_PEPPER_SECRET_FILE:-/dev/null}"
+            continue
         assert path.startswith("${A2A_SECRETS_DIR:-${HOME}/.config/a2a-coord/secrets}/")
         assert not path.startswith((".", "./", "secrets/"))
-    assert set(compose["secrets"]) == {"a2a_db_password", "pg_dump_password"}
-    for svc in ("postgres", "coordination"):
-        assert compose["services"][svc]["secrets"] == ["a2a_db_password"]
+    assert set(compose["secrets"]) == {"a2a_db_password", "a2a_key_pepper", "pg_dump_password"}
+    assert compose["services"]["postgres"]["secrets"] == ["a2a_db_password"]  # Postgres never sees the pepper
+    assert compose["services"]["coordination"]["secrets"] == ["a2a_db_password", "a2a_key_pepper"]
+    assert "a2a_key_pepper" not in compose["services"]["dump"]["secrets"]
     assert compose["services"]["dump"]["secrets"] == ["pg_dump_password"]  # the sidecar holds only its own
 
 
@@ -164,7 +168,8 @@ def test_compose_declares_port_allowed_hosts_and_optional_pepper(compose):
     assert srv_env["A2A_PORT"] == "${A2A_PORT:-8120}"
     assert srv_env["A2A_PUBLIC_URL"] == "${A2A_PUBLIC_URL:-http://127.0.0.1:${A2A_PORT:-8120}}"
     assert srv_env["A2A_ALLOWED_HOSTS"] == "${A2A_ALLOWED_HOSTS:-127.0.0.1:${A2A_PORT:-8120},localhost:${A2A_PORT:-8120}}"
-    assert srv_env["A2A_KEY_PEPPER"] == "${A2A_KEY_PEPPER:-}"
+    assert srv_env["A2A_KEY_PEPPER"] == "${A2A_KEY_PEPPER:-}"  # deprecated for one release (S-d)
+    assert srv_env["A2A_KEY_PEPPER_FILE"] == "/run/secrets/a2a_key_pepper"
 
 
 @pytest.mark.skipif(not shutil.which("docker"), reason="needs docker")

@@ -17,6 +17,7 @@ terminal escape sequence in a body is stripped and the size is capped before it 
 
 from __future__ import annotations
 
+from datetime import UTC
 from collections.abc import Mapping
 from typing import Any
 
@@ -33,18 +34,30 @@ from coordination.text_sanitize import sanitize_preview
 HELD_LIMIT = 200
 
 
+def _released(task: pb.Task) -> tuple[int, bool]:
+    """(messages a human already released, whether the record is damaged).
+
+    `coord.reviewed` is set by `release_hold` and absent on a first hold (0). A task that is held again
+    always has at least one message past the released ones, so a value that is not a whole number, is
+    negative, or reaches the end of the history cannot be genuine. It is reported as DAMAGED, and the
+    caller then shows the FULL history: a damaged record must make the human see more, never less."""
+    raw = C.coord_get(task).get("reviewed")
+    if raw is None:
+        return 0, False
+    if isinstance(raw, bool) or not isinstance(raw, int | float):
+        return 0, True
+    if raw != int(raw) or not 0 <= int(raw) < len(task.history):
+        return 0, True
+    return int(raw), False
+
+
 def _released_count(task: pb.Task) -> int:
-    """Messages a human already released (`coord.reviewed`, set by `release_hold`); 0 for a first hold.
-    Clamped, so a damaged value can only show more, never fewer, messages."""
-    try:
-        count = int(C.coord_get(task).get("reviewed", 0) or 0)
-    except (TypeError, ValueError):
-        return 0
-    return max(0, min(count, len(task.history)))
+    return _released(task)[0]
 
 
 def _unreviewed(task: pb.Task) -> list[pb.Message]:
-    """The messages added since the last release (a remote follow-up put the task back on hold, M1)."""
+    """The messages added since the last release (a remote follow-up put the task back on hold, M1).
+    All of them when the release record is damaged."""
     return list(task.history)[_released_count(task) :]
 
 
@@ -54,13 +67,18 @@ def _text_bytes(task: pb.Task) -> int:
 
 def _summary(task: pb.Task, index: IndexRow) -> dict[str, Any]:
     block = C.coord_get(task)
+    released, damaged = _released(task)
     return {
-        "already_released": _released_count(task),
+        "already_released": released,
+        "new_messages": len(task.history) - released,
+        "reviewed_damaged": damaged,
         "task_id": task.id,
         "peer": sanitize_preview(index.from_principal),
         "card": sanitize_preview(index.to_card) if index.to_card is not None else None,
         "to_handle": sanitize_preview(index.to_handle) if index.to_handle is not None else None,
-        "received_at": block.get("createdAt"),
+        "received_at": block.get("createdAt"),  # the first message
+        # When the CURRENT hold began: the status stamp, which a re-hold rewrites (a held task is not otherwise written).
+        "held_at": task.status.timestamp.ToDatetime(tzinfo=UTC).isoformat() if task.status.HasField("timestamp") else None,
         "expires_at": index.expires_at.isoformat() if index.expires_at else None,
         "size_bytes": _text_bytes(task),
     }
@@ -88,8 +106,16 @@ class ReviewAdmin:
         task_id = self._task_id(args)
         for task, index in await self._held():
             if task.id == task_id:
-                shown = len(_unreviewed(task))
-                return {**_summary(task, index), "frame": build_frame([task_to_dict(task, history_length=shown)])}
+                every = args.get("all")
+                if every is not None and not isinstance(every, bool):
+                    raise AdminError("invalid_args", "all is true or false")
+                # `all`: the full history, so a follow-up is read in the context of what was released before.
+                shown = len(task.history) if every else len(_unreviewed(task))
+                return {
+                    **_summary(task, index),
+                    "all": bool(every),
+                    "frame": build_frame([task_to_dict(task, history_length=shown)]),
+                }
         raise AdminError("not_found", f"no held task {task_id}")
 
     async def release(self, args: Mapping[str, Any], actor: str) -> dict[str, Any]:

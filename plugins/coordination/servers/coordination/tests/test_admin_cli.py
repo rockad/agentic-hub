@@ -143,14 +143,21 @@ def test_no_option_of_any_command_skips_a_prompt_or_a_terminal_rule():
     """The parser has no flag that could skip the phrase or the terminal check (D19)."""
     parser = build_parser()
     flags: set[str] = set()
+    where: dict[str, set[str]] = {}  # flag -> the sub-commands that have it
 
-    def walk(p) -> None:
+    def walk(p, path: str = "") -> None:
         for action in p._actions:  # noqa: SLF001 - reading the parser's own table is the point
             flags.update(action.option_strings)
+            for flag in action.option_strings:
+                where.setdefault(flag, set()).add(path)
             for sub in getattr(action, "choices", None) or {}:
-                walk(action.choices[sub]) if hasattr(action.choices, "get") else None
+                walk(action.choices[sub], f"{path} {sub}".strip()) if hasattr(action.choices, "get") else None
 
     walk(parser)
+    # `review show --all` is a read-only display switch (all messages, the released ones marked). No command
+    # that decides or changes anything has it, and `release` and `deny` take exactly one task.
+    assert where.pop("--all") == {"review show"}
+    flags.discard("--all")
     assert {"--scope", "--expires", "--grace", "--json", "--tailnet-node", "--cards"} <= flags  # the walk reached the sub-commands
     for banned in ("--yes", "-y", "--force", "--all", "--no-confirm", "--batch", "--skip", "--non-interactive", "--assume-yes", "--tailnet-login"):
         assert banned not in flags
@@ -292,3 +299,101 @@ def test_help_lists_every_command():
     text = build_parser().format_help()
     for word in ("key", "review", "status", "card", "expose", "admin-apply", "db"):
         assert word in text
+
+
+# -- M1 review minors 3 and 7: a re-hold is visible in the list, the release prompt and `show` ----------------
+
+REHELD = {
+    **HELD, "already_released": 2, "new_messages": 1, "reviewed_damaged": False, "all": False,
+    "held_at": "2026-11-28T15:30:00+00:00", "size_bytes": 9,
+}  # fmt: skip
+FIRST_HOLD = {**HELD, "already_released": 0, "new_messages": 1, "reviewed_damaged": False, "all": False, "held_at": HELD["received_at"]}
+
+
+def test_review_list_shows_the_time_of_the_current_hold_and_marks_a_re_hold():
+    listing = {"held": [
+        {**REHELD, "task_id": "t-reheld"},
+        {**FIRST_HOLD, "task_id": "t-first"},
+    ]}  # fmt: skip
+    code, out, _, _ = run_cli(["review"], client=FakeClient(replies={"review.list": listing}))
+    assert code == 0
+    reheld = next(line for line in out.splitlines() if line.startswith("t-reheld"))
+    first = next(line for line in out.splitlines() if line.startswith("t-first"))
+    assert "2026-11-28 15:30Z" in reheld and "2026-11-16 09:00Z" not in reheld  # the hold, not the first message
+    assert "RE-HELD: 1 new" in reheld and "RE-HELD" not in first
+    assert "HELD SINCE" in out.splitlines()[0]
+
+
+def test_review_list_flags_a_damaged_release_record():
+    listing = {"held": [{**REHELD, "task_id": "t-bad", "already_released": 0, "new_messages": 3, "reviewed_damaged": True}]}
+    _, out, _, _ = run_cli(["review"], client=FakeClient(replies={"review.list": listing}))
+    assert "DAMAGED" in out and "full history" in out
+
+
+def test_review_list_from_an_older_server_falls_back_to_the_first_message_time():
+    old = {k: v for k, v in FIRST_HOLD.items() if k not in ("held_at", "new_messages", "reviewed_damaged", "already_released")}
+    code, out, _, _ = run_cli(["review"], client=FakeClient(replies={"review.list": {"held": [old]}}))
+    assert code == 0 and "2026-11-16 09:00Z" in out and "RE-HELD" not in out
+
+
+def test_releasing_a_re_held_task_says_how_many_messages_are_new_and_the_prompt_is_unchanged():
+    client = FakeClient(replies={"review.show": REHELD, "review.release": {"task_id": TASK, "state": "TASK_STATE_SUBMITTED", "released": True}})
+    term = FakeTerminal(typed=PHRASE)
+    code, out, _, client = run_cli(["review", "release", TASK], terminal=term, client=client)
+    assert code == 0
+    assert "RE-HELD: 1 new message(s) since the last release" in out
+    assert out.index("RE-HELD") < out.index("released to SUBMITTED")  # said before the phrase is asked for
+    assert term.prompts == [f"Type '{PHRASE}' to release this task: "]  # the phrase is the same as for a first hold
+    assert client.calls[-1] == ("review.release", {"task_id": TASK, "phrase": PHRASE})
+
+
+def test_releasing_a_first_hold_has_no_re_held_line_and_deny_never_has_one():
+    client = FakeClient(replies={"review.show": FIRST_HOLD, "review.release": {"task_id": TASK, "state": "S", "released": True}})
+    _, out, _, _ = run_cli(["review", "release", TASK], terminal=FakeTerminal(typed=PHRASE), client=client)
+    assert "RE-HELD" not in out and "released to SUBMITTED" in out
+    client = FakeClient(replies={"review.show": REHELD, "review.deny": {"task_id": TASK, "state": "S", "denied": True}})
+    _, out, _, _ = run_cli(["review", "deny", TASK], terminal=FakeTerminal(typed="deny abcdef"), client=client)
+    assert "RE-HELD" not in out
+
+
+def test_releasing_with_a_damaged_release_record_says_the_whole_history_is_new():
+    damaged = {**REHELD, "already_released": 0, "new_messages": 3, "reviewed_damaged": True}
+    client = FakeClient(replies={"review.show": damaged})
+    _, out, _, _ = run_cli(["review", "release", TASK], terminal=FakeTerminal(typed="no"), client=client)
+    assert "damaged release record" in out and "whole history counts as new" in out
+
+
+def test_review_show_says_how_many_released_messages_are_hidden_and_how_to_see_them():
+    client = FakeClient(replies={"review.show": REHELD})
+    code, out, _, client = run_cli(["review", "show", TASK], client=client)
+    assert code == 0 and client.calls == [("review.show", {"task_id": TASK})]  # the default request is unchanged
+    assert "2 earlier message(s) released before are hidden" in out
+    assert f"review show {TASK} --all" in out
+    assert "held since: 2026-11-28 15:30Z" in out
+    assert "[released earlier]" not in out
+
+
+def test_review_show_all_asks_for_everything_and_marks_the_released_messages():
+    def message(n: str, text: str) -> dict:
+        return {"message_id": n, "role": "ROLE_USER", "parts": [{"type": "text", "text": text}]}
+
+    shown = {**REHELD, "all": True, "frame": {"untrusted": True, "tasks": [{"messages": [message("m0", "old one"), message("m1", "old two"), message("m2", "the new one")]}]}}
+    client = FakeClient(replies={"review.show": shown})
+    code, out, _, client = run_cli(["review", "show", TASK, "--all"], client=client)
+    assert code == 0 and client.calls == [("review.show", {"task_id": TASK, "all": True})]
+    assert "--- message m0 (ROLE_USER) [released earlier] ---" in out
+    assert "--- message m1 (ROLE_USER) [released earlier] ---" in out
+    assert "--- message m2 (ROLE_USER) ---" in out  # the new one is not marked
+    assert "old one" in out and "old two" in out and "the new one" in out
+    assert "are hidden" not in out and "marked" in out
+
+
+def test_review_show_all_refuses_without_a_terminal_like_show():
+    code, _, err, client = run_cli(["review", "show", TASK, "--all"], terminal=FakeTerminal(stdin=False))
+    assert code == 1 and "terminal" in err and client.calls == []
+
+
+def test_review_show_says_so_when_the_release_record_is_damaged():
+    damaged = {**REHELD, "already_released": 0, "new_messages": 3, "reviewed_damaged": True}
+    _, out, _, _ = run_cli(["review", "show", TASK], client=FakeClient(replies={"review.show": damaged}))
+    assert "release record of this task is damaged" in out and "are hidden" not in out

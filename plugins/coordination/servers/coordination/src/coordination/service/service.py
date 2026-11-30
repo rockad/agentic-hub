@@ -375,23 +375,28 @@ class CoordinationService:
         if message.context_id and message.context_id != task.context_id:
             raise InvalidParams("context_id does not match the task")
         state = logical_state(task)
+        if state not in TERMINAL and any(m.message_id == message.message_id for m in task.history):
+            return await self._view(task, index)  # idempotent repeat (also of a follow-up that re-held the task)
         if state in TERMINAL or state is State.QUARANTINED:
             raise UnsupportedOperation("the task is held or finished")
-        if any(m.message_id == message.message_id for m in task.history):
-            return await self._view(task, index)  # idempotent repeat
         if len(task.history) >= MAX_HISTORY:
             raise InvalidParams(f"a task keeps at most {MAX_HISTORY} messages")
         if not caller.local:
             wait = self._limiter.hit(caller.principal)
             if wait is not None:
                 raise QuotaExceeded("SendMessage rate limit for this peer", wait)
+        # M1 (2026-11-29 review, spec 6.4): a remote peer's follow-up is unreviewed content, so the task goes
+        # back on hold whatever state it is in. One human release covered the messages that existed then.
+        rehold = index.origin == "remote"
+        if rehold and await self._store.count_held(caller.principal) >= MAX_HELD_PER_PEER:
+            raise QuotaExceeded("held-task quota for this peer", HELD_QUOTA_RETRY_AFTER_S)
 
         now = self._clock.now()
         appended = pb.Message()
         appended.CopyFrom(message)
         appended.task_id, appended.context_id = task.id, task.context_id
         C.sanitize_message_metadata(appended, None)
-        reoffer = state is State.INPUT_REQUIRED
+        reoffer = state is State.INPUT_REQUIRED and not rehold
 
         def mutate(t: pb.Task) -> None:
             cur = logical_state(t)
@@ -400,7 +405,13 @@ class CoordinationService:
             if len(t.history) >= MAX_HISTORY:
                 raise InvalidParams(f"a task keeps at most {MAX_HISTORY} messages")
             t.history.append(appended)
-            if cur is State.WORKING:
+            if rehold:
+                if not is_allowed(cur, State.QUARANTINED, Actor.ORIGINATOR):
+                    raise InvalidTransition(f"{cur.value} to QUARANTINED by originator")
+                t.status.state = RAW[State.QUARANTINED]
+                t.status.message.CopyFrom(_agent_text(t.id, t.context_id, C.HOLD_STATUS_TEXT))
+                C.coord_set(t, hold=HOLD_QUARANTINE, unread=None)
+            elif cur is State.WORKING:
                 C.coord_set(t, unread=C.coord_unread(t) + 1)
             elif cur is State.INPUT_REQUIRED:
                 # The originator answered a real question: back to SUBMITTED, offered again.
@@ -410,6 +421,16 @@ class CoordinationService:
                 t.status.ClearField("message")
 
         def index_update(before: pb.Task, after: pb.Task) -> Mapping[str, Any]:
+            if logical_state(after) is State.QUARANTINED:
+                # Back on hold: nothing is offered, routed or woken until a human releases it again, and
+                # an unreleased hold expires like a first one (spec 1.5).
+                return {
+                    "hold": HOLD_QUARANTINE,
+                    "offer_count": 0,
+                    "last_offered_at": None,
+                    "next_offer_at": None,
+                    "expires_at": now + timedelta(hours=self._s.quarantine_ttl_h),
+                }
             if logical_state(after) is not State.SUBMITTED or logical_state(before) is State.SUBMITTED:
                 return {}
             routed = index.addressing == "card" and index.to_handle is not None
@@ -423,14 +444,17 @@ class CoordinationService:
         def audit(before: pb.Task, after: pb.Task) -> Sequence[AuditRow]:
             if logical_state(before) is logical_state(after):
                 return ()
-            return (self._state_row(caller.actor, task.id, before, after),)
+            rows = [self._state_row(caller.actor, task.id, before, after)]
+            if logical_state(after) is State.QUARANTINED:
+                rows.append(self._audit.hold_entered_row(actor=caller.actor, task_id=task.id, origin=caller.origin))
+            return rows
 
         result = await self._guarded_transition(
             task.id,
             allowed_from={S.TASK_STATE_SUBMITTED, S.TASK_STATE_WORKING, S.TASK_STATE_INPUT_REQUIRED},
             mutate=mutate,
             viewer=caller.viewer,
-            index_update=index_update if reoffer else None,
+            index_update=index_update if (reoffer or rehold) else None,
             audit=audit,
         )
         fresh = await self._store.get_index(task.id)
@@ -888,7 +912,9 @@ class CoordinationService:
             to=State.SUBMITTED,
             actor=Actor.ADMIN,
             who=actor,
-            mutate=lambda _t, _was: None,
+            # `reviewed`: how many messages this release covered, so `review show` of a later re-hold
+            # (a remote follow-up, M1) shows only what was added since.
+            mutate=lambda t, _was: C.coord_set(t, reviewed=len(t.history)),
             index_update=lambda _b, _a: values,
             extra_rows=lambda: [self._audit.hold_released_row(actor=actor, task_id=task_id)],
         )
@@ -1042,6 +1068,8 @@ class CoordinationService:
             task.status.ClearField("message")
             if current is State.QUARANTINED:
                 C.coord_set(task, hold=None)
+            if to is State.QUARANTINED:  # only a remote follow-up goes back on hold (M1; `_follow_up` writes its own)
+                C.coord_set(task, hold=HOLD_QUARANTINE)
             mutate(task, current)
 
         def audit(before: pb.Task, after: pb.Task) -> Sequence[AuditRow]:
@@ -1102,7 +1130,7 @@ class CoordinationService:
         counter is removed. An import task has no index row and is shown as stored."""
         out = pb.Task()
         out.CopyFrom(task)
-        C.coord_set(out, unread=None)
+        C.coord_set(out, unread=None, reviewed=None)
         if index is None:
             return out
         state = logical_state(out)

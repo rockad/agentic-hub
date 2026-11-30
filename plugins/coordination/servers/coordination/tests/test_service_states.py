@@ -31,6 +31,10 @@ def test_the_table_has_exactly_the_rows_of_spec_6_2():
         (State.QUARANTINED, State.REJECTED, Actor.ADMIN),
         (State.QUARANTINED, State.REJECTED, Actor.SYSTEM),
         (State.QUARANTINED, State.CANCELED, Actor.ORIGINATOR),
+        # M1: a remote follow-up to a released task puts it back on hold.
+        (State.SUBMITTED, State.QUARANTINED, Actor.ORIGINATOR),
+        (State.WORKING, State.QUARANTINED, Actor.ORIGINATOR),
+        (State.INPUT_REQUIRED, State.QUARANTINED, Actor.ORIGINATOR),
         (State.SUBMITTED, State.WORKING, Actor.RECIPIENT),
         (State.SUBMITTED, State.INPUT_REQUIRED, Actor.RECIPIENT),
         (State.SUBMITTED, State.COMPLETED, Actor.RECIPIENT),
@@ -119,7 +123,7 @@ def test_every_from_to_actor_triple_against_the_real_state_machine(config):
         else:
             invalid += 1
             assert final is frm and v_after == v_before and rows == 0, (frm, to, actor)
-    assert allowed == len(TRANSITIONS) == 21 and invalid == 256 - 21
+    assert allowed == len(TRANSITIONS) == 24 and invalid == 256 - 24
 
 
 @pytest.mark.parametrize("terminal", sorted(TERMINAL, key=lambda s: s.value))

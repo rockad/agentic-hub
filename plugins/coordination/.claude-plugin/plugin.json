@@ -1,6 +1,6 @@
 {
   "name": "coordination",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "description": "A2A 1.0.1 coordination server for side-by-side Claude Code and Antigravity sessions",
   "author": {
     "name": "Aleksandr Korolev"

@@ -148,12 +148,12 @@ owner_alive() { # kill -0 is also true for a zombie, so read the state: /proc, e
 
 # ---- key ---------------------------------------------------------------------------------------
 
-# The antigravity key may be a bare key file or the user's mcp_config.json (the one-release fallback
-# of a2a-lib.sh): the first a2ak_ token in the first 64 KiB is the key, as in the agy hooks.
+# The antigravity key may be a bare key file or the user's mcp_config.json (the one-release fallback of
+# a2a-lib.sh): a2a_agy_key takes the first a2ak_ token of a bare file, and from a JSON file only the token
+# in the Authorization header of its a2a-coord entry (S3-SEC d2), as in the agy hooks.
 KEY=''
-if [ -f "$KEYFILE" ] && [ -r "$KEYFILE" ]; then
-  KEY=$(head -c 65536 "$KEYFILE" 2> /dev/null | tr '\n' ' ' | grep -o 'a2ak_[A-Za-z0-9_-]*' | head -n 1)
-fi
+if a2a_agy_key "$KEYFILE"; then KEY=$A2A_AGY_KEY; fi
+A2A_AGY_KEY=
 case $KEY in
   a2ak_*_*_*) ;;
   *) log "no usable API key in the key file, exit 0"; exit 0 ;;

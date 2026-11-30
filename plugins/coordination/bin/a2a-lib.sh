@@ -180,6 +180,88 @@ a2a_state_dir() {
   [ -n "$(find "$1" -maxdepth 0 -type d -perm 0700 -print 2>/dev/null)" ]
 }
 
+# The antigravity key (S3-SEC d2), one reader for the three agy scripts:
+#
+#   a2a_agy_key <file>
+#
+# Sets A2A_AGY_KEY (not exported) to the key in <file>, or to the empty string, and returns 0 when
+# there is one. The file is read up to 64 KiB. Two shapes:
+#   - a bare key file (keys/antigravity.key, or any A2A_AGY_KEY_FILE that does not start with `{`):
+#     the first a2ak_ token in it, as before;
+#   - the user's mcp_config.json (the text starts with `{`): ONLY the a2ak_ token inside the
+#     Authorization header of the `a2a-coord` server entry, `mcpServers` > `a2a-coord` > `headers` >
+#     `Authorization`. Another server's token, however early in the file, is never taken; a file with
+#     no such entry gives no key; an entry listed twice with different tokens is ambiguous and gives
+#     no key. The JSON is walked by a small awk program (string-aware, so a brace or a quote inside a
+#     value does not confuse it); a file that does not parse to that path gives no key.
+# Needs awk for the JSON shape (POSIX; a missing awk gives no key, silently, like a missing file).
+a2a_agy_key() {
+  A2A_AGY_KEY=
+  [ -f "$1" ] && [ -r "$1" ] || return 1
+  a2a_ak_txt=$(head -c 65536 "$1" 2>/dev/null | tr '\n\r\t' '   ')
+  a2a_ak_lead=${a2a_ak_txt%%[! ]*}
+  a2a_ak_trim=${a2a_ak_txt#"$a2a_ak_lead"}
+  case $a2a_ak_trim in
+    '{'*)
+      a2a_ak_vals=$(printf '%s\n' "$a2a_ak_txt" | awk '
+        # Walk the JSON text character by character and print every string value found at
+        # mcpServers.a2a-coord.headers.Authorization (one line each, no duplicates).
+        { s = s $0 " " }
+        END {
+          n = length(s); depth = 0; pend = ""; i = 1; nv = 0; bad = 0
+          while (i <= n) {
+            c = substr(s, i, 1)
+            if (c == "\"") {
+              j = i + 1; str = ""
+              while (j <= n) {
+                d = substr(s, j, 1)
+                if (d == "\\") { str = str substr(s, j, 2); j += 2; continue }
+                if (d == "\"") break
+                str = str d; j++
+              }
+              if (j > n) bad = 1
+              k = j + 1
+              while (k <= n && substr(s, k, 1) == " ") k++
+              if (substr(s, k, 1) == ":") { pend = str }
+              else {
+                if (depth == 4 && pend == "Authorization" && key[1] == "" && key[2] == "mcpServers" && key[3] == "a2a-coord" && key[4] == "headers" && !(str in seen)) { seen[str] = 1; vals[nv++] = str }
+                pend = ""
+              }
+              i = j + 1; continue
+            }
+            if (c == "{" || c == "[") { depth++; key[depth] = pend; pend = "" }
+            else if (c == "}" || c == "]") { delete key[depth]; depth--; pend = ""; if (depth < 0) bad = 1 }
+            else if (c == ",") { pend = "" }
+            i++
+          }
+          # a text that does not close every object, or closes one too many, is not trusted
+          if (depth == 0 && !bad) for (q = 0; q < nv; q++) print vals[q]
+        }' 2>/dev/null)
+      a2a_ak_toks=
+      a2a_ak_n=0
+      while IFS= read -r a2a_ak_line; do
+        a2a_ak_tok=$(printf '%s' "$a2a_ak_line" | grep -o 'a2ak_[A-Za-z0-9_-]*' | head -n 1)
+        [ -n "$a2a_ak_tok" ] || continue
+        case " $a2a_ak_toks " in
+          *" $a2a_ak_tok "*) ;;
+          *)
+            a2a_ak_toks="$a2a_ak_toks $a2a_ak_tok"
+            a2a_ak_n=$((a2a_ak_n + 1))
+            ;;
+        esac
+      done <<AWKEOF
+$a2a_ak_vals
+AWKEOF
+      if [ "$a2a_ak_n" = 1 ]; then A2A_AGY_KEY=${a2a_ak_toks# }; fi
+      ;;
+    *)
+      A2A_AGY_KEY=$(printf '%s' "$a2a_ak_txt" | grep -o 'a2ak_[A-Za-z0-9_-]*' | head -n 1)
+      ;;
+  esac
+  unset a2a_ak_txt a2a_ak_lead a2a_ak_trim a2a_ak_vals a2a_ak_toks a2a_ak_n a2a_ak_line a2a_ak_tok
+  [ -n "$A2A_AGY_KEY" ]
+}
+
 # Per-harness key table and resolver helper (Z22, docs/specs/harness-keys.md):
 # | Harness id   | Card prefix      | Canonical key file                   | Settings override | One-release fallback source              |
 # | claude-code  | claude-code@     | $CFGDIR/keys/claude-code.key         | A2A_KEY_FILE      | $CFGDIR/api-key                          |

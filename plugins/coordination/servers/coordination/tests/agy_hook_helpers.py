@@ -59,7 +59,7 @@ def throwaway_key() -> str:
 def write_key_file(directory: Path, key: str) -> Path:
     """A file shaped like the user's global agy `mcp_config.json` (decision Z21 item 6): the key a literal, mode 0600."""
     path = directory / "mcp_config.json"
-    config = {"mcpServers": {"a2a": {"url": "http://127.0.0.1:1/mcp", "headers": {"Authorization": f"Bearer {key}"}}}}
+    config = {"mcpServers": {"a2a-coord": {"url": "http://127.0.0.1:1/mcp", "headers": {"Authorization": f"Bearer {key}"}}}}
     path.write_text(json.dumps(config))
     path.chmod(0o600)
     return path

@@ -165,6 +165,16 @@ case $URL in
     ;;
   *) URL_WHY="A2A_SERVER_URL is not an http:// or https:// URL (the hooks refuse it)" ;;
 esac
+# The hooks' own rule (a2a-lib.sh a2a_url_check, S3-SEC m3) decides when the lib is there: plain http only to
+# 127.0.0.1, localhost or [::1] (any other host must be https, so the bearer key is never sent in cleartext).
+if [ "$LIB_OK" = 1 ]; then
+  a2a_url_check "$URL"
+  case $? in
+    0) URL_OK=1; URL_WHY= ;;
+    2) URL_OK=0; URL_WHY="A2A_SERVER_URL is plain http to a host that is not loopback (the hooks refuse it: use https://, or http:// only for 127.0.0.1, localhost or [::1])" ;;
+    *) if [ "$URL_OK" = 1 ]; then URL_OK=0; URL_WHY="A2A_SERVER_URL is not a URL the hooks accept (a loopback host needs a port of 1 to 5 digits, or none)"; fi ;;
+  esac
+fi
 
 # ---- 1. install commands ----------------------------------------------------------------------
 
@@ -195,6 +205,11 @@ if command -v curl >/dev/null 2>&1; then
   ok "curl found (the hooks need it)"
 else
   fail "curl not found (the hooks need it: install curl)"
+fi
+if command -v awk >/dev/null 2>&1; then
+  ok "awk found (the agy hooks need it to read the key from mcp_config.json)"
+else
+  fail "awk not found (the agy hooks need it to read the key from mcp_config.json: install awk)"
 fi
 # AW3 (Z23): the skill that arms the opt-in idle-wake listener ships with the plugin
 if [ -f "$DIR/../skills/a2a-wake/SKILL.md" ] && [ -r "$DIR/../skills/a2a-wake/SKILL.md" ]; then
@@ -239,7 +254,11 @@ else
   mode_of "$SFILE"
   if [ -z "$dr_mode" ]; then
     info "settings file mode could not be read"
-  elif mode_has 07177; then
+  elif mode_has 022; then
+    fail "settings file mode $dr_mode lets group or other write it: the hooks ignore it (chmod 600 $dr_p)"
+  elif mode_has 077; then
+    fail "settings file mode $dr_mode lets group or other read it (chmod 600 $dr_p)"
+  elif mode_has 07100; then
     warn "settings file mode $dr_mode is wider than 600 (chmod 600 $dr_p)"
   else
     ok "settings file mode $dr_mode"
@@ -364,7 +383,9 @@ while IFS='|' read -r dr_hid dr_cprefix dr_canrel dr_ovname dr_fbspec; do
           mode_of "$dr_kfile"
           if [ -z "$dr_mode" ]; then
             info "$dr_hid fallback key file $dr_p mode could not be read"
-          elif mode_has 07177; then
+          elif mode_has 077; then
+            fail "$dr_hid fallback key file $dr_p mode $dr_mode lets group or other access it (chmod 600 $dr_p)"
+          elif mode_has 07100; then
             warn "$dr_hid fallback key file $dr_p mode $dr_mode is wider than 600 (chmod 600 $dr_p)"
           else
             ok "$dr_hid fallback key file $dr_p mode $dr_mode"
@@ -395,7 +416,9 @@ while IFS='|' read -r dr_hid dr_cprefix dr_canrel dr_ovname dr_fbspec; do
         mode_of "$dr_kfile"
         if [ -z "$dr_mode" ]; then
           info "$dr_hid key file $dr_p mode could not be read"
-        elif mode_has 07177; then
+        elif mode_has 077; then
+          fail "$dr_hid key file $dr_p mode $dr_mode lets group or other access it (chmod 600 $dr_p)"
+        elif mode_has 07100; then
           warn "$dr_hid key file $dr_p mode $dr_mode is wider than 600 (chmod 600 $dr_p)"
         else
           ok "$dr_hid key file $dr_p mode $dr_mode"
@@ -490,7 +513,9 @@ while IFS='|' read -r dr_hid dr_cprefix dr_canrel dr_ovname dr_fbspec; do
         mode_of "$AGYFILE"
         if [ -z "$dr_mode" ]; then
           info "agy file mode could not be read"
-        elif mode_has 07177; then
+        elif mode_has 077; then
+          fail "agy file $dr_p mode $dr_mode lets group or other access it; it holds a key (chmod 600 $dr_p)"
+        elif mode_has 07100; then
           warn "agy file $dr_p mode $dr_mode is wider than 600; it holds a key (chmod 600 $dr_p)"
         else
           ok "agy file $dr_p mode $dr_mode"
@@ -545,7 +570,7 @@ while IFS='|' read -r dr_hid dr_cprefix dr_canrel dr_ovname dr_fbspec; do
               ok "agy entry has an Authorization header"
               dr_etok=$(printf '%s' "$dr_eauth" | grep -o 'a2ak_[A-Za-z0-9_-]*' | head -n 1)
               if [ -n "$dr_etok" ] && [ -n "$dr_atok" ] && [ "$dr_etok" != "$dr_atok" ]; then
-                warn "the first a2ak_ key in the agy file is not the one in the a2a-coord entry"
+                warn "the agy file holds another a2ak_ key before the one in the a2a-coord entry: the hooks use only the a2a-coord entry key (remove the stale one by hand)"
               fi
             fi
           fi

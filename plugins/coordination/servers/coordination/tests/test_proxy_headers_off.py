@@ -83,3 +83,58 @@ def test_main_builds_its_server_config_through_the_helper():
 
     src = inspect.getsource(app_module.main)
     assert "uvicorn_config(" in src and "uvicorn.Config(" not in src
+
+
+def test_make_server_preserves_raw_tcp_peer_for_tailnet_check_under_proxy_headers():
+    """When `proxy_headers=True`, uvicorn's `ProxyHeadersMiddleware` rewrites `scope["client"]` to the
+    forwarded client IP; `make_server` wraps it so `AccessControlMiddleware` still sees the raw TCP
+    peer (127.0.0.1) and trusts the tailnet identity header."""
+    from auth_helpers import add_key, bearer, probe_app
+    from coordination.app import make_server
+    from coordination.auth import LOCAL_HARNESS, InMemoryApiKeyStore, TailnetIdentity
+    from coordination.auth.middleware import RAW_PEER_KEY
+
+    port = free_port()
+    store = InMemoryApiKeyStore()
+    token = add_key(store, LOCAL_HARNESS, card_id="claude-code@box", tailnet_node="box")
+    cfg_model = dataclasses.replace(
+        make_config(allowed_hosts=(f"127.0.0.1:{port}",)),
+        trusted_proxy_ips=("127.0.0.1",),
+        enforce_tailnet_identity=True,
+    )
+    seen: list[tuple[object, object]] = []
+
+    def id_source(scope):
+        seen.append((scope.get(RAW_PEER_KEY), scope.get("client")))
+        node = dict(scope.get("headers", [])).get(b"x-fake-node")
+        return TailnetIdentity(node.decode(), None) if node else None
+
+    app = probe_app(cfg_model, store, identity_source=id_source)
+    ucfg = uvicorn_config(app, cfg_model, "127.0.0.1", port)
+
+    async def go() -> int:
+        server = make_server(app, ucfg)
+        task = asyncio.create_task(server.serve())
+        while not server.started:
+            await asyncio.sleep(0.02)
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{ucfg.port}/mcp",
+            method="POST",
+            headers={**bearer(token), "X-Forwarded-For": "100.64.0.5", "X-Fake-Node": "box"},
+        )
+        try:
+            def do():
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    return resp.status
+
+            return await asyncio.to_thread(do)
+        finally:
+            server.should_exit = True
+            await task
+
+    status = run(go())
+    assert status == 200
+    assert len(seen) == 1
+    raw_peer, rewritten_client = seen[0]
+    assert raw_peer[0] == "127.0.0.1"
+    assert rewritten_client == ("100.64.0.5", 0)

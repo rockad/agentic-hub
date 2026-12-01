@@ -17,11 +17,14 @@ token and check it is caught: a scanner that finds nothing proves nothing until 
 
 from __future__ import annotations
 
+from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 
 pytestmark = pytest.mark.hooks
+import sec_audit
 import sec_scan
 from conftest import PLUGIN_DIR
 
@@ -31,12 +34,24 @@ SRC = Path(coordination.__file__).resolve().parent  # the imported package: what
 BIN = PLUGIN_DIR / "bin"
 BACKUP = PLUGIN_DIR / "servers" / "backup"
 
-#: (source label, token) -> why that one use is legitimate. Nothing else is allowed.
-ALLOWLIST: dict[tuple[str, str], str] = {
+
+@dataclass(frozen=True)
+class AllowEntry:
+    count: int
+    reason: str
+
+
+#: (source label, token, stripped line text) -> exact expected count + why that use is legitimate.
+#: Any other line or extra occurrence fails the scan, and any stale or over-counted entry fails
+#: `test_every_allowlist_entry_is_still_needed`.
+ALLOWLIST: dict[tuple[str, str, str], AllowEntry] = {
     # `a2a-coord db init-dump-role` (a host command, not a server path) pipes SQL into `psql` inside the
     # Postgres container with `docker compose exec -T`. It touches no harness; its argv names docker,
     # compose, psql and nothing else.
-    ("coordination/db_admin.py", "subprocess"): "Postgres role setup via docker compose exec",
+    ("coordination/db_admin.py", "subprocess", "import subprocess"): AllowEntry(
+        count=1,
+        reason="Postgres role setup via docker compose exec",
+    ),
 }
 
 #: The installer, once it exists (S1-INST): `subprocess` is allowed there for the `chezmoi` and
@@ -45,12 +60,20 @@ INSTALL_DIR = "cli/install"
 INSTALL_TOKENS_ALLOWED = frozenset({"subprocess"})
 
 
-def _findings(sources: list[sec_scan.Source]) -> list[tuple[str, str, int, str]]:
+def _findings(
+    sources: list[sec_scan.Source],
+    allowlist: dict[tuple[str, str, str], AllowEntry] = ALLOWLIST,
+) -> list[tuple[str, str, int, str]]:
     out = []
+    seen: Counter[tuple[str, str, str]] = Counter()
     for source in sources:
         for token, line, text in sec_scan.scan(source):
-            if (source.label, token) in ALLOWLIST:
-                continue
+            key = (source.label, token, text)
+            entry = allowlist.get(key)
+            if entry is not None:
+                seen[key] += 1
+                if seen[key] <= entry.count:
+                    continue
             out.append((source.label, token, line, text))
     return out
 
@@ -62,9 +85,17 @@ def test_the_server_modules_start_no_process_and_name_no_harness_driver():
 
 
 def test_every_allowlist_entry_is_still_needed():
-    used = {(s.label, token) for s in sec_scan.python_sources(SRC, exclude=(INSTALL_DIR,)) for token, _, _ in sec_scan.scan(s)}
-    stale = sorted(set(ALLOWLIST) - used)
-    assert stale == [], f"allowlist entries that match nothing: {stale}"
+    counts = Counter(
+        (s.label, token, text)
+        for s in sec_scan.python_sources(SRC, exclude=(INSTALL_DIR,))
+        for token, _, text in sec_scan.scan(s)
+    )
+    bad = {
+        key: (counts.get(key, 0), entry.count)
+        for key, entry in ALLOWLIST.items()
+        if counts.get(key, 0) != entry.count
+    }
+    assert bad == {}, f"allowlist count mismatch (observed, expected): {bad}"
 
 
 def test_the_allowed_subprocess_never_names_a_harness():
@@ -238,3 +269,49 @@ def test_a_tree_with_a_launch_in_a_module_and_a_script_fails_the_same_scan(tmp_p
     assert ("bin/hook", "claude") in found and ("bin/hook", "claude -p") in found
     assert not any(label.startswith("coordination/cli/install") for label, _ in found)  # excluded, scanned separately
     assert not any(label == "coordination/ok.py" for label, _ in found)
+
+
+def test_allowlist_checks_exact_line_and_count(tmp_path):
+    """Keying on `(label, token, line text)` with an exact count ensures a second `subprocess`
+    import, a `from subprocess import ...`, or a different line in an allowlisted file is never hidden."""
+    src = tmp_path / "src"
+    src.mkdir()
+    target = src / "db_admin.py"
+    allow = {("coordination/db_admin.py", "subprocess", "import subprocess"): AllowEntry(count=1, reason="test")}
+
+    target.write_text("import subprocess\n")
+    assert _findings(sec_scan.python_sources(src), allowlist=allow) == []
+
+    # Same file, same token, different line text -> flagged.
+    target.write_text("import subprocess\nfrom subprocess import run\n")
+    hits = _findings(sec_scan.python_sources(src), allowlist=allow)
+    assert [(label, token, text) for label, token, _, text in hits] == [
+        ("coordination/db_admin.py", "subprocess", "from subprocess import run")
+    ]
+
+    # Same file, same token, exact same line repeated -> count exceeds 1 -> second one flagged.
+    target.write_text("import subprocess\nx = 1\nimport subprocess\n")
+    hits = _findings(sec_scan.python_sources(src), allowlist=allow)
+    assert [(label, token, line, text) for label, token, line, text in hits] == [
+        ("coordination/db_admin.py", "subprocess", 3, "import subprocess")
+    ]
+
+
+def test_runtime_audit_hook_blocks_evasion_launches():
+    """Positive control for the session `sys.addaudithook` in `sec_audit.py`: catches dynamic
+    `importlib` + `getattr` and string concatenation evasions that the static scanner skips."""
+    import importlib
+    import os
+
+    attempts = [
+        ("subprocess.Popen", lambda: getattr(importlib.import_module("sub" + "process"), "Popen")(["cla" + "ude", "-p", "hi"])),
+        ("os.system", lambda: getattr(importlib.import_module("o" + "s"), "system")("true")),
+        ("os.posix_spawn", lambda: getattr(os, "posix_" + "spawn")("/bin/true", ["true"], os.environ)),
+        ("pty.spawn", lambda: getattr(importlib.import_module("p" + "ty"), "spawn")(["true"])),
+        ("os.exec", lambda: getattr(os, "exec" + "v")("/bin/true", ["true"])),
+    ]
+    for expected_event, call in attempts:
+        with sec_audit.expect_audit_block() as captured:
+            with pytest.raises(RuntimeError, match="runtime launch audit event blocked"):
+                call()
+        assert [ev for ev, _ in captured] == [expected_event], (expected_event, captured)

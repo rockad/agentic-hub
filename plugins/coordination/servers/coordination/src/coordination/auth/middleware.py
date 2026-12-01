@@ -48,6 +48,7 @@ from coordination.logging import credential_from_scope
 logger = logging.getLogger("coordination.auth")
 
 PRINCIPAL_KEY = "coordination.principal"
+RAW_PEER_KEY = "coordination.raw_client"
 #: Total request header size above which a request is refused with 413 [design]. It matches the
 #: h11 default of uvicorn (16 KiB); the spec names "header size limits" without a number.
 MAX_HEADER_BYTES = 16 * 1024
@@ -279,7 +280,7 @@ class AccessControlMiddleware:
         verifiable identity and 8.3 requires a binding on every harness key at S2 and S3."""
         if not principal.has_tailnet_binding:
             return False
-        client = scope.get("client")
+        client = scope[RAW_PEER_KEY] if RAW_PEER_KEY in scope else scope.get("client")
         peer = client[0] if client else None
         if self._identity_source is None or not is_trusted_peer(peer, self._config.trusted_proxy_ips):
             return False  # identity is believed only from a trusted proxy peer

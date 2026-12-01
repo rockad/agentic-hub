@@ -131,7 +131,7 @@ class ReviewAdmin:
                 try:
                     frame = build_frame([task_to_dict(task, history_length=shown)])
                 except (ValueError, OverflowError):  # the metadata does not serialise (see `_coord`)
-                    raise AdminError("damaged", "the stored task cannot be shown; deny it or let it expire") from None
+                    raise AdminError("damaged", "the stored task metadata does not serialise; the task cannot be shown") from None
                 return {**_summary(task, index), "all": bool(every), "frame": frame}
         raise AdminError("not_found", f"no held task {task_id}")
 

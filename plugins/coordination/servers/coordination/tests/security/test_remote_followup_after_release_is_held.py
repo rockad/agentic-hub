@@ -17,9 +17,11 @@ from __future__ import annotations
 import json
 import time
 
+import sqlalchemy as sa
 from auth_helpers import bearer
 from a2a.types import a2a_pb2 as pb
 from coordination.service.coord import coord_get
+from coordination.store.tables import api_keys
 from wake_helpers import CARD_AGY, CARD_CLAUDE, H_AGY, H_CLAUDE, HS_CLAUDE, local_caller, make_wake_env, message, run_wake
 
 FIRST = "PEER-FIRST-BODY-5e1f please summarise the repo"
@@ -144,5 +146,74 @@ def test_a_local_followup_still_flows_with_no_hold(pg_db):
             assert "LOCAL-FOLLOWUP-OK" in json.dumps(inbox["tasks"][0]["messages"])
             pending = await http.get("/wake/pending", params={"session": HS_CLAUDE}, headers=bearer(wk.keys.claude))
             assert pending.json()["pending"] == 1 and pending.json()["held_for_review"] == 0
+
+    run_wake(wk, scenario)
+
+
+def test_a_second_remote_followup_while_re_held_is_refused_and_appends_nothing(pg_db):
+    """While a task is back on hold after a remote follow-up, a further remote follow-up over `/a2a/v1`
+    is refused (`UnsupportedOperation`), adds no message and leaks no body."""
+    wk = make_wake_env(pg_db)
+    third = "PEER-THIRD-CANARY-3b7e should never be stored"
+
+    async def scenario(wk):
+        await wk.add_session(H_CLAUDE, HS_CLAUDE)
+        async with wk.client() as http:
+            mcp = wk.mcp(http, wk.keys.claude)
+            await mcp.call("a2a_hello", {"handle": H_CLAUDE})
+            tid = await _released_task(wk, http, mcp, "working")
+
+            r2 = await rpc(http, wk.keys.peer, "SendMessage", send_params(LATER, "m-2", tid))
+            assert r2.status_code == 200 and "result" in r2.json(), r2.text
+
+            r3 = await rpc(http, wk.keys.peer, "SendMessage", send_params(third, "m-3", tid))
+            body = r3.json()
+            assert "error" in body and body["error"]["code"] == -32004, body
+            assert "PEER-THIRD-CANARY" not in r3.text
+
+            task = (await rpc(http, wk.keys.peer, "GetTask", {"id": tid})).json()["result"]
+            assert task["status"]["state"] == "TASK_STATE_INPUT_REQUIRED"
+            assert task["metadata"]["coord"]["hold"] == "quarantine"
+            assert [m["messageId"] for m in task["history"][:1]] == ["m-1"] and len(task["history"]) == 3
+            assert task["history"][-1]["messageId"] == "m-2"
+            assert "PEER-THIRD-CANARY" not in json.dumps(task)
+            await _assert_quarantined(wk, http, mcp, tid)
+
+    run_wake(wk, scenario)
+
+
+def test_a_peer_whose_card_grant_was_removed_cannot_follow_up_over_a2a(pg_db):
+    """After a release, if the peer's `cards_allowed` grant for the task's card is removed, any
+    follow-up over `/a2a/v1` (whether naming the original card or another allowed card as `tenant`)
+    gets the constant 403 `CardNotAllowed` refusal and leaves the task untouched."""
+    wk = make_wake_env(pg_db)
+
+    async def scenario(wk):
+        await wk.add_session(H_CLAUDE, HS_CLAUDE)
+        async with wk.client() as http:
+            mcp = wk.mcp(http, wk.keys.claude)
+            await mcp.call("a2a_hello", {"handle": H_CLAUDE})
+            tid = await _released_task(wk, http, mcp, "working")
+
+            # Revoke the peer's grant for CARD_CLAUDE while keeping CARD_AGY allowed.
+            async with wk.env.engine.begin() as conn:
+                await conn.execute(
+                    sa.update(api_keys).where(api_keys.c.peer_id == "peer1").values(cards_allowed=[CARD_AGY])
+                )
+
+            for tenant in (CARD_CLAUDE, CARD_AGY):
+                params = {**send_params(LATER, f"m-revoked-{tenant}", tid), "tenant": tenant}
+                r = await rpc(http, wk.keys.peer, "SendMessage", params)
+                assert r.status_code == 403, (tenant, r.status_code, r.text)
+                assert r.json()["error"]["message"] == "Card not allowed."
+                assert "PEER-LATER-CANARY" not in r.text
+
+            inbox = (await mcp.call("a2a_inbox"))["structuredContent"]
+            assert inbox["tasks"] == [] and inbox["held_for_review"] == 0
+            pending = await http.get("/wake/pending", params={"session": HS_CLAUDE}, headers=bearer(wk.keys.claude))
+            assert pending.json()["pending"] == 0 and pending.json()["held_for_review"] == 0
+            got = (await mcp.call("a2a_get", {"task_id": tid}))["structuredContent"]["tasks"][0]
+            assert got["state"] == "TASK_STATE_WORKING" and len(got["messages"]) == 2
+            assert "PEER-LATER-CANARY" not in json.dumps(got)
 
     run_wake(wk, scenario)

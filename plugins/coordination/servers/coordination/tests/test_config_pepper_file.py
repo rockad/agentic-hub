@@ -50,9 +50,12 @@ def test_inner_and_leading_whitespace_belongs_to_the_pepper(tmp_path):
 
 
 def test_an_empty_file_is_no_pepper(tmp_path):
-    for content in (b"", b"\n"):
+    for content in (b"", b"\n", b"   \n", b"\t \r\n"):
         cfg = Config.from_env({"A2A_KEY_PEPPER_FILE": write(tmp_path, content)})
         assert cfg.key_pepper is None and cfg.key_pepper_source == "none"
+    assert Config.from_env({"A2A_KEY_PEPPER": "   "}).key_pepper_source == "none"
+    cfg = Config.from_env({"A2A_KEY_PEPPER_FILE": write(tmp_path, b"  \n"), "A2A_KEY_PEPPER": CANARY})
+    assert cfg.key_pepper == CANARY and cfg.key_pepper_source == "env"
 
 
 def test_an_unset_or_empty_file_variable_is_the_old_behaviour():

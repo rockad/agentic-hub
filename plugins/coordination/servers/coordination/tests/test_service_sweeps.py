@@ -213,3 +213,18 @@ def test_the_sdk_interrupted_task_timeout_is_not_in_our_request_path():
 
 def test_sweep_result_total():
     assert SweepResult(1, 2, 3, 4, 5).total == 15
+
+
+def test_sweep_forgets_idle_rate_limiter_entries(config):
+    from coordination.service.quotas import WINDOW_S
+
+    async def go():
+        async with service_env(config) as env:
+            await env.add_session(H_A1)
+            await env.service.send_message(remote("p", (CARD_A,)), CARD_A, msg("hi"), metadata=to_meta(H_A1))
+            assert "peer:p" in env.service._limiter._hits
+            env.clock.advance(seconds=WINDOW_S + 1)
+            await env.service.sweep()
+            return dict(env.service._limiter._hits)
+
+    assert run(go()) == {}

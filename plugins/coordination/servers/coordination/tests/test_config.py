@@ -151,3 +151,14 @@ def test_custom_port_derives_allowed_hosts_and_public_url_when_unset():
 
 def test_empty_key_pepper_is_treated_as_unset():
     assert Config.from_env({"A2A_KEY_PEPPER": ""}).key_pepper is None
+
+
+@pytest.mark.parametrize("raw", ["*", "not-an-ip", "10.0.0.1,*", "10.0.0.999", "10.0.0.0/33", "localhost"])
+def test_trusted_proxy_ips_rejects_non_ip_or_wildcard(raw):
+    with pytest.raises(ConfigError, match="A2A_TRUSTED_PROXY_IPS"):
+        Config.from_env({"A2A_TRUSTED_PROXY_IPS": raw})
+
+
+def test_trusted_proxy_ips_accepts_ip_and_cidr():
+    c = Config.from_env({"A2A_TRUSTED_PROXY_IPS": "10.0.0.1, 10.0.0.0/24, ::1, fd00::/8"})
+    assert c.trusted_proxy_ips == ("10.0.0.1", "10.0.0.0/24", "::1", "fd00::/8")

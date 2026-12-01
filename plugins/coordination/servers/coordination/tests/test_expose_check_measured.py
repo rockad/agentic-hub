@@ -178,12 +178,19 @@ def test_rate_limits_need_both_the_limiter_and_the_guess_counter():
     [
         (True, "127.0.0.1:8121", "pass"),
         (True, "[::1]:8121", "pass"),
+        (True, "[::1]", "pass"),
         (True, "localhost:8121", "pass"),
         (True, "127.5.5.5:8121", "pass"),
         (False, "127.0.0.1:8121", "fail"),  # the setting is off
         (True, "0.0.0.0:8121", "fail"),
         (True, "100.64.0.1:8121", "fail"),
         (True, "[::]:8121", "fail"),
+        (True, "[::1", "fail"),
+        (True, "[::1]evil", "fail"),
+        (True, "[::1]:", "fail"),
+        (True, "[::1]:abc", "fail"),
+        (True, "[::1]:70000", "fail"),
+        (True, "[localhost]:8121", "fail"),
         (True, "example.org:8121", "fail"),
         (True, "not a bind\x1b[31m", "fail"),
         (True, None, "fail"),  # nothing is listening

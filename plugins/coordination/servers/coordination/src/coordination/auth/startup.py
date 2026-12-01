@@ -106,6 +106,12 @@ def problems(config: Config, *, workers: int = 1) -> list[str]:
         out.append(f"A2A_EXPOSURE_STAGE={config.exposure_stage} needs an https:// A2A_PUBLIC_URL")
     if late and not config.trusted_proxy_ips:
         out.append(f"A2A_EXPOSURE_STAGE={config.exposure_stage} needs A2A_TRUSTED_PROXY_IPS (no TLS proxy configured)")
+    for entry in config.trusted_proxy_ips:
+        try:
+            ipaddress.ip_network(entry, strict=False)
+        except ValueError:
+            out.append(f"A2A_TRUSTED_PROXY_IPS contains invalid IP or CIDR entry {entry!r}")
+            break
     if late and not config.public_listener_enabled:
         out.append(f"A2A_EXPOSURE_STAGE={config.exposure_stage} needs the public listener (A2A_PUBLIC_LISTEN) enabled")
     if config.exposure_stage == "s1" and config.public_listener_enabled:

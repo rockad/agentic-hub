@@ -394,7 +394,7 @@ Tick a box when it is done and say so in the commit that changes it. Items marke
 
 ### 4.2 S1: now running
 
-**State on 2026-11-29 (after PR #137).**
+**State on 2026-12-01 (coordination 0.2.10 live).**
 
 - [x] AW1 to AW4 (agy idle wake, Z23) merged as PR #128 (`ccbb9a4`, head `98d69b3`, 2026-11-29); review history in section 1; the last Opus wording minors are applied in this docs commit
 - [x] Decisions recorded in master-plan 12.3: Z24 (opt-in background listener, precondition met), Z25 (sender update counter, no wake), Z26 (cognitive-engine merge ruling)
@@ -420,7 +420,7 @@ Tick a box when it is done and say so in the commit that changes it. Items marke
 - [ ] Before any S2 exposure: B13 (one error shape for unknown card, no session, not yours and not found, for remote-peer callers) with Phase 3A (S2-LISTEN and the guess counter); also from the S1-DOC findings: state of the S1-DOC findings on 2026-11-29 [verified by running `a2a-coord expose check` read-only and reading `docker-compose.yml`]: the expose check is real (PR #127, an itemised PASS, FAIL and MANUAL report; at stage s1 it fails the https public URL, the rate limits and guess counter, and the 8121 loopback listener, as expected), `A2A_KEY_PEPPER` is passed through compose (optional), and the dump age shows in `a2a-coord status` and in the check (`backup_dump_fresh`); still open: no 8121 listener and no guess counter (Phase 3A)
 - [ ] S1-GATE: the user's live checks with Claude Code and agy, with the field-test ledger as evidence; Opus final verification (section 4.8 lists the agy items)
 
-### 4.3 S1 Security Suite & Fix Queue PRs (Merged & Deployed through 0.2.10)
+**S1 Security Suite & Fix Queue PRs (Merged & Deployed through 0.2.10):**
 
 - [x] **PR #141** (`2f119ca`, plugin `0.2.5`): S1-SEC M1 (re-hold remote follow-up after release).
 - [x] **PR #140** (`bc8c221`, tests only): PG/BKP dump/restore and Z6 atomic exit tests.

@@ -74,6 +74,17 @@ def test_condition_trusted_proxies_must_not_be_empty_at_s2_and_s3(cards, stage):
     assert "A2A_TRUSTED_PROXY_IPS" in refused(env_for(cards, stage, A2A_TRUSTED_PROXY_IPS=""))
 
 
+@pytest.mark.parametrize("bad_entry", ["*", "not-an-ip", "10.0.0.0/33"])
+def test_condition_trusted_proxies_must_be_valid_ip_or_cidr(cards, bad_entry):
+    import dataclasses
+
+    from coordination.auth.startup import problems
+
+    assert "A2A_TRUSTED_PROXY_IPS" in refused(env_for(cards, "s2", A2A_TRUSTED_PROXY_IPS=bad_entry))
+    cfg = dataclasses.replace(Config.from_env(env_for(cards, "s2")), trusted_proxy_ips=(bad_entry,))
+    assert any("A2A_TRUSTED_PROXY_IPS" in p for p in problems(cfg))
+
+
 @pytest.mark.parametrize("stage", ["s2", "s3"])
 def test_condition_public_listener_must_be_enabled_at_s2_and_s3(cards, stage):
     assert "A2A_PUBLIC_LISTEN" in refused(env_for(cards, stage, A2A_PUBLIC_LISTEN=""))

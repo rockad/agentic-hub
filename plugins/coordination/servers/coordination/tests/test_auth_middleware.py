@@ -387,6 +387,32 @@ def test_the_trusted_peer_list_takes_addresses_and_ranges_and_ignores_bad_entrie
     assert not is_trusted_peer("testclient", ("10.0.0.7",))
 
 
+def test_tailnet_identity_checks_raw_peer_when_proxy_rewrote_client():
+    from coordination.auth.middleware import RAW_PEER_KEY
+
+    store, inner = tailnet_stack()
+    token = add_key(store, LOCAL_HARNESS, card_id="claude-code@box", tailnet_node="box")
+
+    class RewritingProxy:
+        def __init__(self, wrapped, raw_peer: str, forwarded_client: str) -> None:
+            self._wrapped = wrapped
+            self._raw = raw_peer
+            self._fwd = forwarded_client
+
+        async def __call__(self, scope, receive, send):
+            if scope["type"] == "http":
+                scope = {**scope, RAW_PEER_KEY: (self._raw, 12345), "client": (self._fwd, 0)}
+            await self._wrapped(scope, receive, send)
+
+    # Trusted raw TCP peer (10.0.0.7) whose scope["client"] was rewritten to the forwarded client (100.64.0.5) passes.
+    ok_app = RewritingProxy(inner, "10.0.0.7", "100.64.0.5")
+    assert client_for(ok_app, peer="100.64.0.5").post("/mcp", headers={**bearer(token), "X-Fake-Node": "box"}).status_code == 200
+
+    # Untrusted raw TCP peer (192.0.2.9) even if scope["client"] looks trusted (10.0.0.7) is refused.
+    bad_app = RewritingProxy(inner, "192.0.2.9", "10.0.0.7")
+    assert client_for(bad_app, peer="10.0.0.7").post("/mcp", headers={**bearer(token), "X-Fake-Node": "box"}).status_code == 403
+
+
 # errors and headers --------------------------------------------------------------------------
 
 

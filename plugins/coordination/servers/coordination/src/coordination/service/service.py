@@ -1037,6 +1037,7 @@ class CoordinationService:
                 requeued += 1
                 stored = await self._store.get(task_id)
                 await self._notify(await self._store.get_index(task_id), stored.task if stored else None)
+        self._limiter.forget_idle()
         return SweepResult(ended, submitted, held, failed, requeued)
 
     async def _system_transition(self, task_id: str, to: State, reason: str, *, expect_held: bool) -> bool:

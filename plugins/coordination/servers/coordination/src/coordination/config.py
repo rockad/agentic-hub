@@ -18,6 +18,7 @@ only parses and types, plus the one derived field `public_listener_enabled`.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, fields
@@ -53,7 +54,7 @@ def _read_secret_file(name: str, path: str) -> str | None:
         raise ConfigError(f"{name}: {path} is not UTF-8 text") from None
     # one trailing line ending, the way `echo` and an editor leave one; nothing else is trimmed
     text = text.removesuffix("\r\n") if text.endswith("\r\n") else text.removesuffix("\n")
-    return text or None
+    return text if text.strip() else None
 
 
 def _str(name: str, raw: str) -> str:
@@ -80,6 +81,16 @@ def _flag(name: str, raw: str) -> bool:
 
 def _csv(name: str, raw: str) -> tuple[str, ...]:
     return tuple(part.strip() for part in raw.split(",") if part.strip())
+
+
+def _trusted_proxy_ips(name: str, raw: str) -> tuple[str, ...]:
+    entries = _csv(name, raw)
+    for entry in entries:
+        try:
+            ipaddress.ip_network(entry, strict=False)
+        except ValueError:
+            raise ConfigError(f"{name}: expected IP address or CIDR range, got {entry!r}") from None
+    return entries
 
 
 def _choice(options: tuple[str, ...]) -> Callable[[str, str], str]:
@@ -183,17 +194,18 @@ class Config:
 
 def _resolve_pepper(values: dict[str, Any]) -> None:
     """S-d: the pepper comes from the file when there is one, else from the deprecated plain variable. An
-    empty file is "no file pepper" (compose mounts `/dev/null` when no pepper secret is set up). Both with a
-    value is an error: a silent winner could hash new keys with the wrong pepper."""
+    empty or whitespace-only file is "no file pepper" (compose mounts `/dev/null` when no pepper secret is
+    set up). Both with a value is an error: a silent winner could hash new keys with the wrong pepper."""
     path = values.get("key_pepper_file")
-    plain = values.get("key_pepper")
+    plain_raw = values.get("key_pepper")
+    plain = plain_raw if plain_raw and plain_raw.strip() else None
     from_file = _read_secret_file("A2A_KEY_PEPPER_FILE", path) if path else None
-    if from_file is not None and plain:
+    if from_file is not None and plain is not None:
         raise ConfigError("A2A_KEY_PEPPER and A2A_KEY_PEPPER_FILE are both set; use A2A_KEY_PEPPER_FILE only")
     if from_file is not None:
         values["key_pepper"], values["key_pepper_source"] = from_file, "file"
-    elif plain:
-        values["key_pepper_source"] = "env"
+    elif plain is not None:
+        values["key_pepper"], values["key_pepper_source"] = plain, "env"
     else:
         values["key_pepper"], values["key_pepper_source"] = None, "none"
 
@@ -215,7 +227,7 @@ _SPEC: dict[str, tuple[str, Callable[[str, str], Any]]] = {
     "allow_writes": ("A2A_ALLOW_WRITES", _flag),
     "allowed_hosts": ("A2A_ALLOWED_HOSTS", _csv),
     "allowed_origins": ("A2A_ALLOWED_ORIGINS", _csv),
-    "trusted_proxy_ips": ("A2A_TRUSTED_PROXY_IPS", _csv),
+    "trusted_proxy_ips": ("A2A_TRUSTED_PROXY_IPS", _trusted_proxy_ips),
     "cards_file": ("A2A_CARDS_FILE", _str),
     "key_pepper": ("A2A_KEY_PEPPER", _opt_str),
     "key_pepper_file": ("A2A_KEY_PEPPER_FILE", _opt_str),

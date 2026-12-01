@@ -82,12 +82,13 @@ from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
-from starlette.types import Lifespan
+from starlette.types import ASGIApp, Lifespan, Receive, Scope, Send
 
 from coordination.a2a import A2AEndpoint
 from coordination.admin.server import AdminServer
 from coordination.audit import AuditLog
 from coordination.auth.middleware import (
+    RAW_PEER_KEY,
     AccessControlMiddleware,
     IdentitySource,
     RateLimiter,
@@ -347,6 +348,20 @@ def build_server_app(
     return app
 
 
+class _RawPeerMiddleware:
+    """Preserves the raw TCP peer `scope["client"]` before uvicorn's `ProxyHeadersMiddleware`
+    rewrites `scope["client"]` from `X-Forwarded-For`, so `is_trusted_peer` checks the real TCP
+    connection rather than a forwarded header value."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] in ("http", "websocket"):
+            scope = {**scope, RAW_PEER_KEY: scope.get("client")}
+        await self._app(scope, receive, send)
+
+
 def make_server(app: Starlette, uvicorn_config):
     """A uvicorn `Server` that answers parked wake listeners `503` (`Retry-After: 5`) the moment
     SIGTERM or SIGINT arrives (spec 7.2, S1-WAKE).
@@ -366,6 +381,8 @@ def make_server(app: Starlette, uvicorn_config):
 
         async def startup(self, sockets=None):  # type: ignore[no-untyped-def]
             self.loop = asyncio.get_running_loop()
+            if self.config.loaded and self.config.proxy_headers:
+                self.config.loaded_app = _RawPeerMiddleware(self.config.loaded_app)
             await super().startup(sockets=sockets)
 
         def handle_exit(self, sig, frame):  # type: ignore[no-untyped-def]

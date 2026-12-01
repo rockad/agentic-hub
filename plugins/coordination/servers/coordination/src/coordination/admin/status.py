@@ -461,11 +461,27 @@ class StatusAdmin:
 
 def _is_loopback_bind(bind: str) -> bool:
     """`host:port`, `[v6]:port` or a bare host; True for `localhost` and any loopback address."""
-    host = bind.strip()
-    if host.startswith("["):
-        host = host[1:].split("]", 1)[0]
-    elif host.count(":") == 1:
-        host = host.rsplit(":", 1)[0]
+    raw = bind.strip()
+    if raw.startswith("["):
+        host, sep, rest = raw[1:].partition("]")
+        if sep != "]":
+            return False
+        if rest:
+            if not rest.startswith(":"):
+                return False
+            port = rest[1:]
+            if not port.isdigit() or not 1 <= int(port) <= 65535:
+                return False
+        try:
+            return ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            return False
+    if raw.count(":") == 1:
+        host, port = raw.rsplit(":", 1)
+        if not port.isdigit() or not 1 <= int(port) <= 65535:
+            return False
+    else:
+        host = raw
     if host.lower() == "localhost":
         return True
     try:

@@ -275,7 +275,7 @@ def test_the_secret_is_not_in_the_postgres_log_when_the_password_statement_fails
     message = str(failed.value)
     logs = _pg_logs(pg_server)
     # It failed where intended: at the ALTER ROLE, not at an earlier statement (an unconditional
-    # CREATE ROLE would fail first with "role already exists").
+    # CREATE ROLE would fail first with "cannot execute CREATE ROLE in a read-only transaction").
     assert "cannot execute ALTER ROLE in a read-only transaction" in message
     assert "read-only transaction" in logs  # and the server logged the failure (the scan has something to scan)
     assert not contains_secret(message, secret)
@@ -371,7 +371,11 @@ def test_the_watch_sees_a_20_ms_process_but_not_a_1_ms_one_is_out_of_its_reach(p
     assert any(h.startswith("host") for h in watch.hits)
 
 
-def _docker_shim(fakebin: Path, log_dir: Path, container: str, database: str) -> None:
+def _sed_bre_escape(text: str) -> str:
+    return "".join("\\" + ch if ch in r"\[]^$.*/" else ch for ch in text)
+
+
+def _docker_shim(fakebin: Path, log_dir: Path, container: str, database: str, server_password: str) -> None:
     """A `docker` that records its argv and environment, then runs the SQL on stdin with psql in the
     test container (instead of `docker compose exec`, which needs the compose project)."""
     real = shutil.which("docker")
@@ -379,13 +383,14 @@ def _docker_shim(fakebin: Path, log_dir: Path, container: str, database: str) ->
     fakebin.mkdir(parents=True, exist_ok=True)
     log_dir.mkdir(parents=True, exist_ok=True)
     shim = fakebin / "docker"
+    expected_pw = _sed_bre_escape(server_password)
     shim.write_text(
         "#!/bin/sh\n"
         f'printf "%s\\n" "$@" >> "{log_dir}/docker.argv"\n'
-        # Only the test server's own password (the line `PGPASSWORD=<it>`) is replaced by a marker,
-        # not the whole variable: a leak of the dump secret under that name, or any other, is still
-        # logged and caught, and the marker line proves the environment was logged.
-        f'env | sed "s/^PGPASSWORD=$PGPASSWORD\\$/PGPASSWORD=<marker>/" >> "{log_dir}/docker.env"\n'
+        # Bake the test server's known password into the pattern at shim creation (never live
+        # $PGPASSWORD): a leak of the dump secret under PGPASSWORD, or any other name, stays
+        # unmasked in docker.env and is caught, while <marker> proves the environment was logged.
+        f"env | sed 's/^PGPASSWORD={expected_pw}$/PGPASSWORD=<marker>/' >> \"{log_dir}/docker.env\"\n"
         f'exec "{real}" exec -i -e PGPASSWORD "{container}" psql -h 127.0.0.1 -U {PG_USER} '
         f'-d "${{TEST_DB:-{database}}}" -X -q -v ON_ERROR_STOP=1\n'
     )
@@ -399,7 +404,7 @@ def test_the_real_subprocess_runner_puts_the_secret_in_no_argv_no_environment_no
     secret = _canary("spawned")
     secrets_dir, _, compose = _make_stack(tmp_path, secret)
     fakebin, logs = tmp_path / "fakebin", tmp_path / "shimlog"
-    _docker_shim(fakebin, logs, pg_server.name, db)
+    _docker_shim(fakebin, logs, pg_server.name, db, pg_server.password)
     environ = {**os.environ, "PATH": f"{fakebin}:{os.environ['PATH']}", "PGPASSWORD": pg_server.password}
 
     with ArgvWatch([secret], pg_server.name) as watch:
@@ -422,6 +427,17 @@ def test_the_real_subprocess_runner_puts_the_secret_in_no_argv_no_environment_no
     assert "does not exist" in str(failed.value)
     watch.assert_clean()
     assert not seen_in_logs(pg_server, secret)
+
+    # Positive control on the shim itself: a PGPASSWORD holding the dump secret is NOT masked.
+    probe_logs = tmp_path / "probelog"
+    probe_bin = tmp_path / "probebin"
+    _docker_shim(probe_bin, probe_logs, pg_server.name, db, pg_server.password)
+    subprocess.run(
+        [str(probe_bin / "docker"), "compose", "version"],
+        input="SELECT 1;\n", text=True, capture_output=True, check=False,
+        env={**os.environ, "PGPASSWORD": secret},
+    )
+    assert contains_secret((probe_logs / "docker.env").read_text(), secret)
 
 
 def test_backup_script_run_shows_the_secret_in_no_process_argument_and_no_container_inspect(

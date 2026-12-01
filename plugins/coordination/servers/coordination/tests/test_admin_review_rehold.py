@@ -167,6 +167,7 @@ def test_showing_a_task_whose_metadata_does_not_serialise_fails_closed():
     with pytest.raises(AdminError) as e:
         asyncio.run(review_of(bad).show({"task_id": bad.id}))
     assert e.value.code == "damaged"
+    assert "cannot be shown" in str(e.value) and "deny" not in str(e.value)
 
 
 @pytest.mark.parametrize("value", [float("nan"), float("inf")], ids=["nan", "inf"])

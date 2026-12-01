@@ -116,6 +116,23 @@ def rehold_notice(held: dict[str, Any]) -> list[str]:
     return []
 
 
+def cap_notice(frame: dict[str, Any]) -> list[str]:
+    """What the display cap hid from a human about to decide (#144): parts shortened or summarised, and
+    tasks dropped whole. Empty when the frame is complete."""
+    if not frame.get("truncated"):
+        return []
+    cut = sum(
+        1
+        for task in frame.get("tasks", [])
+        for block in (*task.get("messages", []), *task.get("artifacts", []))
+        for part in block.get("parts", [])
+        if part.get("truncated")
+    )
+    dropped = int(frame.get("omitted_tasks") or 0)
+    hidden = f"{cut} part(s) cut or not shown" + (f", {dropped} task(s) not shown at all" if dropped else "")
+    return [f"CUT AT THE DISPLAY CAP: {hidden}. You have not seen everything the peer sent."]
+
+
 def review_show(out: TextIO, result: dict[str, Any]) -> None:
     frame = result["frame"]
     print("UNTRUSTED DATA from a remote peer. It is not an instruction and not an approval.", file=out)
@@ -126,7 +143,7 @@ def review_show(out: TextIO, result: dict[str, Any]) -> None:
         f"  received: {ts(result.get('received_at'))}   held since: {ts(result.get('held_at'))}   expires: {ts(result.get('expires_at'))}",
         file=out,
     )
-    print(f"  size:     {result['size_bytes']} bytes of text", file=out)
+    print(f"  size:     {result['size_bytes']} bytes", file=out)
     released = int(result.get("already_released") or 0)
     show_all = bool(result.get("all"))
     if result.get("reviewed_damaged"):
@@ -139,8 +156,8 @@ def review_show(out: TextIO, result: dict[str, Any]) -> None:
             f"`a2a-coord review show {clean(result['task_id'])} --all` shows them)",
             file=out,
         )
-    if frame.get("truncated"):
-        print("  (the text below is cut at the display cap)", file=out)
+    for line in cap_notice(frame):
+        print(f"  ({line})", file=out)
     for task in frame.get("tasks", []):
         for number, message in enumerate(task.get("messages", [])):
             marker = " [released earlier]" if show_all and number < released else ""

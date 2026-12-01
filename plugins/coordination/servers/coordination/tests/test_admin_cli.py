@@ -393,6 +393,45 @@ def test_review_show_all_refuses_without_a_terminal_like_show():
     assert code == 1 and "terminal" in err and client.calls == []
 
 
+# -- #144: what the display cap hid is said before the body and before the release phrase ------------------
+
+CUT = {
+    **FIRST_HOLD, "size_bytes": 262144,
+    "frame": {"untrusted": True, "truncated": True, "tasks": [{"messages": [{"message_id": "m1", "role": "ROLE_USER", "parts": [
+        {"type": "data", "data": {"i": 0}},
+        {"type": "data", "omitted": True, "media_type": "application/json", "size": 32700, "truncated": True},
+        {"type": "data", "omitted": True, "media_type": "application/json", "size": 32700, "truncated": True},
+    ]}]}]},
+}  # fmt: skip
+
+
+def test_review_show_says_how_many_parts_the_display_cap_hid():
+    _, out, _, _ = run_cli(["review", "show", TASK], client=FakeClient(replies={"review.show": CUT}))
+    assert "CUT AT THE DISPLAY CAP: 2 part(s) cut or not shown" in out
+    assert out.index("CUT AT THE DISPLAY CAP") < out.index("--- message")
+    assert "262144 bytes" in out and "bytes of text" not in out
+
+
+def test_review_show_names_tasks_dropped_whole():
+    dropped = {**CUT, "frame": {**CUT["frame"], "tasks": [], "omitted_tasks": 1}}
+    _, out, _, _ = run_cli(["review", "show", TASK], client=FakeClient(replies={"review.show": dropped}))
+    assert "1 task(s) not shown at all" in out
+
+
+def test_releasing_a_cut_task_warns_before_the_phrase_and_the_prompt_is_unchanged():
+    client = FakeClient(replies={"review.show": CUT, "review.release": {"task_id": TASK, "state": "TASK_STATE_SUBMITTED", "released": True}})
+    term = FakeTerminal(typed=PHRASE)
+    code, out, _, client = run_cli(["review", "release", TASK], terminal=term, client=client)
+    assert code == 0 and "You have not seen everything the peer sent." in out
+    assert out.index("CUT AT THE DISPLAY CAP") < out.index("released to SUBMITTED")
+    assert term.prompts == [f"Type '{PHRASE}' to release this task: "]
+
+
+def test_a_complete_frame_has_no_cap_line():
+    _, out, _, _ = run_cli(["review", "show", TASK], client=FakeClient(replies={"review.show": FIRST_HOLD}))
+    assert "DISPLAY CAP" not in out
+
+
 def test_review_show_says_so_when_the_release_record_is_damaged():
     damaged = {**REHELD, "already_released": 0, "new_messages": 3, "reviewed_damaged": True}
     _, out, _, _ = run_cli(["review", "show", TASK], client=FakeClient(replies={"review.show": damaged}))

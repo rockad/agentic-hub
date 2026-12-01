@@ -305,6 +305,31 @@ def test_a_data_part_over_32_kib_is_summarised():
     assert part["omitted"] is True and part["truncated"] is True and "data" not in part
 
 
+def data_task(count: int, *, blob_bytes: int = F.MAX_PART_BYTES - 64) -> pb.Task:
+    """One message of `count` data parts, each just under the 32 KiB part cap, so each is inlined alone."""
+    task = text_task([])
+    for i in range(count):
+        add_data(task.history[0], {"i": i, "blob": "z" * blob_bytes}, "application/json")
+    return task
+
+
+def test_oversized_data_parts_are_summarised_and_the_task_is_kept():
+    """#144: eight inlined data parts of almost 32 KiB each used to drop the whole task, so a reviewer saw
+    no message at all. The task stays, the largest data parts become `omitted` summaries with their size."""
+    frame = F.build_frame([F.task_to_dict(data_task(8))])
+    parts = frame["tasks"][0]["messages"][0]["parts"]
+    summarised = [p for p in parts if p.get("omitted")]
+    assert len(F.render_text(frame).encode()) <= F.MAX_RESULT_BYTES
+    assert "omitted_tasks" not in frame and len(parts) == 8
+    assert frame["truncated"] is True and 0 < len(summarised) < 8
+    assert all(p["truncated"] is True and p["size"] > F.MAX_PART_BYTES - 64 and "data" not in p for p in summarised)
+
+
+def test_data_parts_under_the_cap_stay_inlined():
+    frame = F.build_frame([F.task_to_dict(data_task(1))])
+    assert "truncated" not in frame and "data" in frame["tasks"][0]["messages"][0]["parts"][0]
+
+
 def test_artifacts_and_history_length():
     task = text_task(["one"])
     task.history.add(message_id="m2", role=pb.Role.ROLE_AGENT).parts.add(text="two")

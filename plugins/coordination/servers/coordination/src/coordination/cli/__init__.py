@@ -236,7 +236,8 @@ class _Cli:
         held = self.client.call("review.show", {"task_id": a.task_id})
         print(f"task {render.clean(held['task_id'])} from {render.clean(held['peer'])} to {render.clean(held.get('card') or '-')}, {held['size_bytes']} bytes", file=self.out)
         if action == "release":
-            for line in render.rehold_notice(held):
+            # #144: a warning, not a refusal (D19 has no skip flag; whether a cut task may be released at all is open).
+            for line in (*render.rehold_notice(held), *render.cap_notice(held.get("frame") or {})):
                 print(line, file=self.out)
         phrase = phrase_for(action, a.task_id)
         if not confirm(self.terminal, f"Type '{phrase}' to {action} this task: ", phrase):

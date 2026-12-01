@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 import pytest
 
 from a2a.types import a2a_pb2 as pb
+from google.protobuf import json_format
 from coordination.admin.protocol import AdminError
 from coordination.admin.review import ReviewAdmin, _released
 from coordination.mcp.frame import MAX_RESULT_BYTES, render_text
@@ -119,6 +120,21 @@ def test_show_all_returns_the_whole_history_and_the_default_only_what_is_new():
     assert texts(default["frame"]) == ["new one"] and default["all"] is False
     assert texts(everything["frame"]) == ["released one", "released two", "new one"] and everything["all"] is True
     assert everything["already_released"] == 2 and everything["size_bytes"] == len("new one")  # the decision size
+
+
+def test_show_keeps_a_task_of_oversized_data_parts_and_counts_their_size():
+    """#144: a held task of eight data parts of almost 32 KiB each is shown (its largest parts summarised),
+    not dropped from the frame, and its size is not reported as 0 bytes."""
+    task = make_task([])
+    message = task.history.add(message_id="m0", role=pb.Role.ROLE_USER)
+    for i in range(8):
+        json_format.ParseDict({"i": i, "blob": "z" * (31 * 1024)}, message.parts.add(media_type="application/json").data)
+    shown = show(task)
+    frame = shown["frame"]
+    assert len(render_text(frame).encode()) <= MAX_RESULT_BYTES
+    assert len(frame["tasks"]) == 1 and "omitted_tasks" not in frame
+    assert any(p.get("omitted") for p in frame["tasks"][0]["messages"][0]["parts"])
+    assert shown["size_bytes"] > 8 * 31 * 1024
 
 
 @pytest.mark.parametrize("bad", ["yes", 1, "true", [], {}])

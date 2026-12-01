@@ -28,7 +28,7 @@ set +x # a trace (sh -x, or SHELLOPTS set by the caller) would print the keys: n
 unset A2A_API_KEY
 # A secret holder must not have come in through the environment: an imported variable stays exported
 # when it is assigned, and would reach every child.
-unset dr_ckey dr_akey dr_hkey dr_fbtok dr_atok dr_etok dr_eauth dr_mcp_key dr_pkey pr_key
+unset dr_ckey dr_akey dr_hkey dr_fbtok dr_atok dr_ctok dr_etok dr_eauth dr_mcp_key dr_pkey pr_key A2A_AGY_KEY
 unset dr_hextra dr_hmulti dr_env_keyfile dr_set_keyfile
 LC_ALL=C
 export LC_ALL

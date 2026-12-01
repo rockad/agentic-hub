@@ -1817,11 +1817,11 @@ def test_nothing_in_the_doctor_writes_runs_the_harnesses_or_evaluates_text():
 
 def test_every_key_holder_is_unset_before_it_is_assigned_and_no_secret_is_echoed():
     text = code()
-    assert "unset dr_ckey dr_akey dr_hkey dr_fbtok dr_atok dr_etok dr_eauth dr_mcp_key dr_pkey pr_key" in text
+    assert "unset dr_ckey dr_akey dr_hkey dr_fbtok dr_atok dr_ctok dr_etok dr_eauth dr_mcp_key dr_pkey pr_key A2A_AGY_KEY" in text
     assert text.index("set +x") < text.index("unset A2A_API_KEY"), "set +x comes before anything that handles a key"
     for line in text.splitlines():
         if re.match(r"\s*(info|ok|warn|fail)\b", line):
-            assert not re.search(r"\$\{?(dr_ckey|dr_akey|dr_hkey|dr_fbtok|dr_atok|dr_etok|dr_mcp_key|dr_pkey|pr_key|KEY)\b", line), line
+            assert not re.search(r"\$\{?(dr_ckey|dr_akey|dr_hkey|dr_fbtok|dr_atok|dr_ctok|dr_etok|dr_mcp_key|dr_pkey|pr_key|A2A_AGY_KEY|KEY)\b", line), line
 
 
 def test_the_doctor_output_is_ascii_only_in_the_source_too():
@@ -1830,7 +1830,7 @@ def test_the_doctor_output_is_ascii_only_in_the_source_too():
 
 # ---- review findings of PR #105 (Opus) ---------------------------------------------------------
 
-HOLDERS = ("dr_ckey", "dr_akey", "dr_hkey", "dr_fbtok", "dr_atok", "dr_etok", "dr_eauth", "dr_mcp_key", "dr_pkey", "pr_key")
+HOLDERS = ("dr_ckey", "dr_akey", "dr_hkey", "dr_fbtok", "dr_atok", "dr_ctok", "dr_etok", "dr_eauth", "dr_mcp_key", "dr_pkey", "pr_key", "A2A_AGY_KEY")
 
 
 def test_no_imported_secret_holder_reaches_a_child_on_the_probe_path_either(world, stub, tmp_path_factory):

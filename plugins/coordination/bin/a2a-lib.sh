@@ -212,6 +212,7 @@ a2a_state_dir() {
 #     value does not confuse it); a file that does not parse to that path gives no key.
 # Needs awk for the JSON shape (POSIX; a missing awk gives no key, silently, like a missing file).
 a2a_agy_key() {
+  unset A2A_AGY_KEY a2a_ak_txt a2a_ak_vals a2a_ak_toks a2a_ak_line a2a_ak_tok
   A2A_AGY_KEY=
   [ -f "$1" ] && [ -r "$1" ] || return 1
   a2a_ak_txt=$(head -c 65536 "$1" 2>/dev/null | tr '\n\r\t' '   ')

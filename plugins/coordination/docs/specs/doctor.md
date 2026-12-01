@@ -30,7 +30,7 @@ Each point has a test; `World.run` applies the last three to every run.
 
 Like the hooks: `LC_ALL=C`, then `. "$DIR/a2a-lib.sh"` and `a2a_load_config` (`$DIR` is the folder of the script), so the effective `A2A_SERVER_URL`, `A2A_CARD`, `A2A_AGY_CARD`, `A2A_KEY_FILE`, `A2A_AGY_KEY_FILE` and `A2A_LISTEN_BACKGROUND` are the ones the hooks would see, from the environment or `${A2A_SETTINGS_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/a2a-coord/settings}`. [verified: `test_the_server_url_can_come_from_the_settings_file`, `test_the_key_and_card_settings_are_read_through_the_lib`, `test_the_doctor_reads_settings_like_the_hooks_do`] A lib that is missing is `FAIL a2a-lib.sh not found next to a2a-doctor` and the rest still runs. [verified: `test_a_missing_lib_is_a_fail_and_the_rest_still_runs`] It also works when started as `sh a2a-doctor` from its own folder (no slash in `$0`). [verified: `test_the_doctor_finds_the_lib_whatever_way_it_is_started`]
 
-The server URL is checked once, as the hook scripts check it: `http://` or `https://` followed by at least one character, and only `A-Za-z0-9._~:/@%-`. A bad one is a `FAIL` with the reason (the value is not echoed) and the network checks are skipped; the snippet then shows the default `http://127.0.0.1:8120`. A trailing `/` is dropped. [verified: `test_a_bad_server_url_is_a_fail_...`, `test_a_server_url_with_a_trailing_slash_is_accepted`]
+The server URL is checked once, as the hook scripts check it: `http://` or `https://` followed by at least one character, and only `A-Za-z0-9._~:/@%-`. A bad one is a `FAIL` with the reason (the value is not echoed) and the network checks are skipped; the snippet then shows the default `http://127.0.0.1:8120`. A trailing `/` is dropped. Since S3-SEC m3 the hooks' own rule `a2a_url_check` decides when the lib is present: plain `http://` is accepted only for `127.0.0.1`, `localhost` and `[::1]` (optional port), any other host must be `https://`; an `http://` URL to another host is a `FAIL` ("is plain http to a host that is not loopback (the hooks refuse it: use https://, ...)") and the network checks are skipped, so the doctor never sends a key where a hook would not. [verified: `test_a_bad_server_url_is_a_fail_...`, `test_a_server_url_with_a_trailing_slash_is_accepted`, `test_plain_http_to_a_host_that_is_not_loopback_is_a_fail_and_skips_the_network`, `test_a_loopback_http_or_any_https_url_is_accepted_by_the_url_check`]
 
 ## 4. Sections and checks
 
@@ -47,6 +47,7 @@ The server URL is checked once, as the hook scripts check it: `http://` or `http
 | ... and are executable | `OK`, else `FAIL` |
 | `../skills/a2a-wake/SKILL.md` exists (AW4, Z23: the skill that arms the opt-in agy idle wake) | `OK`, else `WARN` (a missing skill does not break the hooks) |
 | `curl` on PATH | `OK`, else `FAIL` |
+| `awk` on PATH (S3-SEC d2: the agy hooks read the key of `mcp_config.json` with it) | `OK`, else `FAIL` |
 | version from `../plugin.json` (`jq` when present, else `sed`) | `INFO plugin version X`, else `WARN` |
 
 [verified: `test_all_scripts_are_found_and_the_version_is_printed`, `test_a_missing_script_is_a_fail`, `test_a_script_that_is_not_executable_is_a_fail`, `test_the_version_is_read_with_and_without_jq`, `test_an_unreadable_plugin_json_is_a_warning`]
@@ -62,7 +63,8 @@ Effective path as above. Outcomes:
 | not a regular file | `FAIL` |
 | not owned by you (`test -O`, as in the lib) | `WARN` "the hooks ignore a file you do not own" |
 | not readable | `WARN` |
-| mode wider than 0600 (any group or other bit, the owner execute bit, setuid, setgid, sticky) | `WARN`; else `OK` |
+| mode with any group or other bit (S3-SEC d1: group or other can read, or write, a file whose writable form the hooks already ignore) | `FAIL`; "lets group or other write it: the hooks ignore it" when a group or other write bit is set, else "lets group or other access it" |
+| mode with only the owner execute bit, setuid, setgid or sticky on top of 0600 | `WARN` "wider than 600"; else `OK` |
 | mode cannot be read | `INFO` |
 
 The config directory (`${XDG_CONFIG_HOME:-$HOME/.config}/a2a-coord`) with a mode wider than 0700 is a `WARN`; a missing one is `INFO`. The mode is read with `stat -c %a` and falls back to `stat -f %Lp` (macOS). [verified: `test_a_directory_at_the_settings_path_is_a_fail`, `test_the_settings_file_mode_is_checked_against_0600`, `test_the_config_directory_mode_is_checked_against_0700`, `test_a_settings_file_the_user_does_not_own_is_a_warning` (points at a root-owned system file; skipped as root), `test_an_unreadable_settings_file_is_a_warning`, `test_the_mode_falls_back_to_the_bsd_stat_form` (a fake `stat` that rejects `-c`), `test_an_unreadable_mode_is_info_not_a_failure`] **[unverified]** on a real macOS: the BSD `stat -f %Lp` form is only exercised through the fake, and `-O` on a file owned by another user is checked on Linux only.
@@ -90,7 +92,8 @@ The key file of a harness is, in this order: the override (`A2A_KEY_FILE` for `c
 | no canonical file and no fallback | `FAIL`, with how to create it: you create it, the doctor never does; `mkdir -p -m 700 ~/.config/a2a-coord/keys`, then a mode-0600 file whose first line is the API key issued by the server's admin tool |
 | no canonical file, fallback in use | `WARN` naming the fallback and printing the migration commands of [`harness-keys.md`](harness-keys.md) section 9; the fallback file gets the same mode and shape checks (`FAIL` for a non-regular or unreadable file) |
 | a directory, not a regular file, missing (override) or not readable | `FAIL` |
-| mode wider than 0600 | `WARN` |
+| mode with any group or other bit (S3-SEC d1) | `FAIL` "lets group or other access it" |
+| mode with only the owner execute bit, setuid, setgid or sticky on top of 0600 | `WARN` |
 | more than one line, or first line not `^a2ak_[A-Za-z0-9._~+/=-]+$` (empty, blank first line, CRLF, a space, a quote, a `$`...) | `FAIL` "has more than one line" or "does not look like an a2a key"; the line is not printed and the probe of that harness is skipped |
 | otherwise | `OK` mode, `OK` "first line looks like an a2a key" |
 
@@ -114,7 +117,8 @@ The agy-only checks that follow the key block read `~/.gemini/config/mcp_config.
 | --- | --- |
 | missing | `WARN` "agy entry not set up" (agy is optional for a Claude-only user) |
 | a directory | `FAIL`; not readable: `WARN` |
-| mode wider than 0600 | `WARN` (it holds a key) |
+| mode with any group or other bit (S3-SEC d1) | `FAIL` (it holds a key) |
+| mode with only the owner execute bit, setuid, setgid or sticky on top of 0600 | `WARN` (it holds a key) |
 | `jq` present and the file is not a JSON object | `WARN` "agy will not load it"; the text checks below still run |
 | no `a2a-coord` entry (`jq`: `.mcpServers` has the key; no `jq`: the quoted name `"a2a-coord"` in the first 64 KiB) | `WARN` "agy entry not set up" |
 | entry present, first `a2ak_` token missing | `FAIL` "has an a2a-coord entry but no a2ak_ key" |
@@ -122,7 +126,7 @@ The agy-only checks that follow the key block read `~/.gemini/config/mcp_config.
 | ... is not of the form `a2ak_<env>_<keyid>_<secret>` | `FAIL` |
 | `jq`: entry `url` (or the legacy `serverUrl`) is not `<server url>/mcp` | `WARN` (the entry's own value is not printed) |
 | `jq`: entry has no `Authorization` header | `WARN` |
-| `jq`: the first `a2ak_` token of the file is not the entry's | `WARN` (the one-release fallback of the agy hooks reads the first one) |
+| `jq`: the first `a2ak_` token of the file is not the entry's | `WARN` "another a2ak_ key before the one in the a2a-coord entry" (since S3-SEC d2 the agy hooks read only the a2a-coord entry's Authorization header, so the stale token is ignored; remove it by hand) |
 | the key file of the hooks (not a fallback) and the entry's literal hash differently (compared by `sha256sum`, `shasum` or `cksum`, neither value printed; `INFO` "comparison skipped" when none of the three exists) | `WARN` "antigravity key file and mcp_config.json literal differ (copy the current key to both places during rotation)"; equal is `OK` [verified: `test_agy_hash_compare_matches_and_warns_when_differing_without_printing_keys`] |
 | orphan: `$HOME/.gemini/config/plugins/coordination/mcp_config.json` exists | `WARN` with the exact path (the pre-Z20 plugin-folder file; delete it by hand) |
 | orphan: another server named `a2a-...` besides `a2a-coord` (`jq`: the keys of `.mcpServers`; no `jq`: quoted strings starting `"a2a-` found by text, which may be a false positive) | `WARN`, up to five names, key-shaped text hidden |

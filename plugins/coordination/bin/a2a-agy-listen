@@ -40,7 +40,8 @@
 # environment wins):
 #   A2A_SERVER_URL      default http://127.0.0.1:8120
 #   A2A_AGY_KEY_FILE    default ~/.config/a2a-coord/keys/antigravity.key, falling back to
-#                       ~/.gemini/config/mcp_config.json (the first a2ak_ token in either is the key)
+#                       ~/.gemini/config/mcp_config.json (the first a2ak_ token in a bare key file,
+#                       or the a2a-coord entry's Authorization header in mcp_config.json)
 #   A2A_STATE_DIR       scratch files and agy-listen.log; default ${XDG_STATE_HOME:-~/.local/state}/a2a-coord
 #   A2A_ROUND_S         round length in seconds, 1 to 900, default 900
 #   A2A_LISTEN_MAX_S    lifetime in seconds, 1 to 604800, default 43200
@@ -83,14 +84,8 @@ esac
 
 URL=${A2A_SERVER_URL:-http://127.0.0.1:8120}
 URL=${URL%/}
-# only http(s) and plain URL characters, so a value can never turn into a curl option
-case $URL in
-  http://* | https://*) ;;
-  *) exit 0 ;;
-esac
-case $URL in
-  *[!A-Za-z0-9._~:/@%-]*) exit 0 ;;
-esac
+# The URL is checked once the log exists (below, a2a-lib.sh a2a_url_check): plain http URL characters
+# only, and plain http only to a loopback host, so the bearer key is never sent in cleartext elsewhere.
 ROUND=$(num "${A2A_ROUND_S:-}" 900 1 900)
 MAXS=$(num "${A2A_LISTEN_MAX_S:-}" 43200 1 604800)
 POLL=$(num "${A2A_POLL_S:-}" 1 1 60)
@@ -103,17 +98,28 @@ a2a_resolve_keyfile antigravity && KEYFILE="$A2A_RESOLVED_KEYFILE"
 unset A2A_RESOLVED_KEYFILE
 
 command -v curl > /dev/null 2>&1 || exit 0
-mkdir -p "$STATE" 2> /dev/null || exit 0
-[ -d "$STATE" ] && [ -w "$STATE" ] || exit 0
-# an own directory only: the temp names are predictable (no `test -O` in POSIX sh)
-[ -n "$(find "$STATE" -maxdepth 0 -user "$(id -u)" 2> /dev/null)" ] || exit 0
+# The state directory (S3-SEC m4, a2a-lib.sh a2a_state_dir): a real directory of this user, mode 0700, not a
+# symlink; the temp files of a run live in a directory of their own made by `mktemp -d` inside it (below).
+a2a_state_dir "$STATE" || exit 0
 LOG=$STATE/agy-listen.log
-TMP=$STATE/agy-run.$$
+TMP=
 
 log() { # one line, no server body, ever; the log is capped at 256 KiB
   if [ -f "$LOG" ] && [ "$(wc -c < "$LOG" 2> /dev/null || echo 0)" -gt 262144 ]; then ( : > "$LOG" ) 2> /dev/null; fi
   printf '%s pid=%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$$" "$*" >> "$LOG" 2> /dev/null
 }
+
+# One constant line when the settings file was not trusted (a2a-lib.sh, S3-SEC m3): never a path or a value.
+[ -z "${A2A_CFG_NOTE:-}" ] || log "$A2A_CFG_NOTE"
+# The bearer key goes to this URL: plain http only to a loopback host (a2a_url_check, S3-SEC m3). A missing
+# lib leaves the function undefined (status 127), which refuses too. The URL itself is never logged.
+a2a_url_check "$URL"
+case $? in
+  0) ;;
+  1) log "refused: A2A_SERVER_URL is not a plain http(s) URL, exit 0"; exit 0 ;;
+  2) log "refused: A2A_SERVER_URL is plain http to a host that is not loopback, exit 0"; exit 0 ;;
+  *) log "refused: the URL rule is not available, exit 0"; exit 0 ;;
+esac
 
 # ---- owner process -----------------------------------------------------------------------------
 
@@ -143,12 +149,12 @@ owner_alive() { # kill -0 is also true for a zombie, so read the state: /proc, e
 
 # ---- key ---------------------------------------------------------------------------------------
 
-# The antigravity key may be a bare key file or the user's mcp_config.json (the one-release fallback
-# of a2a-lib.sh): the first a2ak_ token in the first 64 KiB is the key, as in the agy hooks.
+# The antigravity key may be a bare key file or the user's mcp_config.json (the one-release fallback of
+# a2a-lib.sh): a2a_agy_key takes the first a2ak_ token of a bare file, and from a JSON file only the token
+# in the Authorization header of its a2a-coord entry (S3-SEC d2), as in the agy hooks.
 KEY=''
-if [ -f "$KEYFILE" ] && [ -r "$KEYFILE" ]; then
-  KEY=$(head -c 65536 "$KEYFILE" 2> /dev/null | tr '\n' ' ' | grep -o 'a2ak_[A-Za-z0-9_-]*' | head -n 1)
-fi
+if a2a_agy_key "$KEYFILE"; then KEY=$A2A_AGY_KEY; fi
+A2A_AGY_KEY=
 case $KEY in
   a2ak_*_*_*) ;;
   *) log "no usable API key in the key file, exit 0"; exit 0 ;;
@@ -157,14 +163,20 @@ esac
 # ---- state -------------------------------------------------------------------------------------
 
 CURL_PID=''
+# The temp files of this run: a directory of their own, made by mktemp (O_EXCL, random name, 0700 inside the
+# 0700 state directory), so no name is predictable and nothing planted under an old name is ever opened.
+RUNDIR=$(mktemp -d "$STATE/agy-run.XXXXXX" 2> /dev/null) || { log "cannot make a temp directory, exit 0"; exit 0; }
+TMP=$RUNDIR/r
 cleanup() {
   [ -n "$CURL_PID" ] && kill "$CURL_PID" 2> /dev/null
   rm -f "$TMP.body" "$TMP.hdr" "$TMP.code" "$TMP.err"
+  [ -n "$RUNDIR" ] && rmdir "$RUNDIR" 2> /dev/null
 }
 trap 'log "signal received, exit 0"; cleanup; exit 0' TERM INT HUP
 trap 'cleanup; exit 0' EXIT
 
-find "$STATE" -maxdepth 1 -type f -name 'agy-run.*' -mtime +1 -exec rm -f {} + 2> /dev/null # left by a killed run
+find "$STATE" -maxdepth 1 -type f -name 'agy-run.*' -mtime +1 -exec rm -f {} + 2> /dev/null # left by a killed run (before the run directories)
+find "$STATE" -maxdepth 1 -type d -name 'agy-run.*' -mtime +1 -exec rm -rf {} + 2> /dev/null # a run directory left by a killed run
 
 expire() { # the lifetime is over: the one line that tells the session to re-arm
   log "lifetime of ${MAXS}s reached, exit 0"

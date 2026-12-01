@@ -345,12 +345,19 @@ def test_it_prints_nothing_itself(tmp_path):
         assert run_lib(tmp_path, content, driver=driver)[:3] == ("", "", 0)
 
 
-def test_it_runs_no_external_command(tmp_path):
-    """An empty PATH: only shell built-ins work, so the common path starts no process."""
+def test_it_runs_no_external_command_but_find(tmp_path):
+    """A PATH with `find` alone: reading the file needs nothing else (S3-SEC m3 added the one `find` that
+    reads the mode; before it the common path started no process). With no file it needs nothing at all."""
+    only_find = tmp_path / "onlyfind"
+    only_find.mkdir()
+    (only_find / "find").symlink_to(shutil.which("find"))
+    out, err, rc, values = run_lib(tmp_path, lines("A2A_CARD=claude-code@box"), path=str(only_find))
+    assert (rc, err) == (0, "") and values["A2A_CARD"] == "claude-code@box"
     empty = tmp_path / "emptybin"
     empty.mkdir()
-    out, err, rc, values = run_lib(tmp_path, lines("A2A_CARD=claude-code@box"), path=str(empty))
-    assert (rc, err) == (0, "") and values["A2A_CARD"] == "claude-code@box"
+    (tmp_path / "config").unlink()
+    out, err, rc, values = run_lib(tmp_path, None, path=str(empty))
+    assert (rc, err) == (0, "") and set(values.values()) == {None}
 
 
 def _sub(base: Path, i: int) -> Path:
@@ -388,7 +395,9 @@ def test_it_leaves_no_variable_behind_but_the_five_names(tmp_path):
 def test_the_lib_has_no_eval_and_no_command_substitution_of_file_data():
     code = "\n".join(line for line in LIB.read_text().splitlines() if not line.lstrip().startswith("#"))
     assert "eval" not in code and "`" not in code
-    assert code.count("$(") == 1, "the one substitution is the CR character"
+    for line in code.splitlines():
+        if "$(" in line:
+            assert not any(name in line for name in ("a2a_cfg_line", "a2a_cfg_val", "a2a_cfg_name")), line
 
 
 def test_the_lib_is_shellcheck_clean_and_parses_under_dash():
@@ -609,7 +618,7 @@ def test_a_server_url_that_is_a_curl_option_is_not_followed_even_when_it_would_r
 
 
 @pytest.mark.parametrize("name", ["bin/a2a-register", "bin/a2a-pending", "bin/a2a-listen"])
-def test_an_ipv6_literal_server_url_is_refused_by_the_claude_scripts(stub, hook_env, tmp_path, name):
+def test_an_ipv6_literal_server_url_other_than_loopback_is_refused_by_the_claude_scripts(stub, hook_env, tmp_path, name):
     """The URL points at port 8120, not at the stub, so the stub could never see a request whether or not
     the guard exists (Opus review of PR #104). A fake `curl` first on PATH leaves a marker when it is
     called at all: refused means curl never runs."""
@@ -617,7 +626,7 @@ def test_an_ipv6_literal_server_url_is_refused_by_the_claude_scripts(stub, hook_
     fake = hh.fake_tool(tmp_path / "fakebin", "curl", f"echo called > '{marker}'\nexit 0\n")
     event = {"bin/a2a-register": "SessionStart", "bin/a2a-pending": "UserPromptSubmit", "bin/a2a-listen": "Stop"}[name]
     args = ["start"] if name == "bin/a2a-register" else []
-    env = hook_env(stub.url, A2A_SERVER_URL="http://[::1]:8120", PATH=hh.path_with(fake.parent))
+    env = hook_env(stub.url, A2A_SERVER_URL="http://[::2]:8120", PATH=hh.path_with(fake.parent))
     r = hh.run_script(hh.plugin_file(name), args, stdin=hh.hook_json(event), env=env, timeout=30)
     assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
     assert not marker.exists(), "curl was called for a URL the guard should have refused"

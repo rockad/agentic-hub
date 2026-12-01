@@ -60,7 +60,7 @@ IS_ROOT = hasattr(os, "geteuid") and os.geteuid() == 0
 LINE = re.compile(r"^(OK|WARN|FAIL|INFO) {1,4}(\S.*)$")
 SUMMARY = re.compile(r"^a2a-doctor: (\d+) FAIL, (\d+) WARN$")
 # The tools the doctor runs, for a PATH that has no jq in it.
-TOOLS = ("curl", "stat", "tr", "sed", "grep", "head", "tail", "cut", "uname", "sort", "sha256sum")
+TOOLS = ("curl", "stat", "tr", "sed", "grep", "head", "tail", "cut", "uname", "sort", "sha256sum", "find", "awk")
 
 need_jq = pytest.mark.skipif(not HAVE_JQ, reason="jq is not installed")
 need_non_root = pytest.mark.skipif(IS_ROOT, reason="root can read and own everything")
@@ -363,8 +363,19 @@ def test_exit_status_is_1_exactly_when_there_is_a_fail(world):
     assert bad.code == 1 and bad.count("FAIL") == 1
 
 
+def test_awk_is_a_check_the_agy_key_reader_needs_it(world):
+    """S3-SEC d2: `a2a_agy_key` reads mcp_config.json with awk; a missing awk is a FAIL, not a silent no-key."""
+    res = world.run("--no-network")
+    res.expect("OK", "awk found")
+    path = nojq_path(world.tmp / "noawk")
+    (world.tmp / "noawk" / "awk").unlink()
+    res = world.run("--no-network", PATH=f"{world.fakebin}:{path}")
+    res.expect("FAIL", "awk not found", "mcp_config.json")
+    assert res.code == 1
+
+
 def test_a_warning_alone_does_not_make_the_exit_status_1(world):
-    world.key_file.chmod(0o644)
+    world.key_file.chmod(0o700)
     res = world.run("--no-network")
     res.expect("WARN", "wider than 600")
     assert res.count("FAIL") == 0 and res.code == 0
@@ -412,6 +423,24 @@ def test_a_bad_server_url_is_a_fail_with_the_reason_and_skips_the_network(world,
     res.expect("INFO", "http://127.0.0.1:8120/mcp")
 
 
+@pytest.mark.parametrize("bad", ["http://example.com:8120", "http://192.0.2.1:8120", "http://127.0.0.1@evil.test", "http://localhost.evil.test", "http://127.0.0.2:8120"])
+def test_plain_http_to_a_host_that_is_not_loopback_is_a_fail_and_skips_the_network(world, stub, bad):
+    """S3-SEC m3: the hooks refuse it, so the doctor says so and makes no request (it would send the key)."""
+    ready(stub)
+    res = world.run(url=bad)
+    assert res.code == 1
+    res.expect("FAIL", "A2A_SERVER_URL is plain http to a host that is not loopback", "use https://")
+    res.expect("FAIL", "network checks are skipped")
+    assert not any(bad in m for m in res.of("FAIL")), "the value is not echoed"
+    assert stub.seen == []
+
+
+@pytest.mark.parametrize("good", ["http://localhost:8120", "http://[::1]:8120", "https://coord.example.test"])
+def test_a_loopback_http_or_any_https_url_is_accepted_by_the_url_check(world, good):
+    res = world.run("--no-network", url=good)
+    res.expect_none("FAIL", "A2A_SERVER_URL")
+
+
 def test_a_server_url_with_a_trailing_slash_is_accepted(world, stub):
     ready(stub)
     res = world.run(url=stub.url + "/")
@@ -440,7 +469,7 @@ def test_the_key_and_card_settings_are_read_through_the_lib(world, stub):
     settings.write_text(f"A2A_KEY_FILE={other}\nA2A_CARD={CLAUDE_CARD}\n")
     settings.chmod(0o600)
     res = world.run(url=stub.url, A2A_KEY_FILE=None, A2A_CARD=None)
-    res.expect("WARN", str(other), "wider than 600")
+    res.expect("FAIL", str(other), "lets group or other access it")
     res.expect_none("FAIL", "missing")
     assert json.loads(stub.requests("/sessions")[0].body)["card"] == CLAUDE_CARD
 
@@ -547,14 +576,27 @@ def test_a_directory_at_the_settings_path_is_a_fail(world):
     assert res.code == 1
 
 
-@pytest.mark.parametrize(("mode", "wide"), [(0o600, False), (0o400, False), (0o644, True), (0o640, True), (0o666, True), (0o700, True), (0o604, True)])
-def test_the_settings_file_mode_is_checked_against_0600(world, mode, wide):
+@pytest.mark.parametrize(
+    ("mode", "level", "words"),
+    [
+        (0o600, None, ()),
+        (0o400, None, ()),
+        (0o700, "WARN", ("wider than 600",)),
+        (0o644, "FAIL", ("lets group or other access it",)),
+        (0o640, "FAIL", ("lets group or other access it",)),
+        (0o604, "FAIL", ("lets group or other access it",)),
+        (0o666, "FAIL", ("lets group or other write it", "the hooks ignore it")),
+        (0o620, "FAIL", ("lets group or other write it", "the hooks ignore it")),
+    ],
+)
+def test_the_settings_file_mode_is_checked_against_0600(world, mode, level, words):
+    wide = level is not None
     settings = world.cfg / "settings"
     settings.write_text("A2A_CARD=claude-code@box\n")
     settings.chmod(mode)
     res = world.run("--no-network")
     if wide:
-        res.expect("WARN", "settings file mode", f"{mode:o}", "wider than 600")
+        res.expect(level, "settings file mode", f"{mode:o}", *words)
     else:
         res.expect_none("WARN", "settings file")
         res.expect("OK", f"settings file mode {mode:o}")
@@ -640,14 +682,14 @@ def test_the_settings_path_follows_a2a_settings_file_and_xdg_config_home(world):
     other.write_text("")
     other.chmod(0o644)
     res = world.run("--no-network", A2A_SETTINGS_FILE=str(other))
-    res.expect("WARN", str(other), "wider than 600")
+    res.expect("FAIL", str(other), "lets group or other access it")
     xdg = world.tmp / "xdg"
     (xdg / "a2a-coord").mkdir(parents=True)
     (xdg / "a2a-coord").chmod(0o755)
     (xdg / "a2a-coord" / "settings").write_text("")
     (xdg / "a2a-coord" / "settings").chmod(0o666)
     res = world.run("--no-network", XDG_CONFIG_HOME=str(xdg))
-    res.expect("WARN", str(xdg / "a2a-coord" / "settings"), "wider than 600")
+    res.expect("FAIL", str(xdg / "a2a-coord" / "settings"), "lets group or other write it")
     res.expect("WARN", "config directory", str(xdg / "a2a-coord"), "wider than 700")
 
 
@@ -662,7 +704,7 @@ def test_the_mode_falls_back_to_the_bsd_stat_form(world):
     )
     fake_tool(world.tmp / "bsd", "stat", body)
     res = world.run("--no-network", PATH=f"{world.tmp / 'bsd'}:{world.fakebin}:{os.environ['PATH']}")
-    res.expect("WARN", "claude-code key file", "mode 644", "wider than 600")
+    res.expect("FAIL", "claude-code key file", "mode 644", "lets group or other access it")
 
 
 def test_an_unreadable_mode_is_info_not_a_failure(world):
@@ -736,8 +778,10 @@ def test_the_claude_key_file_mode_is_checked_against_0600(world, mode, wide):
         res = world.run("--no-network")
     finally:
         world.key_file.chmod(0o600)
-    if wide:
+    if wide and mode == 0o700:
         res.expect("WARN", "claude-code key file", f"mode {mode:o}", "wider than 600")
+    elif wide:
+        res.expect("FAIL", "claude-code key file", f"mode {mode:o}", "lets group or other access it")
     else:
         res.expect("OK", "claude-code key file", f"mode {mode:o}")
         res.expect_none("WARN", "claude-code key file")
@@ -935,7 +979,7 @@ def test_a_key_file_named_by_the_environment_is_the_one_checked(world):
     other.chmod(0o666)
     world.key_file.unlink()
     res = world.run("--no-network", A2A_KEY_FILE=str(other))
-    res.expect("WARN", str(other), "wider than 600")
+    res.expect("FAIL", str(other), "lets group or other access it")
     res.expect_none("FAIL", "missing")
 
 
@@ -1009,15 +1053,17 @@ def test_the_snippet_url_is_the_default_when_none_is_set(world):
     assert any("http://127.0.0.1:8120/mcp" in m for m in res.of("INFO"))
 
 
-@pytest.mark.parametrize(("mode", "wide"), [(0o600, False), (0o400, False), (0o644, True), (0o660, True), (0o666, True)])
+@pytest.mark.parametrize(("mode", "wide"), [(0o600, False), (0o400, False), (0o644, True), (0o660, True), (0o666, True), (0o700, True)])
 def test_the_agy_file_mode_is_checked_against_0600(world, mode, wide):
     world.agy_file.chmod(mode)
     try:
         res = world.run("--no-network")
     finally:
         world.agy_file.chmod(0o600)
-    if wide:
+    if wide and mode == 0o700:
         res.expect("WARN", "agy file", f"mode {mode:o}", "wider than 600", "holds a key")
+    elif wide:
+        res.expect("FAIL", "agy file", f"mode {mode:o}", "lets group or other access it", "holds a key")
     else:
         res.expect("OK", "agy file", f"mode {mode:o}")
 
@@ -1116,7 +1162,7 @@ def test_a_first_key_that_is_not_the_entrys_key_is_a_warning(world):
     )
     world.agy_file.write_text(json.dumps(config))
     res = world.run("--no-network", extra_secrets=tuple(key_parts(other)))
-    res.expect("WARN", "first a2ak_ key", "not the one in the a2a-coord entry")
+    res.expect("WARN", "another a2ak_ key before the one in the a2a-coord entry", "the hooks use only the a2a-coord entry key")
 
 
 @need_jq
@@ -1152,7 +1198,7 @@ def test_the_agy_key_file_named_by_the_environment_is_the_one_checked(world):
     other.chmod(0o666)
     world.agy_key_file.unlink()
     res = world.run("--no-network", A2A_AGY_KEY_FILE=str(other))
-    res.expect("WARN", str(other), "wider than 600")
+    res.expect("FAIL", str(other), "lets group or other access it")
     res.expect("OK", "antigravity key file first line looks like an a2a key")
     res.expect("OK", "antigravity key file and mcp_config.json literal match")
     res.expect_none("FAIL", "missing")
@@ -1170,6 +1216,42 @@ def test_agy_fallback_mcp_config_warns_with_migration_commands_and_still_probes(
     res.expect("INFO", "bin/a2a-doctor")
     res.expect("OK", "antigravity key accepted")
     assert stub.requests("/sessions")[1].headers["authorization"] == f"Bearer {world.agy_key}"
+
+
+def test_agy_fallback_with_earlier_decoy_token_probes_a2a_coord_key_and_rejects_decoy_only(world, stub):
+    """S3-SEC: fallback mode uses a2a-coord's key (never an earlier decoy token) for selection and probing."""
+    world.agy_key_file.unlink()
+    decoy = throwaway_key()
+    cfg = agy_config(
+        stub.url,
+        world.agy_key,
+        servers_before={"stale": {"url": "http://127.0.0.1:1", "headers": {"Authorization": f"Bearer {decoy}"}}},
+    )
+    world.agy_file.write_text(json.dumps(cfg))
+    ready(stub)
+    res = world.run(url=stub.url, extra_secrets=tuple(key_parts(decoy)))
+    assert res.code == 0
+    res.expect("WARN", "antigravity canonical key file", "is missing; using one-release fallback")
+    res.expect("OK", "antigravity key accepted")
+    if HAVE_JQ:
+        res.expect("WARN", "another a2ak_ key before the one in the a2a-coord entry")
+    assert stub.requests("/sessions")[1].headers["authorization"] == f"Bearer {world.agy_key}"
+
+    # When a2a-coord holds only the placeholder while an earlier decoy has a key-shaped token,
+    # fallback must NOT pick the decoy and must NOT probe it.
+    stub.seen.clear()
+    cfg_bad = agy_config(
+        stub.url,
+        "a2ak_REPLACE_WITH_YOUR_KEY",
+        servers_before={"stale": {"url": "http://127.0.0.1:1", "headers": {"Authorization": f"Bearer {decoy}"}}},
+    )
+    world.agy_file.write_text(json.dumps(cfg_bad))
+    res_bad = world.run(url=stub.url, extra_secrets=tuple(key_parts(decoy)))
+    assert res_bad.code == 1
+    res_bad.expect("FAIL", "antigravity canonical key file", "is missing")
+    res_bad.expect("FAIL", "still holds the placeholder key")
+    res_bad.expect("INFO", "antigravity probe skipped")
+    assert len(stub.requests("/sessions")) == 1  # Claude's only, decoy never probed
 
 
 @need_jq
@@ -1434,14 +1516,14 @@ def test_a_rejected_agy_key_is_a_fail_naming_agy(world, stub, status):
     res.expect("FAIL", "the server rejected the antigravity key", str(status), "expired or revoked, run key rotate")
 
 
-def test_the_agy_key_is_the_first_a2ak_token_of_the_file_and_goes_to_the_server(world, stub):
+def test_the_agy_key_is_the_a2a_coord_entries_token_and_goes_to_the_server(world, stub):
     other = throwaway_key()
     world.agy_key_file.unlink()
     config = agy_config(stub.url, world.agy_key, servers_before={"first": {"headers": {"Authorization": f"Bearer {other}"}}})
     world.agy_file.write_text(json.dumps(config))
     ready(stub)
     world.run(url=stub.url, extra_secrets=tuple(key_parts(other)))
-    assert stub.requests("/sessions")[1].headers["authorization"] == f"Bearer {other}"
+    assert stub.requests("/sessions")[1].headers["authorization"] == f"Bearer {world.agy_key}"
 
 
 # ---- secrets, writes, and the two harnesses that are never started -----------------------------
@@ -1735,11 +1817,11 @@ def test_nothing_in_the_doctor_writes_runs_the_harnesses_or_evaluates_text():
 
 def test_every_key_holder_is_unset_before_it_is_assigned_and_no_secret_is_echoed():
     text = code()
-    assert "unset dr_ckey dr_akey dr_hkey dr_fbtok dr_atok dr_etok dr_eauth dr_mcp_key dr_pkey pr_key" in text
+    assert "unset dr_ckey dr_akey dr_hkey dr_fbtok dr_atok dr_ctok dr_etok dr_eauth dr_mcp_key dr_pkey pr_key A2A_AGY_KEY" in text
     assert text.index("set +x") < text.index("unset A2A_API_KEY"), "set +x comes before anything that handles a key"
     for line in text.splitlines():
         if re.match(r"\s*(info|ok|warn|fail)\b", line):
-            assert not re.search(r"\$\{?(dr_ckey|dr_akey|dr_hkey|dr_fbtok|dr_atok|dr_etok|dr_mcp_key|dr_pkey|pr_key|KEY)\b", line), line
+            assert not re.search(r"\$\{?(dr_ckey|dr_akey|dr_hkey|dr_fbtok|dr_atok|dr_ctok|dr_etok|dr_mcp_key|dr_pkey|pr_key|A2A_AGY_KEY|KEY)\b", line), line
 
 
 def test_the_doctor_output_is_ascii_only_in_the_source_too():
@@ -1748,7 +1830,7 @@ def test_the_doctor_output_is_ascii_only_in_the_source_too():
 
 # ---- review findings of PR #105 (Opus) ---------------------------------------------------------
 
-HOLDERS = ("dr_ckey", "dr_akey", "dr_hkey", "dr_fbtok", "dr_atok", "dr_etok", "dr_eauth", "dr_mcp_key", "dr_pkey", "pr_key")
+HOLDERS = ("dr_ckey", "dr_akey", "dr_hkey", "dr_fbtok", "dr_atok", "dr_ctok", "dr_etok", "dr_eauth", "dr_mcp_key", "dr_pkey", "pr_key", "A2A_AGY_KEY")
 
 
 def test_no_imported_secret_holder_reaches_a_child_on_the_probe_path_either(world, stub, tmp_path_factory):

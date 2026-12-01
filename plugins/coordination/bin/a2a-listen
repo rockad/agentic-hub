@@ -76,15 +76,8 @@ num() { # value default min max: the value if it is an integer inside [min, max]
 
 URL=${A2A_SERVER_URL:-http://127.0.0.1:8120}
 URL=${URL%/}
-# The URL can come from the settings file now: only http(s) and plain URL characters, as in the agy
-# scripts, so a value can never turn into a curl option (Opus review of PR #102).
-case $URL in
-  http://* | https://*) ;;
-  *) exit 0 ;;
-esac
-case $URL in
-  *[!A-Za-z0-9._~:/@%-]*) exit 0 ;;
-esac
+# The URL is checked once the log exists (below, a2a-lib.sh a2a_url_check): plain http URL characters
+# only, and plain http only to a loopback host, so the bearer key is never sent in cleartext elsewhere.
 ROUND=$(num "${A2A_ROUND_S:-}" 900 1 900)
 POLL=$(num "${A2A_POLL_S:-}" 1 1 60)
 BMAX=$(num "${A2A_BACKOFF_MAX_S:-}" 60 1 3600)
@@ -95,12 +88,13 @@ KEYFILE=""
 a2a_resolve_keyfile claude-code && KEYFILE="$A2A_RESOLVED_KEYFILE"
 unset A2A_RESOLVED_KEYFILE
 
-mkdir -p "$STATE" 2>/dev/null || exit 0
-[ -d "$STATE" ] && [ -w "$STATE" ] || exit 0
-# an own directory only: the temp names are predictable (no `test -O` in POSIX sh)
-[ -n "$(find "$STATE" -maxdepth 0 -user "$(id -u)" 2>/dev/null)" ] || exit 0
+# The state directory (S3-SEC m4, a2a-lib.sh a2a_state_dir): made with umask 077, and used only when it
+# is a real directory (not a symlink) of this user and mode 0700; a looser own one is tightened. The temp
+# files of a run live in a directory of their own made by `mktemp -d` inside it (below), never under a
+# name anyone can predict. A missing lib leaves the function undefined, which refuses.
+a2a_state_dir "$STATE" || exit 0
 LOG=$STATE/listen.log
-TMP=$STATE/run.$$
+TMP=
 
 TAG='' # " sid=<first 8 characters of the Claude session id>", set once the hook input is read
 
@@ -135,6 +129,20 @@ case $sid in
     sid_tail=${sid#????????}
     if [ "$sid_tail" = "$sid" ]; then TAG=" sid=$sid"; else TAG=" sid=${sid%"$sid_tail"}"; fi
     ;;
+esac
+
+# ---- the settings note and the server URL ------------------------------------------------------
+
+# One constant line when the settings file was not trusted (a2a-lib.sh, S3-SEC m3): never a path or a value.
+[ -z "${A2A_CFG_NOTE:-}" ] || log "$A2A_CFG_NOTE"
+# The bearer key goes to this URL: plain http only to a loopback host (a2a_url_check, S3-SEC m3). A missing
+# lib leaves the function undefined (status 127), which refuses too. The URL itself is never logged.
+a2a_url_check "$URL"
+case $? in
+  0) ;;
+  1) log "refused: A2A_SERVER_URL is not a plain http(s) URL, exit 0"; exit 0 ;;
+  2) log "refused: A2A_SERVER_URL is plain http to a host that is not loopback, exit 0"; exit 0 ;;
+  *) log "refused: the URL rule is not available, exit 0"; exit 0 ;;
 esac
 
 # ---- guards ------------------------------------------------------------------------------------
@@ -228,9 +236,15 @@ if ! printf '%s' "$CARD" | grep -Eq '^[a-z0-9][a-z0-9-]{0,31}@[a-z0-9][a-z0-9-]{
 NOTICE=$STATE/notice-$sid
 CURL_PID=''
 
+# The temp files of this run: a directory of its own, made by mktemp (O_EXCL, random name, 0700 inside the
+# 0700 state directory), so no name is predictable and nothing planted under an old name is ever opened.
+RUNDIR=$(mktemp -d "$STATE/run.XXXXXX" 2>/dev/null) || { log "cannot make a temp directory, exit 0"; exit 0; }
+TMP=$RUNDIR/r
+
 cleanup() {
   [ -n "$CURL_PID" ] && kill "$CURL_PID" 2>/dev/null
   rm -f "$TMP.body" "$TMP.hdr" "$TMP.code" "$TMP.err"
+  [ -n "$RUNDIR" ] && rmdir "$RUNDIR" 2>/dev/null
 }
 on_exit() { # the status first: only the two intended exit 2 paths (INTENDED2=1) may leave with 2
   rc=$?
@@ -248,7 +262,8 @@ trap on_exit EXIT
 
 # markers of sessions that ended long ago are not needed any more
 find "$STATE" -maxdepth 1 -type f -name 'notice-*' -mtime +7 -exec rm -f {} + 2>/dev/null
-find "$STATE" -maxdepth 1 -type f -name 'run.*' -mtime +1 -exec rm -f {} + 2>/dev/null # left by a killed run
+find "$STATE" -maxdepth 1 -type f -name 'run.*' -mtime +1 -exec rm -f {} + 2>/dev/null # left by a killed run (before the run directories)
+find "$STATE" -maxdepth 1 -type d -name 'run.*' -mtime +1 -exec rm -rf {} + 2>/dev/null # a run directory left by a killed run
 
 end_session() { # best effort, 1 s limit; the server answers 404 for a session it does not know
   [ -n "$CARD" ] || return 0

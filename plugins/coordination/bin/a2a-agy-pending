@@ -29,9 +29,11 @@
 # Environment (all optional)
 #   A2A_SERVER_URL              server base URL, default http://127.0.0.1:8120 [design: name]
 #   A2A_AGY_KEY_FILE            file that holds the local-harness API key as a literal, default
+#                               $HOME/.config/a2a-coord/keys/antigravity.key, falling back to
 #                               $HOME/.gemini/config/mcp_config.json (the user's global agy MCP file,
-#                               mode 0600, outside the plugin, decisions Z20 and Z21; the first a2ak_
-#                               token in it is the key)
+#                               mode 0600, outside the plugin, decisions Z20 and Z21; the a2a-coord
+#                               entry's Authorization header in mcp_config.json, or the first a2ak_
+#                               token in a bare key file)
 #   A2A_SERVER_URL and A2A_AGY_KEY_FILE may also be set in ${XDG_CONFIG_HOME:-$HOME/.config}/a2a-coord/settings
 #   as plain KEY=value lines, read by bin/a2a-lib.sh; an environment variable wins over the file.
 #   A2A_AGY_CONNECT_TIMEOUT     curl connect timeout in seconds, default 0.2 (Y6)
@@ -131,16 +133,15 @@ case $ws in
 esac
 
 command -v curl >/dev/null 2>&1 || nothing
-case $SERVER_URL in
-  http://* | https://*) ;;
-  *) nothing ;;
-esac
-case $SERVER_URL in
-  *[!A-Za-z0-9._~:/@%-]*) nothing ;;
-esac
+# Plain http URL characters only, and plain http only to a loopback host (a2a-lib.sh a2a_url_check,
+# S3-SEC m3); a missing lib leaves the function undefined, which refuses too.
+a2a_url_check "$SERVER_URL" || nothing
 
-[ -r "$KEY_FILE" ] || nothing
-key=$(head -c 65536 "$KEY_FILE" 2>/dev/null | tr '\n' ' ' | grep -o 'a2ak_[A-Za-z0-9_-]*' | head -n 1)
+# The key: a bare key file, or the a2a-coord entry of mcp_config.json (a2a-lib.sh a2a_agy_key, S3-SEC d2);
+# a missing lib leaves the function undefined, which gives no key.
+a2a_agy_key "$KEY_FILE" || nothing
+key=$A2A_AGY_KEY
+A2A_AGY_KEY=
 case $key in
   a2ak_*_*_*) ;;
   *) nothing ;;

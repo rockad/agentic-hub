@@ -54,7 +54,7 @@ For one release after this design shipped (plugin 0.2.4 still has them; the remo
 | Harness id | Old source |
 | --- | --- |
 | `claude-code` | `~/.config/a2a-coord/api-key` |
-| `antigravity` | the first `a2ak_` token of `~/.gemini/config/mcp_config.json` |
+| `antigravity` | the `a2ak_` token in the `Authorization` header of the `a2a-coord` entry of `~/.gemini/config/mcp_config.json` (S3-SEC d2; before, the first token anywhere in the file) |
 
 The canonical file always wins when it is readable (matching `-r` in the resolver; `a2a-doctor` fails on an unreadable canonical file). The doctor `WARN`s while a fallback is in use and prints the migration commands of section 9. After the release the fallbacks are removed and a missing canonical file is a `FAIL`.
 

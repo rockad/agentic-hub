@@ -135,14 +135,14 @@ def test_pending_server_down_prints_the_constant_and_exits_0(tmp_path, key):
 def test_pending_unroutable_host_is_bounded_by_the_connect_timeout(tmp_path, key):
     # 192.0.2.0/24 is TEST-NET-1 (RFC 5737): never routed; the connect either fails at once (no route
     # in a sandbox) or hangs until the timeout. Either way the hook is back inside Y6's bound.
-    env = hook_env(tmp_path, url="http://192.0.2.1:8120", key_file=write_key_file(tmp_path, key))
+    env = hook_env(tmp_path, url="https://192.0.2.1:8120", key_file=write_key_file(tmp_path, key))
     result = run_hook(PENDING, hook_input(), env)
     assert (result.code, result.out, result.err) == (0, "{}\n", "")
     assert result.seconds < 1.0, f"a dead host cost {result.seconds:.2f} s; Y6 bounds it near 0.2 s"
 
 
 def test_session_unroutable_host_is_bounded_by_the_connect_timeout(tmp_path, key):
-    env = hook_env(tmp_path, url="http://192.0.2.1:8120", key_file=write_key_file(tmp_path, key))
+    env = hook_env(tmp_path, url="https://192.0.2.1:8120", key_file=write_key_file(tmp_path, key))
     result = run_hook(SESSION, hook_input(event="SessionStart"), env)
     assert (result.code, result.out, result.err) == (0, "", "")
     assert result.seconds < 2.5
@@ -233,7 +233,7 @@ def test_a_sane_limit_is_kept(stub, env, value):
 def test_a_bad_connect_limit_falls_back_to_the_default(tmp_path, key, script, value):
     # 192.0.2.0/24 is never routed: the connect fails at once or hangs until the limit. A connect
     # limit of 0 (curl: 300 s default) or 7 s would show as a hang up to the 4 s total limit.
-    env = hook_env(tmp_path, url="http://192.0.2.1:8120", key_file=write_key_file(tmp_path, key))
+    env = hook_env(tmp_path, url="https://192.0.2.1:8120", key_file=write_key_file(tmp_path, key))
     result = run_hook(script, stdin_for(script), {**env, "A2A_AGY_CONNECT_TIMEOUT": value, "A2A_AGY_MAX_TIME": "4"})
     assert result.code == 0 and result.seconds < 2.5, f"{value}: {result.seconds:.1f} s"
 

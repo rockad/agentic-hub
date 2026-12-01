@@ -394,7 +394,7 @@ Tick a box when it is done and say so in the commit that changes it. Items marke
 
 ### 4.2 S1: now running
 
-**State on 2026-11-29 (after PR #137).**
+**State on 2026-12-01 (coordination 0.2.10 live).**
 
 - [x] AW1 to AW4 (agy idle wake, Z23) merged as PR #128 (`ccbb9a4`, head `98d69b3`, 2026-11-29); review history in section 1; the last Opus wording minors are applied in this docs commit
 - [x] Decisions recorded in master-plan 12.3: Z24 (opt-in background listener, precondition met), Z25 (sender update counter, no wake), Z26 (cognitive-engine merge ruling)
@@ -415,10 +415,25 @@ Tick a box when it is done and say so in the commit that changes it. Items marke
 - [ ] Z34 the standalone `remote-peer` test peer (stdlib, key from a 0600 file, never logged; not a shipped plugin file) and Z33 the SP5 load drivers committed with a README (source only, reviewed for hostnames and secrets): queued behind the builders running overnight; the CI load job waits for S2
 - [ ] (user) G4 sitting (Z31, Z32): after the test peer is on main, one sitting of about 15 minutes: the three TTY commands of G4 plus one background job with `A2A_LISTEN_BACKGROUND=1` for L8 and L9 (they do not block the sign-off); evidence into `docs/research/s1-gate-<date>.md`
 - [ ] Z36 [proposal]: an addressing skill for the plugin (list cards, sessions with liveness and the `job` label, channels; pick the target in a dialog; send over A2A or the direct message); requirement (user, 2026-11-29): addressing must be almost as easy as the `@` mention of another conversation or session in Claude Code and agy, with no typed `card/name~sid8` [feasibility of extending the harness `@` picker is unverified]; needs its own `/clarify` round; after S1-GATE
-- [ ] Z37 [proposal, undecided] (field-test row B26, user 2026-11-29): the human stall when a peer task wakes a session that then asks its user before acting; the content of peer tasks stays untrusted, but the stall must not be silent (D1 `input_required` with a constant text; D2 scoped standing authority keyed on the verified origin only; D3 out-of-band approval; D4 document the split); needs a `/clarify` round and an Opus security review; operating rule meanwhile: do not rely on a background session answering an A2A task without a standing instruction
+- [x] Z37 [closed / superseded by PR #142]: local-harness request origin split / woken-session proceeds notice handled.
 - [ ] Docs audit follow-ups (the N4 audit, `0d7b3e2`): a removal date or a reworded promise for the one-release key fallbacks (`api-key`, the `mcp_config.json` token) that the doctor and README still call "for one release"; a section on running the tests in `docs/DEVELOPING.md` (scope to decide); the G5b GUI-launched Claude test and the agy `plugin validate --strict` re-run as tasklist items; the S1-GATE plan wording for the dump sidecar (Z29: `dump once`)
 - [ ] Before any S2 exposure: B13 (one error shape for unknown card, no session, not yours and not found, for remote-peer callers) with Phase 3A (S2-LISTEN and the guess counter); also from the S1-DOC findings: state of the S1-DOC findings on 2026-11-29 [verified by running `a2a-coord expose check` read-only and reading `docker-compose.yml`]: the expose check is real (PR #127, an itemised PASS, FAIL and MANUAL report; at stage s1 it fails the https public URL, the rate limits and guess counter, and the 8121 loopback listener, as expected), `A2A_KEY_PEPPER` is passed through compose (optional), and the dump age shows in `a2a-coord status` and in the check (`backup_dump_fresh`); still open: no 8121 listener and no guess counter (Phase 3A)
 - [ ] S1-GATE: the user's live checks with Claude Code and agy, with the field-test ledger as evidence; Opus final verification (section 4.8 lists the agy items)
+
+**S1 Security Suite & Fix Queue PRs (Merged & Deployed through 0.2.10):**
+
+- [x] **PR #141** (`2f119ca`, plugin `0.2.5`): S1-SEC M1 (re-hold remote follow-up after release).
+- [x] **PR #140** (`bc8c221`, tests only): PG/BKP dump/restore and Z6 atomic exit tests.
+- [x] **PR #142** (`33f5c3b`, plugin `0.2.6`): B26 woken-session-proceeds / origin-split notice.
+- [x] **PR #143** (`3ca9444`, plugin `0.2.7`): M1 review minors (atomic held quota, `RE-HELD` display, `review show --all`, card grant on follow-ups).
+- [x] **PR #145** (`2a3b93c`, plugin `0.2.8`): Server security minors (`m1` `context_id`, `m2` measured `expose check`, `m6` `proxy_headers=False`, `S-a` public card major version, `S-b` per-key MCP session cap, `S-c` `a2a_peers` untrusted framing, `S-d` `A2A_KEY_PEPPER_FILE`).
+- [x] **PR #146** (`97d9104`, plugin `0.2.9`): S3-SEC hook minors (`m3`, `m4`, doctor `FAIL`s, `a2a-coord` key entry only, `SessionStart` rule).
+- [x] **PR #147** (`4966c9f`, plugin `0.2.10`): PR-S4 suite gaps (`sys.addaudithook`, keyed allowlist counts, M1 route-level gap tests, `#140`/`#143` minors) + all 5 PR #145 review minors.
+
+**2026-12-01 User Decisions Recorded:**
+- (a) Revoked card-grant policy: refuse `a2a_get`/`a2a_cancel`, re-request, and if denied remove.
+- (b) Issue #144 handling: refuse and split if size over 64 KiB cap (`/clarify` round if needed).
+- (c) Old test Claude background jobs (`65c0cdf3`, `7911ed87`, `95067a86`, `ce5c7ce4`, `a2b1e9c0`, `e63b3ffe`) cleaned up.
 
 - [x] W3a done (STORE PR #61, OBS PR #62, both merged 2026-11-15)
 - [x] W4a merged 2026-11-17: AUTH PR #65 (`eb09ad5`), STATE PR #67 (`0ea46ab`)

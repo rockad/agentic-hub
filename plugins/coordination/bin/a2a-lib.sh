@@ -38,13 +38,15 @@ a2a_load_config() {
   a2a_cfg_file=${A2A_SETTINGS_FILE:-${XDG_CONFIG_HOME:-${HOME:-/nonexistent}/.config}/a2a-coord/settings}
   A2A_CFG_NOTE=
   a2a_cfg_ok=0
+  a2a_cfg_find=$a2a_cfg_file
+  case $a2a_cfg_find in -*) a2a_cfg_find="./$a2a_cfg_find" ;; esac
   # -O: a file the user does not own is not trusted (another local user could point the hooks at
   # their own listener and collect the bearer key).
   # shellcheck disable=SC3067 # -O is not in POSIX, but dash, bash and busybox all have it
   if [ -f "$a2a_cfg_file" ] && [ -r "$a2a_cfg_file" ]; then
     # shellcheck disable=SC3067
     if [ -O "$a2a_cfg_file" ] &&
-      [ -n "$(find -L "$a2a_cfg_file" -maxdepth 0 ! -perm -020 ! -perm -002 -print 2>/dev/null)" ]; then
+      [ -n "$(find -L "$a2a_cfg_find" -maxdepth 0 ! -perm -020 ! -perm -002 -print 2>/dev/null)" ]; then
       a2a_cfg_ok=1
     else
       # shellcheck disable=SC2034 # read by the scripts that source this library
@@ -90,7 +92,7 @@ a2a_load_config() {
       esac
     done 2>/dev/null < "$a2a_cfg_file"
   fi
-  unset a2a_cfg_file a2a_cfg_ok a2a_cfg_cr a2a_cfg_line a2a_cfg_name a2a_cfg_val
+  unset a2a_cfg_file a2a_cfg_find a2a_cfg_ok a2a_cfg_cr a2a_cfg_line a2a_cfg_name a2a_cfg_val
   return 0
 }
 
@@ -171,13 +173,27 @@ a2a_url_check() {
 # Prints nothing, leaves no variable behind.
 a2a_state_dir() {
   [ -n "$1" ] || return 1
-  [ ! -L "$1" ] || return 1
-  (umask 077 && mkdir -p "$1") 2>/dev/null || return 1
+  a2a_sd_dir=$1
+  while [ "$a2a_sd_dir" != "/" ] && [ "${a2a_sd_dir%/}" != "$a2a_sd_dir" ]; do
+    a2a_sd_dir=${a2a_sd_dir%/}
+  done
+  a2a_sd_find=$a2a_sd_dir
+  case $a2a_sd_find in -*) a2a_sd_find="./$a2a_sd_find" ;; esac
+  a2a_sd_rc=1
   # shellcheck disable=SC3067 # -O is not in POSIX, but dash, bash and busybox all have it
-  [ ! -L "$1" ] && [ -d "$1" ] && [ -w "$1" ] && [ -O "$1" ] || return 1
-  [ -z "$(find "$1" -maxdepth 0 -type d -perm 0700 -print 2>/dev/null)" ] || return 0
-  chmod 700 "$1" 2>/dev/null || return 1
-  [ -n "$(find "$1" -maxdepth 0 -type d -perm 0700 -print 2>/dev/null)" ]
+  if [ ! -L "$a2a_sd_dir" ] &&
+    (umask 077 && mkdir -p -- "$a2a_sd_dir") 2>/dev/null &&
+    [ ! -L "$a2a_sd_dir" ] && [ -d "$a2a_sd_dir" ] && [ -w "$a2a_sd_dir" ] && [ -O "$a2a_sd_dir" ]; then
+    if [ -n "$(find "$a2a_sd_find" -maxdepth 0 -type d -perm 0700 -print 2>/dev/null)" ]; then
+      a2a_sd_rc=0
+    elif chmod 700 -- "$a2a_sd_dir" 2>/dev/null &&
+      [ -n "$(find "$a2a_sd_find" -maxdepth 0 -type d -perm 0700 -print 2>/dev/null)" ]; then
+      a2a_sd_rc=0
+    fi
+  fi
+  set -- "$a2a_sd_rc"
+  unset a2a_sd_dir a2a_sd_find a2a_sd_rc
+  return "$1"
 }
 
 # The antigravity key (S3-SEC d2), one reader for the three agy scripts:
@@ -199,8 +215,17 @@ a2a_agy_key() {
   A2A_AGY_KEY=
   [ -f "$1" ] && [ -r "$1" ] || return 1
   a2a_ak_txt=$(head -c 65536 "$1" 2>/dev/null | tr '\n\r\t' '   ')
+  a2a_ak_bom=$(printf '\357\273\277')
+  a2a_ak_txt=${a2a_ak_txt#"$a2a_ak_bom"}
   a2a_ak_lead=${a2a_ak_txt%%[! ]*}
   a2a_ak_trim=${a2a_ak_txt#"$a2a_ak_lead"}
+  case $a2a_ak_trim in
+    "$a2a_ak_bom"*)
+      a2a_ak_trim=${a2a_ak_trim#"$a2a_ak_bom"}
+      a2a_ak_lead=${a2a_ak_trim%%[! ]*}
+      a2a_ak_trim=${a2a_ak_trim#"$a2a_ak_lead"}
+      ;;
+  esac
   case $a2a_ak_trim in
     '{'*)
       a2a_ak_vals=$(printf '%s\n' "$a2a_ak_txt" | awk '
@@ -258,7 +283,7 @@ AWKEOF
       A2A_AGY_KEY=$(printf '%s' "$a2a_ak_txt" | grep -o 'a2ak_[A-Za-z0-9_-]*' | head -n 1)
       ;;
   esac
-  unset a2a_ak_txt a2a_ak_lead a2a_ak_trim a2a_ak_vals a2a_ak_toks a2a_ak_n a2a_ak_line a2a_ak_tok
+  unset a2a_ak_txt a2a_ak_bom a2a_ak_lead a2a_ak_trim a2a_ak_vals a2a_ak_toks a2a_ak_n a2a_ak_line a2a_ak_tok
   [ -n "$A2A_AGY_KEY" ]
 }
 

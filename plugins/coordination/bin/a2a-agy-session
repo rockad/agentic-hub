@@ -24,8 +24,9 @@
 #   A2A_AGY_KEY_FILE            file that holds the local-harness API key as a literal, default
 #                               ~/.config/a2a-coord/keys/antigravity.key, falling back to
 #                               $HOME/.gemini/config/mcp_config.json (the user's global agy MCP file,
-#                               mode 0600, outside the plugin, decisions Z20 and Z21; the first a2ak_
-#                               token in it is the key)
+#                               mode 0600, outside the plugin, decisions Z20 and Z21; the a2a-coord
+#                               entry's Authorization header in mcp_config.json, or the first a2ak_
+#                               token in a bare key file)
 #   A2A_AGY_CARD                the card to register under, default antigravity@<machine> with the machine
 #                               taken from `uname -n` (first label, lowercased, reduced to a-z 0-9 and -)
 #                               [design: set it when the host name is not the card name]

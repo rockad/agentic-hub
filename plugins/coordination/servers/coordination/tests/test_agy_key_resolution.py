@@ -143,6 +143,14 @@ def test_a_header_key_of_another_case_is_not_the_authorization_header(tmp_path):
     assert read_key(config(tmp_path, {"a2a-coord": e})) == ("rc=1", "")
 
 
+@pytest.mark.parametrize("prefix", [b"\xef\xbb\xbf", b"\xef\xbb\xbf  ", b"  \xef\xbb\xbf"])
+def test_a_utf8_bom_before_json_still_walks_the_a2a_coord_entry_only(tmp_path, prefix):
+    path = tmp_path / "mcp_config.json"
+    body = json.dumps({"mcpServers": {"stale": entry(DECOY), "a2a-coord": entry(GOOD)}}).encode("utf-8")
+    path.write_bytes(prefix + body)
+    assert read_key(path) == ("rc=0", GOOD)
+
+
 def test_a_bare_key_file_keeps_the_first_token_rule(tmp_path):
     path = tmp_path / "antigravity.key"
     path.write_text(GOOD + "\n")

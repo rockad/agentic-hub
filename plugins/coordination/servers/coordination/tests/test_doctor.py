@@ -582,9 +582,9 @@ def test_a_directory_at_the_settings_path_is_a_fail(world):
         (0o600, None, ()),
         (0o400, None, ()),
         (0o700, "WARN", ("wider than 600",)),
-        (0o644, "FAIL", ("lets group or other read it",)),
-        (0o640, "FAIL", ("lets group or other read it",)),
-        (0o604, "FAIL", ("lets group or other read it",)),
+        (0o644, "FAIL", ("lets group or other access it",)),
+        (0o640, "FAIL", ("lets group or other access it",)),
+        (0o604, "FAIL", ("lets group or other access it",)),
         (0o666, "FAIL", ("lets group or other write it", "the hooks ignore it")),
         (0o620, "FAIL", ("lets group or other write it", "the hooks ignore it")),
     ],
@@ -682,7 +682,7 @@ def test_the_settings_path_follows_a2a_settings_file_and_xdg_config_home(world):
     other.write_text("")
     other.chmod(0o644)
     res = world.run("--no-network", A2A_SETTINGS_FILE=str(other))
-    res.expect("FAIL", str(other), "lets group or other read it")
+    res.expect("FAIL", str(other), "lets group or other access it")
     xdg = world.tmp / "xdg"
     (xdg / "a2a-coord").mkdir(parents=True)
     (xdg / "a2a-coord").chmod(0o755)
@@ -1218,6 +1218,42 @@ def test_agy_fallback_mcp_config_warns_with_migration_commands_and_still_probes(
     assert stub.requests("/sessions")[1].headers["authorization"] == f"Bearer {world.agy_key}"
 
 
+def test_agy_fallback_with_earlier_decoy_token_probes_a2a_coord_key_and_rejects_decoy_only(world, stub):
+    """S3-SEC: fallback mode uses a2a-coord's key (never an earlier decoy token) for selection and probing."""
+    world.agy_key_file.unlink()
+    decoy = throwaway_key()
+    cfg = agy_config(
+        stub.url,
+        world.agy_key,
+        servers_before={"stale": {"url": "http://127.0.0.1:1", "headers": {"Authorization": f"Bearer {decoy}"}}},
+    )
+    world.agy_file.write_text(json.dumps(cfg))
+    ready(stub)
+    res = world.run(url=stub.url, extra_secrets=tuple(key_parts(decoy)))
+    assert res.code == 0
+    res.expect("WARN", "antigravity canonical key file", "is missing; using one-release fallback")
+    res.expect("OK", "antigravity key accepted")
+    if HAVE_JQ:
+        res.expect("WARN", "another a2ak_ key before the one in the a2a-coord entry")
+    assert stub.requests("/sessions")[1].headers["authorization"] == f"Bearer {world.agy_key}"
+
+    # When a2a-coord holds only the placeholder while an earlier decoy has a key-shaped token,
+    # fallback must NOT pick the decoy and must NOT probe it.
+    stub.seen.clear()
+    cfg_bad = agy_config(
+        stub.url,
+        "a2ak_REPLACE_WITH_YOUR_KEY",
+        servers_before={"stale": {"url": "http://127.0.0.1:1", "headers": {"Authorization": f"Bearer {decoy}"}}},
+    )
+    world.agy_file.write_text(json.dumps(cfg_bad))
+    res_bad = world.run(url=stub.url, extra_secrets=tuple(key_parts(decoy)))
+    assert res_bad.code == 1
+    res_bad.expect("FAIL", "antigravity canonical key file", "is missing")
+    res_bad.expect("FAIL", "still holds the placeholder key")
+    res_bad.expect("INFO", "antigravity probe skipped")
+    assert len(stub.requests("/sessions")) == 1  # Claude's only, decoy never probed
+
+
 @need_jq
 def test_agy_hash_compare_matches_and_warns_when_differing_without_printing_keys(world, tmp_path_factory):
     # Matching (even without trailing newline in keys/antigravity.key) -> OK, 0 WARN
@@ -1480,14 +1516,14 @@ def test_a_rejected_agy_key_is_a_fail_naming_agy(world, stub, status):
     res.expect("FAIL", "the server rejected the antigravity key", str(status), "expired or revoked, run key rotate")
 
 
-def test_the_agy_key_is_the_first_a2ak_token_of_the_file_and_goes_to_the_server(world, stub):
+def test_the_agy_key_is_the_a2a_coord_entries_token_and_goes_to_the_server(world, stub):
     other = throwaway_key()
     world.agy_key_file.unlink()
     config = agy_config(stub.url, world.agy_key, servers_before={"first": {"headers": {"Authorization": f"Bearer {other}"}}})
     world.agy_file.write_text(json.dumps(config))
     ready(stub)
     world.run(url=stub.url, extra_secrets=tuple(key_parts(other)))
-    assert stub.requests("/sessions")[1].headers["authorization"] == f"Bearer {other}"
+    assert stub.requests("/sessions")[1].headers["authorization"] == f"Bearer {world.agy_key}"
 
 
 # ---- secrets, writes, and the two harnesses that are never started -----------------------------

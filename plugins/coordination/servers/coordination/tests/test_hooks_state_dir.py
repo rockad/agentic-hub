@@ -169,6 +169,22 @@ def test_a_symlink_as_the_state_directory_is_refused_and_nothing_is_written_thro
     assert not log.exists(), "curl was reached although the state directory is a symlink"
 
 
+@pytest.mark.parametrize(("name", "prefix"), LISTENERS)
+def test_a_symlink_with_trailing_slash_as_the_state_directory_is_refused(tmp_home, stub, name, prefix):
+    """S3-SEC: `test ! -L link/` resolves through the symlink on POSIX/Linux; trailing slashes must be stripped first."""
+    fakebin, log = recording_curl(tmp_home)
+    real = tmp_home / "elsewhere"
+    real.mkdir(mode=0o700)
+    link = tmp_home / "state"
+    link.symlink_to(real)
+    env = make_env(name, tmp_home, stub.url, fakebin, link)
+    env["A2A_STATE_DIR"] = f"{link}/"
+    r = run_listener(name, tmp_home, env, seconds=1.0)
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+    assert list(real.iterdir()) == [], "something was written through the trailing-slash symlinked state directory"
+    assert not log.exists(), "curl was reached although the trailing-slash state directory is a symlink"
+
+
 @pytest.mark.parametrize("mode", [0o755, 0o775, 0o777, 0o750])
 @pytest.mark.parametrize(("name", "prefix"), LISTENERS)
 def test_a_loose_own_state_directory_is_tightened_to_0700_before_use(tmp_home, stub, name, prefix, mode):

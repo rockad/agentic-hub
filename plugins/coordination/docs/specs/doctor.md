@@ -63,7 +63,7 @@ Effective path as above. Outcomes:
 | not a regular file | `FAIL` |
 | not owned by you (`test -O`, as in the lib) | `WARN` "the hooks ignore a file you do not own" |
 | not readable | `WARN` |
-| mode with any group or other bit (S3-SEC d1: group or other can read, or write, a file whose writable form the hooks already ignore) | `FAIL`; "lets group or other write it: the hooks ignore it" when a group or other write bit is set, else "lets group or other read it" |
+| mode with any group or other bit (S3-SEC d1: group or other can read, or write, a file whose writable form the hooks already ignore) | `FAIL`; "lets group or other write it: the hooks ignore it" when a group or other write bit is set, else "lets group or other access it" |
 | mode with only the owner execute bit, setuid, setgid or sticky on top of 0600 | `WARN` "wider than 600"; else `OK` |
 | mode cannot be read | `INFO` |
 

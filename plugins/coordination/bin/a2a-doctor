@@ -257,7 +257,7 @@ else
   elif mode_has 022; then
     fail "settings file mode $dr_mode lets group or other write it: the hooks ignore it (chmod 600 $dr_p)"
   elif mode_has 077; then
-    fail "settings file mode $dr_mode lets group or other read it (chmod 600 $dr_p)"
+    fail "settings file mode $dr_mode lets group or other access it (chmod 600 $dr_p)"
   elif mode_has 07100; then
     warn "settings file mode $dr_mode is wider than 600 (chmod 600 $dr_p)"
   else
@@ -346,7 +346,13 @@ while IFS='|' read -r dr_hid dr_cprefix dr_canrel dr_ovname dr_fbspec; do
     dr_src=fallback
     dr_kfile=$dr_fbfile
   elif [ "$dr_hid" = antigravity ] && [ -n "$dr_fbfile" ] && [ -f "$dr_fbfile" ] && [ -r "$dr_fbfile" ]; then
-    dr_fbtok=$(head -c 65536 "$dr_fbfile" 2>/dev/null | tr '\n' ' ' | grep -o 'a2ak_[A-Za-z0-9_-]*' | head -n 1)
+    dr_fbtok=
+    if [ "$LIB_OK" = 1 ] && command -v a2a_agy_key >/dev/null 2>&1; then
+      a2a_agy_key "$dr_fbfile" && dr_fbtok=$A2A_AGY_KEY
+      A2A_AGY_KEY=
+    elif [ "$HAVE_JQ" = 1 ]; then
+      dr_fbtok=$(jq -r 'try (.mcpServers["a2a-coord"].headers.Authorization) catch null | strings' "$dr_fbfile" 2>/dev/null | head -n 1 | grep -o 'a2ak_[A-Za-z0-9_-]*' | head -n 1)
+    fi
     case $dr_fbtok in
       a2ak_REPLACE_WITH_YOUR_KEY) ;;
       a2ak_*_*_*)
@@ -496,6 +502,7 @@ while IFS='|' read -r dr_hid dr_cprefix dr_canrel dr_ovname dr_fbspec; do
       dr_entry=0
       dr_json=0
       dr_atok=
+      dr_ctok=
       dr_etok=
       dr_eauth=
       dr_mcp_key=
@@ -537,8 +544,20 @@ while IFS='|' read -r dr_hid dr_cprefix dr_canrel dr_ovname dr_fbspec; do
           dr_entry=1
         fi
         dr_atok=$(head -c 65536 "$AGYFILE" 2>/dev/null | tr '\n' ' ' | grep -o 'a2ak_[A-Za-z0-9_-]*' | head -n 1)
+        if [ "$dr_json" = 1 ] && [ "$dr_entry" = 1 ]; then
+          dr_eauth=$(jq -r 'try (.mcpServers["a2a-coord"].headers.Authorization) catch null | strings' "$AGYFILE" 2>/dev/null | head -n 1)
+          if [ -n "$dr_eauth" ]; then
+            dr_etok=$(printf '%s' "$dr_eauth" | grep -o 'a2ak_[A-Za-z0-9_-]*' | head -n 1)
+          fi
+        fi
+        if [ "$LIB_OK" = 1 ] && command -v a2a_agy_key >/dev/null 2>&1; then
+          a2a_agy_key "$AGYFILE" && dr_ctok=$A2A_AGY_KEY
+          A2A_AGY_KEY=
+        elif [ "$dr_json" = 1 ]; then
+          dr_ctok=$dr_etok
+        fi
         dr_tok_state=none
-        case $dr_atok in
+        case $dr_ctok in
           '') ;;
           a2ak_REPLACE_WITH_YOUR_KEY) dr_tok_state=placeholder ;;
           a2ak_*_*_*) dr_tok_state=good ;;
@@ -563,12 +582,10 @@ while IFS='|' read -r dr_hid dr_cprefix dr_canrel dr_ovname dr_fbspec; do
                 warn "agy entry url is not $URL/mcp, the effective server URL plus /mcp (the entry's own value is not shown)"
               fi
             fi
-            dr_eauth=$(jq -r 'try (.mcpServers["a2a-coord"].headers.Authorization) catch null | strings' "$AGYFILE" 2>/dev/null | head -n 1)
             if [ -z "$dr_eauth" ]; then
               warn "agy entry has no Authorization header: the agy tools will answer 401"
             else
               ok "agy entry has an Authorization header"
-              dr_etok=$(printf '%s' "$dr_eauth" | grep -o 'a2ak_[A-Za-z0-9_-]*' | head -n 1)
               if [ -n "$dr_etok" ] && [ -n "$dr_atok" ] && [ "$dr_etok" != "$dr_atok" ]; then
                 warn "the agy file holds another a2ak_ key before the one in the a2a-coord entry: the hooks use only the a2a-coord entry key (remove the stale one by hand)"
               fi
@@ -577,14 +594,14 @@ while IFS='|' read -r dr_hid dr_cprefix dr_canrel dr_ovname dr_fbspec; do
         fi
 
         if [ "$dr_src" = fallback ] && [ "$dr_tok_state" = good ]; then
-          dr_akey=$dr_atok
+          dr_akey=$dr_ctok
         fi
 
         if [ "$dr_src" != fallback ] && [ -n "$dr_akey" ] && [ "$dr_entry" = 1 ]; then
           if [ "$dr_json" = 1 ] && [ -n "$dr_etok" ]; then
             dr_mcp_key=$dr_etok
           elif [ "$dr_tok_state" = good ]; then
-            dr_mcp_key=$dr_atok
+            dr_mcp_key=$dr_ctok
           fi
           if [ -n "$dr_mcp_key" ]; then
             dr_h1=$(printf '%s' "$dr_akey" | hash_stdin) || dr_h1=
@@ -601,6 +618,7 @@ while IFS='|' read -r dr_hid dr_cprefix dr_canrel dr_ovname dr_fbspec; do
           fi
         fi
         dr_atok=
+        dr_ctok=
         dr_etok=
         dr_eauth=
         dr_mcp_key=

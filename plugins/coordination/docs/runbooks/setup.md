@@ -83,7 +83,16 @@ install -d -m 700 ~/.config/a2a-coord/secrets
 
 Never paste either value into a chat, a ticket or a shell history, and never commit them. [verified 2026-11-24: both files were created with these commands in a throwaway directory.]
 
-- **Optional API key pepper (`A2A_KEY_PEPPER`):** by default, API key secrets are stored as SHA-256 hashes (`sha256:<hex>`). To enable server-side HMAC-SHA-256 peppering (`hmac-sha256:<hex>`), create a mode-0600 pepper file outside the repository and export `A2A_KEY_PEPPER` from the shell that starts or recreates `coordination`:
+- **Optional API key pepper, as a secret file (`A2A_KEY_PEPPER_FILE`, 0.2.8):** by default, API key secrets are stored as SHA-256 hashes (`sha256:<hex>`). To enable server-side HMAC-SHA-256 peppering (`hmac-sha256:<hex>`), create a mode-0600 pepper file in the secrets directory and point compose at it. The server reads it through `A2A_KEY_PEPPER_FILE` (already set by the compose file) once at start, so the pepper is not in `docker inspect` or `/proc/1/environ`:
+
+  ```sh
+  (umask 077; openssl rand -hex 32 | tr -d '\n' > ~/.config/a2a-coord/secrets/a2a_key_pepper)
+  export A2A_KEY_PEPPER_SECRET_FILE=~/.config/a2a-coord/secrets/a2a_key_pepper   # a path, not the value
+  ```
+
+  With no `A2A_KEY_PEPPER_SECRET_FILE` the secret is an empty `/dev/null` and the stack runs without a pepper. Setting both the file and `A2A_KEY_PEPPER` with a value stops the server at start. `a2a-coord expose check` shows where the pepper came from. [design 2026-11-30: not run against the live stack; the config reader and the compose file are tested]
+
+- **Deprecated, removed in the next release: the plain `A2A_KEY_PEPPER` variable.** It still works this release and logs a deprecation warning. To enable server-side HMAC-SHA-256 peppering with it, export it from the shell that starts or recreates `coordination`:
 
   ```sh
   (umask 077; openssl rand -hex 32 | tr -d '\n' > ~/.config/a2a-coord/secrets/a2a_key_pepper)

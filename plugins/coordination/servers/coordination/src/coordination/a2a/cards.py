@@ -35,6 +35,7 @@ Wire form is ProtoJSON camelCase from `MessageToDict`, with no v0.3 compatibilit
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -97,6 +98,10 @@ DEFAULT_SKILL = {
 
 class CardsError(ValueError):
     """The cards file cannot be used. The message names the file and the entry, never its content."""
+
+
+#: What the public front-desk card says for `version`: the leading digits of the server version.
+PUBLIC_CARD_VERSION = _major.group(0) if (_major := re.match(r"\d+", __version__)) else "0"
 
 
 def deviation_sentence(block_max_s: int) -> str:
@@ -321,8 +326,10 @@ class CardBuilder:
         )
 
     def front_desk(self) -> pb.AgentCard:
-        """Public and generic (D32, Z13): no member name, no tenant."""
-        return self._common(FRONT_DESK_NAME, FRONT_DESK_DESCRIPTION, __version__, "", (FRONT_DESK_SKILL,))
+        """Public and generic (D32, Z13): no member name, no tenant, and no exact build (S-a, 2026-11-29
+        review): `version` is the MAJOR part only, so the unauthenticated card does not fingerprint the
+        release. `a2a_hello`, `a2a-coord status` and a member card's own `version` keep the exact one."""
+        return self._common(FRONT_DESK_NAME, FRONT_DESK_DESCRIPTION, PUBLIC_CARD_VERSION, "", (FRONT_DESK_SKILL,))
 
     def extended(self, definition: CardDefinition, sessions: Sequence[LiveSession] | None) -> pb.AgentCard:
         """The member card; with `sessions` (a local-harness key) the extension carries them."""

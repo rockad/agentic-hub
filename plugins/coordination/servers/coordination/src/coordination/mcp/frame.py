@@ -37,7 +37,7 @@ from google.protobuf import json_format
 
 from coordination.mcp.sanitize import clean_json, clean_text
 from coordination.service import coord as C
-from coordination.service.types import InboxItem
+from coordination.service.types import MAX_CONTEXT_ID, InboxItem
 from coordination.text_sanitize import sanitize_preview
 
 #: The strict constant of spec 4.1, for every frame that is not a local request (a remote peer's
@@ -169,6 +169,13 @@ def origin_of(task: pb.Task) -> dict[str, Any]:
     }
 
 
+def context_id_of(task: pb.Task) -> str:
+    """A task's `context_id` for a model (m1). The service only accepts a clean one, but the field sits
+    outside the `messages` block the untrusted notice covers, so it is cleaned and capped on the way out
+    as well: a row from before the input check cannot carry a control character into a result."""
+    return sanitize_preview(task.context_id, max_len=MAX_CONTEXT_ID)
+
+
 def task_to_dict(
     task: pb.Task,
     *,
@@ -183,7 +190,7 @@ def task_to_dict(
         history = history[len(history) - history_length :] if history_length else []
     out: dict[str, Any] = {
         "task_id": task.id,
-        "context_id": task.context_id,
+        "context_id": context_id_of(task),
         "state": pb.TaskState.Name(task.status.state),
     }
     if item is not None:

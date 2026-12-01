@@ -277,9 +277,17 @@ def build_server_app(
     cards = load_cards_or_empty(config.cards_file)
     a2a = build_a2a(config, service, task_store, directory, engine, clock, registry=cards, listeners=table)
     keys = SqlKeyAdminStore(engine)  # the S1-AUTH store, plus list and rotate for the admin commands
+    # What `expose check` measures (m2) is what is built here, so each is one variable that goes to BOTH the
+    # thing that uses it and the check. None is "not installed", and the check then FAILs, as it should at
+    # s1: the per-key limiter (S3-LIMITS), the handle guess counter and the 8121 listener (S2-LISTEN) are not
+    # built. Whoever installs one passes the real object or bind here, and the item flips by itself.
+    rate_limiter: RateLimiter | None = None
+    guess_counter: object | None = None
+    public_listener_bind: Callable[[], str | None] | None = None
     admin = build_admin(
         config, clock, engine, service, task_store, audit, directory, cards,
         keys=keys, mcp=mcp, listener_count=table.count,
+        rate_limiter=rate_limiter, guess_counter=guess_counter, public_listener_bind=public_listener_bind,
     )  # fmt: skip
     # The two hand-overs to S1-WAKE (admin.md section 6, identity.md section 6): a revoked key's
     # parked listeners are answered `403`, an ended session's `410`.
@@ -331,6 +339,7 @@ def build_server_app(
         admin=admin,
         identity=identity,  # the service the `/mcp` tools use, so the routes and the tools share one registry
         wake=wake,
+        rate_limiter=rate_limiter,
         lifespan=lifespan,
     )
     app.state.engine = engine  # so a test that does not run the lifespan can dispose it
@@ -371,15 +380,48 @@ def make_server(app: Starlette, uvicorn_config):
     return WakeShutdownServer(uvicorn_config)
 
 
-def main() -> None:
+def log_pepper_source(config: Config) -> None:
+    """One line at start: where the key pepper came from. The plain variable is deprecated for one release
+    (S-d); the value is never in the line."""
+    if config.key_pepper_source == "env":
+        logging.getLogger(__name__).warning(
+            "A2A_KEY_PEPPER is deprecated and will be removed: it is visible in the container environment. "
+            "Put the pepper in a secret file and set A2A_KEY_PEPPER_FILE."
+        )
+    elif config.key_pepper_source == "file":
+        logging.getLogger(__name__).info("key pepper read from A2A_KEY_PEPPER_FILE")
+
+
+def uvicorn_config(app: Starlette, config: Config, host: str, port: int):  # type: ignore[no-untyped-def]
+    """The uvicorn config `main` serves with. `proxy_headers` is OFF unless `A2A_TRUSTED_PROXY_IPS` names
+    peers, and then only those peers are believed (m6, 2026-11-29 review). uvicorn's own default trusts
+    `X-Forwarded-For` from 127.0.0.1, so any loopback request could choose the client address that
+    `scope["client"]` carries to the rate limit, the audit actor and the trusted-peer check. The variable
+    keeps its documented meaning ("peers whose `X-Forwarded-*` headers are honoured"); this does not widen it.
+    `log_config=None`: uvicorn's loggers propagate to the redacting JSON handler set up in `main`."""
     import uvicorn
 
+    trusted = config.trusted_proxy_ips
+    return uvicorn.Config(
+        app,
+        host=host,
+        port=port,
+        workers=WORKERS,
+        log_level=config.log_level,
+        log_config=None,
+        proxy_headers=bool(trusted),
+        forwarded_allow_ips=",".join(trusted) if trusted else None,
+    )
+
+
+def main() -> None:
     from coordination.auth.startup import startup_check
 
     # Spec 1.6: every start-up condition, then S1-PG's database check (which also runs the
     # migrations and refuses a schema newer than this code). Exits non-zero with one line.
     config = startup_check(workers=WORKERS)
     configure_logging(config.log_level, secrets=(config.key_pepper or "", config.push_enc_key or ""))
+    log_pepper_source(config)
     host, port = config.listen_host_port
     app = build_server_app(config)
     # log_config=None: uvicorn's loggers propagate to the redacting JSON handler set above.
@@ -387,7 +429,7 @@ def main() -> None:
     # wake listeners (S1-WAKE).
     server = make_server(
         app,
-        uvicorn.Config(app, host=host, port=port, workers=WORKERS, log_level=config.log_level, log_config=None),
+        uvicorn_config(app, config, host, port),
     )
     server.run()
     if not server.started:

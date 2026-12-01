@@ -8,7 +8,7 @@ SPEC_VARS = {
     "A2A_PORT", "A2A_PUBLIC_PORT", "A2A_LISTEN", "A2A_PUBLIC_LISTEN", "A2A_DB_URL",
     "A2A_DB_PASSWORD_FILE", "A2A_DUMP_LAST_OK_FILE", "A2A_PUBLIC_URL", "A2A_DEPLOY_HOST",
     "A2A_ENV", "A2A_EXPOSURE_STAGE", "A2A_ALLOW_WRITES", "A2A_ALLOWED_HOSTS",
-    "A2A_ALLOWED_ORIGINS", "A2A_TRUSTED_PROXY_IPS", "A2A_CARDS_FILE", "A2A_KEY_PEPPER",
+    "A2A_ALLOWED_ORIGINS", "A2A_TRUSTED_PROXY_IPS", "A2A_CARDS_FILE", "A2A_KEY_PEPPER", "A2A_KEY_PEPPER_FILE",
     "A2A_WAKE_ROUND_S", "A2A_WAKE_BUDGET_PER_H", "A2A_REOFFER_AFTER_S", "A2A_REOFFER_MAX",
     "A2A_SUBMITTED_TTL_H", "A2A_QUARANTINE_TTL_H", "A2A_WORKING_TTL_H",
     "A2A_SESSION_IDLE_TTL_H", "A2A_RETAIN_DAYS", "A2A_MAX_BODY_BYTES", "A2A_MAX_WAIT_S", "A2A_SEND_BLOCK_MAX_S",
@@ -51,7 +51,9 @@ def test_defaults_with_empty_environment():
     assert c.listen_host_port == ("0.0.0.0", 8120)
 
 
-def test_every_variable_is_applied():
+def test_every_variable_is_applied(tmp_path):
+    empty_pepper_file = tmp_path / "pepper"  # empty: the plain variable still counts (see test_config_pepper_file.py)
+    empty_pepper_file.write_text("")
     env = {
         "A2A_PORT": "9120", "A2A_PUBLIC_PORT": "9121",
         "A2A_LISTEN": "127.0.0.1:9000", "A2A_PUBLIC_LISTEN": "127.0.0.1:9001",
@@ -67,7 +69,7 @@ def test_every_variable_is_applied():
         "A2A_MAX_WAIT_S": "10", "A2A_SEND_BLOCK_MAX_S": "11", "A2A_PUSH_ENABLED": "1",
         "A2A_PUSH_ALLOW_HOSTS": "x.example,y.example", "A2A_PUSH_ENC_KEY": "fernet",
         "A2A_STATUS_ENABLED": "1", "A2A_ENFORCE_TAILNET_IDENTITY": "0",
-        "A2A_ADMIN_SOCKET": "/s.sock", "A2A_LOG_LEVEL": "debug",
+        "A2A_ADMIN_SOCKET": "/s.sock", "A2A_LOG_LEVEL": "debug", "A2A_KEY_PEPPER_FILE": str(empty_pepper_file),
     }
     assert set(env) == SPEC_VARS
     c = Config.from_env(env)

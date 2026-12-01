@@ -62,6 +62,7 @@ from coordination.service.errors import (
     InvalidParams,
     InvalidTransition,
     QuotaExceeded,
+    ServiceError,
     SessionNotLive,
     TaskNotCancelable,
     TaskNotFound,
@@ -82,7 +83,9 @@ from coordination.service.states import (
 )
 from coordination.service.types import (
     CARD_RE,
+    CONTEXT_ID_RE,
     HANDLE_RE,
+    REMOTE_PEER,
     Caller,
     InboxItem,
     InboxResult,
@@ -218,6 +221,12 @@ class CoordinationService:
             raise InvalidParams("a client message has role ROLE_USER")
         if not message.message_id or len(message.message_id) > MAX_MESSAGE_ID:
             raise InvalidParams("message_id is required")
+        # Client-chosen and shown to models and humans: the charset and the 36-character column limit (m1).
+        # The value is never echoed in the refusal.
+        if message.context_id and not CONTEXT_ID_RE.fullmatch(message.context_id):
+            raise InvalidParams(
+                "context_id must be 1 to 36 characters: letters, digits and _ . : -, starting with a letter or digit"
+            )
         if not 1 <= len(message.parts) <= MAX_PARTS:
             raise InvalidParams(f"a message has 1 to {MAX_PARTS} parts")
         for part in message.parts:
@@ -367,6 +376,29 @@ class CoordinationService:
             hold=HOLD_QUARANTINE,
             expires_at=now + timedelta(hours=self._s.quarantine_ttl_h),
         )
+
+    async def probe_remote_quarantine(self, card_id: str) -> bool:
+        """`a2a-coord expose check` (m2): does a remote peer's first message to `card_id` land held?
+
+        Runs the real `_admit_remote` for a synthetic peer and answers True only if the decision is
+        `QUARANTINED` with the hold marker. A removed hold, a card the peer may not reach, or any refusal is
+        False, so the check cannot say PASS for a rule the service no longer enforces. Nothing is written:
+        `_admit_remote` only reads (the card row, the peer's held count) and counts one hit on a limiter
+        bucket named for the synthetic peer, which is new on every call so the probe never meets the 10 a
+        minute limit and never touches a real peer's bucket. The follow-up hold (6.4) and the recipient-side
+        visibility are the security suite's, not this probe's.
+        """
+        peer = Caller(
+            REMOTE_PEER,
+            "expose-probe",
+            peer_id=f"expose-probe-{uuid.uuid4().hex[:12]}",
+            cards_allowed=frozenset({card_id}),
+        )
+        try:
+            admission = await self._admit_remote(peer, card_id, None, self._clock.now())
+        except ServiceError:
+            return False
+        return admission.state is State.QUARANTINED and admission.hold == HOLD_QUARANTINE
 
     async def _route_card(
         self, card_id: str, now: datetime, *, exclude: str | None = None

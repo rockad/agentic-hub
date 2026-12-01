@@ -117,7 +117,8 @@ def test_front_desk_is_generic_no_member_name_no_tenant():
     text = json.dumps(card)
     for member in (CARD_CLAUDE, CARD_AGY, CARD_MAC, "@box", "@mac"):
         assert member not in text  # no member name anywhere
-    assert card["name"] == FRONT_DESK_NAME and card["version"] == coordination.__version__  # B22: the one server version
+    assert card["name"] == FRONT_DESK_NAME and card["version"] == coordination.__version__.split(".")[0]  # S-a: the major only, not the exact build
+    assert coordination.__version__ not in text
     assert all(i["tenant"] == "" for i in card["supportedInterfaces"])
     assert "bearerAuth" in card["securitySchemes"] and card["securityRequirements"]  # bearer auth declared
     assert [e["uri"] for e in card["capabilities"]["extensions"]] == [EXTENSION_URI]
@@ -273,3 +274,15 @@ def test_cards_carry_an_etag_and_a_matching_if_none_match_gets_304(pg_db):
     # A card that does not exist gets no tag and no 304.
     gone = wire.http.get("/agents/nobody@nowhere/.well-known/agent-card.json", headers={**wire.headers(env.keys.claude, version=None), "If-None-Match": "*"})
     assert gone.status_code == 404 and "etag" not in gone.headers
+
+
+def test_the_public_root_card_does_not_carry_the_exact_server_version_but_member_cards_keep_their_own(pg_db):
+    """S-a (2026-11-29 review): the unauthenticated root card must not fingerprint the build."""
+    env = make_a2a_env(pg_db, public_url="https://a2a.example")
+    wire = env.wire()
+    root = wire.card("/.well-known/agent-card.json")
+    assert root.status_code == 200
+    assert coordination.__version__ not in root.text
+    assert root.json()["version"] == coordination.__version__.split(".")[0]
+    member = wire.card(f"/agents/{CARD_CLAUDE}/.well-known/agent-card.json", env.keys.claude)
+    assert member.json()["version"] == "0.1.0"  # the cards file's own version, untouched

@@ -305,6 +305,73 @@ def test_a_data_part_over_32_kib_is_summarised():
     assert part["omitted"] is True and part["truncated"] is True and "data" not in part
 
 
+def data_task(count: int, *, blob_bytes: int = F.MAX_PART_BYTES - 64) -> pb.Task:
+    """One message of `count` data parts, each just under the 32 KiB part cap, so each is inlined alone."""
+    task = text_task([])
+    for i in range(count):
+        add_data(task.history[0], {"i": i, "blob": "z" * blob_bytes}, "application/json")
+    return task
+
+
+def test_oversized_data_parts_are_summarised_and_the_task_is_kept():
+    """#144: eight inlined data parts of almost 32 KiB each used to drop the whole task, so a reviewer saw
+    no message at all. The task stays, the largest data parts become `omitted` summaries with their size."""
+    frame = F.build_frame([F.task_to_dict(data_task(8))])
+    parts = frame["tasks"][0]["messages"][0]["parts"]
+    summarised = [p for p in parts if p.get("omitted")]
+    assert len(F.render_text(frame).encode()) <= F.MAX_RESULT_BYTES
+    assert "omitted_tasks" not in frame and len(parts) == 8
+    assert frame["truncated"] is True and 0 < len(summarised) < 8
+    assert all(p["truncated"] is True and p["size"] > F.MAX_PART_BYTES - 64 and "data" not in p for p in summarised)
+
+
+def test_data_parts_under_the_cap_stay_inlined():
+    frame = F.build_frame([F.task_to_dict(data_task(1))])
+    assert "truncated" not in frame and "data" in frame["tasks"][0]["messages"][0]["parts"][0]
+
+
+def test_single_oversized_escaped_data_part_sets_frame_truncated():
+    """MAJOR #1: a single data part whose JSON exceeds 32 KiB (even when its protobuf size is <32 KiB)
+    still keeps the frame under 64 KiB, so `build_frame` must propagate `truncated: true` from the part."""
+    task = text_task([])
+    add_data(task.history[0], {"a": '"' * 17000}, "application/json")
+    frame = F.build_frame([F.task_to_dict(task)])
+    part = frame["tasks"][0]["messages"][0]["parts"][0]
+    assert part["omitted"] is True and part["truncated"] is True
+    assert frame["truncated"] is True
+
+
+def test_truncated_url_part_propagates_to_frame():
+    url_task = text_task([])
+    url_task.history[0].parts.add(url="https://example.invalid/" + "x" * 3000)
+    url_frame = F.build_frame([F.task_to_dict(url_task)])
+    assert url_frame["tasks"][0]["messages"][0]["parts"][0]["truncated"] is True
+    assert url_frame["truncated"] is True
+
+
+def test_truncated_artifact_data_part_propagates_to_frame():
+    art_task = text_task(["ok"])
+    art = art_task.artifacts.add(artifact_id="a1", name="big")
+    add_data(art, {"a": '"' * 17000}, "application/json")
+    art_frame = F.build_frame([F.task_to_dict(art_task, artifacts=True)])
+    assert art_frame["tasks"][0]["artifacts"][0]["parts"][0]["truncated"] is True
+    assert art_frame["truncated"] is True
+
+
+def test_data_parts_are_summarised_largest_utf8_byte_length_first():
+    """MINOR #1: a multi-byte UTF-8 data part with fewer characters than an ASCII part still has
+    more UTF-8 bytes and must be summarised first."""
+    task = text_task([])
+    add_data(task.history[0], {"k": "a" * 20_000}, "application/json")
+    add_data(task.history[0], {"k": "漢" * 10_000}, "application/json")  # 10k chars, 30k UTF-8 bytes
+    add_data(task.history[0], {"k": "b" * 20_000}, "application/json")
+    frame = F.build_frame([F.task_to_dict(task)])
+    parts = frame["tasks"][0]["messages"][0]["parts"]
+    assert "data" in parts[0] and parts[0]["data"]["k"].startswith("a")
+    assert parts[1]["omitted"] is True and parts[1]["truncated"] is True
+    assert "data" in parts[2] and parts[2]["data"]["k"].startswith("b")
+
+
 def test_artifacts_and_history_length():
     task = text_task(["one"])
     task.history.add(message_id="m2", role=pb.Role.ROLE_AGENT).parts.add(text="two")

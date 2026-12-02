@@ -78,8 +78,25 @@ def _unreviewed(task: pb.Task) -> list[pb.Message]:
     return list(task.history)[_released_count(task) :]
 
 
-def _text_bytes(task: pb.Task) -> int:
-    return sum(len(p.text.encode()) for m in _unreviewed(task) for p in m.parts if p.WhichOneof("content") == "text")
+def _part_bytes(part: pb.Part) -> int:
+    """The size of one part's content. A data part counts its protobuf size, which never raises (a NaN in a
+    peer's JSON must not break `review list`); it is close to, not equal to, its JSON text."""
+    kind = part.WhichOneof("content")
+    if kind == "text":
+        return len(part.text.encode())
+    if kind == "data":
+        return part.data.ByteSize()
+    if kind == "raw":
+        return len(part.raw)
+    if kind == "url":
+        return len(part.url.encode())
+    return 0
+
+
+def _body_bytes(task: pb.Task) -> int:
+    """What the human decides on: every part of the unreviewed messages, not only the text (#144: a task of
+    data parts alone used to show as 0 bytes)."""
+    return sum(_part_bytes(p) for m in _unreviewed(task) for p in m.parts)
 
 
 def _summary(task: pb.Task, index: IndexRow) -> dict[str, Any]:
@@ -97,7 +114,7 @@ def _summary(task: pb.Task, index: IndexRow) -> dict[str, Any]:
         # When the CURRENT hold began: the status stamp, which a re-hold rewrites (a held task is not otherwise written).
         "held_at": task.status.timestamp.ToDatetime(tzinfo=UTC).isoformat() if task.status.HasField("timestamp") else None,
         "expires_at": index.expires_at.isoformat() if index.expires_at else None,
-        "size_bytes": _text_bytes(task),
+        "size_bytes": _body_bytes(task),
     }
 
 

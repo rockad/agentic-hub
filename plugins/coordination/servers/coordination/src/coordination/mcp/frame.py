@@ -227,24 +227,40 @@ def _top_origin(tasks: list[dict[str, Any]]) -> dict[str, Any]:
     return {"kind": "mixed", "from": None, "verified_by_server": True}
 
 
+def _all_parts(tasks: Iterable[dict[str, Any]]) -> Iterable[dict[str, Any]]:
+    """Every part across every message and artifact in `tasks`, in order."""
+    for task in tasks:
+        for block in (*task.get("messages", ()), *task.get("artifacts", ())):
+            yield from block.get("parts", ())
+
+
 def _text_parts(tasks: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     """Every inlined text part, in order, so the result cap can trim them."""
-    found = []
-    for task in tasks:
-        for message in task.get("messages", ()):
-            found += [p for p in message["parts"] if p.get("type") == "text" and "text" in p]
-        for artifact in task.get("artifacts", ()):
-            found += [p for p in artifact["parts"] if p.get("type") == "text" and "text" in p]
-    return found
+    return [p for p in _all_parts(tasks) if p.get("type") == "text" and "text" in p]
+
+
+def _data_parts(tasks: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Every inlined data part, in order, so the result cap can summarise them (#144)."""
+    return [p for p in _all_parts(tasks) if p.get("type") == "data" and "data" in p]
+
+
+def _summarise_data(part: dict[str, Any]) -> None:
+    """Replace an inlined data part, in place, by the summary a data part over 32 KiB gets in
+    `part_to_dict`. A JSON value cannot be cut and stay valid, so it is shown whole or not at all."""
+    size = len(render_text({"v": part.pop("data")}).encode())
+    part.update(omitted=True, media_type=_JSON, size=size, truncated=True)
 
 
 def fit(frame: dict[str, Any], limit: int = MAX_RESULT_BYTES) -> dict[str, Any]:
     """Bring a frame's rendered text under `limit` bytes, flagging what was cut.
 
     Order: trim the text parts, longest first, each round to half or less of what the overshoot
-    needs; if the text is gone and the frame is still over, drop whole tasks from the end. The
-    cap is measured on `render_text`, so JSON escaping counts. `truncated: true` is set on the
-    frame and on each part that was cut; `omitted_tasks` says how many tasks were dropped.
+    needs; if the text is gone and the frame is still over, summarise the inlined data parts,
+    largest first, as `omitted` with their size (#144: eight data parts of 32 KiB each used to
+    drop the whole task, so a reviewer saw no message at all); only then drop whole tasks from the
+    end. The cap is measured on `render_text`, so JSON escaping counts. `truncated: true` is set on
+    the frame and on each part that was cut or summarised; `omitted_tasks` says how many tasks were
+    dropped.
     """
     tasks: list[dict[str, Any]] = frame.get("tasks", [])
     size = len(render_text(frame).encode())
@@ -265,6 +281,11 @@ def fit(frame: dict[str, Any], limit: int = MAX_RESULT_BYTES) -> dict[str, Any]:
         keep = max(0, len(longest["text"]) - max(excess, 1))
         longest["text"] = longest["text"][:keep]
         longest["truncated"] = True
+        size = len(render_text(frame).encode())
+    for part in sorted(_data_parts(tasks), key=lambda p: len(render_text({"v": p["data"]}).encode()), reverse=True):
+        if size <= limit:
+            return frame
+        _summarise_data(part)
         size = len(render_text(frame).encode())
     omitted = 0
     while tasks and size > limit:
@@ -298,6 +319,6 @@ def build_frame(tasks: list[dict[str, Any]], *, incoming: bool = False, **extra:
         "tasks": tasks,
     }
     frame.update(extra)
-    if any(p.get("truncated") for p in _text_parts(tasks)):
+    if any(p.get("truncated") for p in _all_parts(tasks)):
         frame["truncated"] = True
     return fit(frame)

@@ -6,16 +6,22 @@ import ast
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 from conftest import PLUGIN_DIR
 
-TOOLS_DIR = PLUGIN_DIR / "tools"
+try:
+    REPO_ROOT: Path | None = PLUGIN_DIR.parents[1]
+except IndexError:
+    REPO_ROOT = None
+
+TOOLS_DIR = REPO_ROOT / "tools" / "coordination" if REPO_ROOT is not None else Path("/nonexistent")
 SP5_DIR = TOOLS_DIR / "sp5"
 
 pytestmark = pytest.mark.skipif(
     not TOOLS_DIR.is_dir(),
-    reason="tools/ outside server Docker build context",
+    reason="tools/coordination outside server Docker build context",
 )
 
 EXPECTED_FILES = {
@@ -41,6 +47,7 @@ FORBIDDEN_PATTERNS = [
 
 
 def test_sp5_contains_expected_source_files_only():
+    assert not SP5_DIR.is_relative_to(PLUGIN_DIR)
     actual = {p.name for p in SP5_DIR.iterdir() if p.name != "__pycache__"}
     assert actual == EXPECTED_FILES
 

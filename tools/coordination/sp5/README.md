@@ -14,7 +14,8 @@
 
 ## Environment variables
 
-- `A2A_SPIKE_URL`: default `http://127.0.0.1:18130`
+- `A2A_SPIKE_URL`: default `http://127.0.0.1:18130` (`lib.py`, `load.py`, `d12_mcp.py`, `d7_backup_pg.sh`, `d8_crash_pg.sh`) or `http://127.0.0.1:18125` (`d7_backup.sh`, `d8_crash.sh`)
+- `A2A_SPIKE_TOKEN`: default `spike-token` (primary local bearer token for `lib.py`, `load.py`, `d12_mcp.py`, and shell drivers)
 - `A2A_SPIKE_LOG_DIR`: default `./logs`, also overrideable via `--log-dir`
 - `A2A_SPIKE_BACKUP_DIR`: default `./backups` in `d7_backup_pg.sh`
 - `A2A_SPIKE_COMPOSE`: default `./compose.yaml` in `d7_backup_pg.sh`

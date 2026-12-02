@@ -2,7 +2,7 @@
 import argparse, asyncio, json, os, statistics, time
 from pathlib import Path
 import httpx
-from lib import Mcp, auth, metrics, new_client, pct, sse_json
+from lib import BASE, Mcp, TOK, auth, metrics, new_client, pct, sse_json
 
 def parse_args(argv=None):
     p = argparse.ArgumentParser()
@@ -23,8 +23,8 @@ INIT = {"jsonrpc": "2.0", "id": 0, "method": "initialize",
 H = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
 
 async def main():
-    base = a.base or "http://127.0.0.1:18125"
-    async with new_client(a.base) as c:
+    base = a.base or BASE
+    async with new_client(base) as c:
         m0 = await metrics(c)
         seen0 = dict(m0["seen"])
         # 1. session id issued and echoed
@@ -51,9 +51,9 @@ async def main():
         check("D12 shared middleware: /mcp without bearer -> 401", r.status_code == 401, r.status_code)
         r = await c.post("/mcp", headers={**H, "Authorization": "Bearer spike-token-c"}, json=INIT)
         check("D12 shared middleware: scope check - remote-peer key on /mcp -> 403", r.status_code == 403, r.status_code)
-        r = await c.post("/mcp", headers={**H, "Authorization": "Bearer spike-token", "Host": "evil.example"}, json=INIT)
+        r = await c.post("/mcp", headers={**H, "Authorization": f"Bearer {TOK}", "Host": "evil.example"}, json=INIT)
         check("D12 shared middleware: bad Host -> 421", r.status_code == 421, r.status_code)
-        r = await c.post("/mcp", headers={**H, "Authorization": "Bearer spike-token", "Origin": "https://evil.example"}, json=INIT)
+        r = await c.post("/mcp", headers={**H, "Authorization": f"Bearer {TOK}", "Origin": "https://evil.example"}, json=INIT)
         check("D12 shared middleware: bad Origin -> 403", r.status_code == 403, r.status_code)
         m1 = await metrics(c)
         check("D12 middleware counters saw /mcp traffic (auth middleware wraps the mcp routes)", m1["seen"].get("/mcp", 0) - seen0.get("/mcp", 0) >= 10 and m1["seen"].get("401", 0) > seen0.get("401", 0), {k: m1["seen"][k] - seen0.get(k, 0) for k in m1["seen"]})
@@ -64,7 +64,7 @@ async def main():
         # 5. protocol versions
         for pv in ("2025-03-26", "2025-06-18", "2025-11-25"):
             body = json.loads(json.dumps(INIT)); body["params"]["protocolVersion"] = pv
-            r = await c.post("/mcp", headers={**H, "Authorization": "Bearer spike-token"}, json=body)
+            r = await c.post("/mcp", headers={**H, "Authorization": f"Bearer {TOK}"}, json=body)
             msg = sse_json(r.text) if r.status_code == 200 else None
             check(f"D12 [record] initialize with protocolVersion {pv}", True, f"status={r.status_code} negotiated={(msg or {}).get('result', {}).get('protocolVersion')} sid={bool(r.headers.get('mcp-session-id'))}")
         # 6. blocking tool does not starve others
@@ -111,7 +111,7 @@ async def main():
             from mcp import ClientSession
             from mcp.client.streamable_http import streamable_http_client
             from mcp.shared._httpx_utils import create_mcp_http_client
-            hc = create_mcp_http_client(headers={"Authorization": "Bearer spike-token"})
+            hc = create_mcp_http_client(headers={"Authorization": f"Bearer {TOK}"})
             async with hc:
                 async with streamable_http_client(base + "/mcp", http_client=hc) as streams:
                     rs, ws = streams[0], streams[1]

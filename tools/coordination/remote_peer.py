@@ -9,8 +9,10 @@ the key value. Supports `send` and `get` over the A2A `/a2a/v1` binding.
 from __future__ import annotations
 
 import argparse
+import http.client
 import ipaddress
 import json
+import math
 import os
 import stat
 import sys
@@ -57,9 +59,9 @@ def read_key_file(path: str | os.PathLike[str]) -> str:
         raise KeyFileError(f"Key file must be owned by uid {os.getuid()}: {key_path}")
 
     mode = stat.S_IMODE(lstat_res.st_mode)
-    if mode & 0o077:
+    if mode & ~0o600:
         raise KeyFileError(
-            f"Key file {key_path} permissions {oct(mode)} are too open; require 0600 or stricter"
+            f"Key file {key_path} permissions {oct(mode)} are too open; require 0600 or 0400"
         )
 
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
@@ -74,7 +76,7 @@ def read_key_file(path: str | os.PathLike[str]) -> str:
             raise KeyFileError(f"Key file must be a regular file: {key_path}")
         if hasattr(os, "getuid") and fstat_res.st_uid != os.getuid():
             raise KeyFileError(f"Key file must be owned by uid {os.getuid()}: {key_path}")
-        if stat.S_IMODE(fstat_res.st_mode) & 0o077:
+        if stat.S_IMODE(fstat_res.st_mode) & ~0o600:
             raise KeyFileError(f"Key file permissions are too open: {key_path}")
         with os.fdopen(fd, "r", encoding="utf-8") as handle:
             fd = -1
@@ -122,6 +124,28 @@ def normalize_base_url(url: str, *, allow_insecure_http: bool = False) -> str:
     return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, path, "", ""))
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse all 3xx redirects so bearer credentials never cross origins."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(
+            req.full_url,
+            code,
+            f"HTTP redirect ({code}) refused without following",
+            headers,
+            fp,
+        )
+
+
+_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+
+
+def _validate_timeout(timeout: float) -> float:
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise PeerError(f"Timeout must be a positive finite number, got {timeout!r}")
+    return timeout
+
+
 def _request_json(
     method: str,
     url: str,
@@ -130,6 +154,7 @@ def _request_json(
     *,
     timeout: float = DEFAULT_TIMEOUT_S,
 ) -> tuple[int, Any]:
+    timeout = _validate_timeout(timeout)
     headers: dict[str, str] = {
         "Authorization": f"Bearer {key}",
         "A2A-Version": A2A_VERSION,
@@ -142,14 +167,16 @@ def _request_json(
 
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _OPENER.open(req, timeout=timeout) as resp:
             raw_body = resp.read().decode("utf-8", "replace")
             status = resp.status
     except urllib.error.HTTPError as exc:
-        err_body = exc.read().decode("utf-8", "replace")
+        err_body = exc.read().decode("utf-8", "replace") if exc.fp is not None else ""
         safe_body = redact_secret(err_body, key)
+        if not safe_body.strip():
+            raise PeerError(f"HTTP {exc.code}: {redact_secret(str(exc.reason), key)}") from None
         try:
-            parsed_err = json.loads(safe_body) if safe_body.strip() else None
+            parsed_err = json.loads(safe_body)
         except json.JSONDecodeError:
             parsed_err = safe_body
         raise PeerError(
@@ -158,7 +185,7 @@ def _request_json(
     except urllib.error.URLError as exc:
         reason = redact_secret(str(exc.reason), key)
         raise PeerError(f"Request failed: {reason}") from None
-    except OSError as exc:
+    except (OSError, http.client.HTTPException) as exc:
         raise PeerError(f"Network error: {redact_secret(str(exc), key)}") from None
 
     safe_text = redact_secret(raw_body, key)
@@ -341,6 +368,9 @@ def main(argv: list[str] | None = None) -> int:
     if not args.key_file:
         print("Error: --key-file or A2A_PEER_KEY_FILE is required", file=sys.stderr)
         return 2
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        print(f"Error: --timeout must be a positive finite number, got {args.timeout!r}", file=sys.stderr)
+        return 2
 
     key = ""
     try:
@@ -379,6 +409,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     print(redact_secret(json.dumps(result, indent=2), key))
+    if args.rpc and isinstance(result, dict) and "error" in result:
+        return 1
     return 0
 
 

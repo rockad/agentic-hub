@@ -1,12 +1,15 @@
 #!/bin/sh
 # D8: Crash recovery under load against Postgres. Server container a2a-spike-sp5b and Postgres a2a-spike-sp5b-pg.
 set -eu
-SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-cd "$SCRIPT_DIR"
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+cd "$SCRIPT_DIR" || exit 1
 LOG_DIR="${A2A_SPIKE_LOG_DIR:-$SCRIPT_DIR/logs}"
 PYTHON="${PYTHON:-python3}"
+SPIKE_URL="${A2A_SPIKE_URL:-http://127.0.0.1:18130}"
 SPIKE_TOKEN="${A2A_SPIKE_TOKEN:-spike-token}"
 mkdir -p "$LOG_DIR"
+TMP_DIR=$(mktemp -d)
+trap 'rm -rf "$TMP_DIR"' EXIT
 LOG="$LOG_DIR/d8.log"
 ACK="$LOG_DIR/d8-ack.txt"
 : > "$LOG"; : > "$ACK"
@@ -17,7 +20,7 @@ psql_cmd() {
 }
 
 log "Starting D8 crash resilience test under 10x load..."
-"$PYTHON" load.py --mult 10 --secs 150 --listeners 200 --tag d8-load --log-dir "$LOG_DIR" --acklog "$ACK" > "$LOG_DIR/d8-load.out" 2>&1 &
+"$PYTHON" load.py --mult 10 --secs 150 --listeners 200 --tag d8-load --base "$SPIKE_URL" --log-dir "$LOG_DIR" --acklog "$ACK" > "$LOG_DIR/d8-load.out" 2>&1 &
 LP=$!
 
 sleep 30
@@ -35,7 +38,7 @@ for K in 1 2; do
   S=$(date +%s.%N)
   docker start a2a-spike-sp5b >/dev/null
   i=0
-  until curl -sf 127.0.0.1:18130/healthz >/dev/null 2>&1; do
+  until curl -sf "$SPIKE_URL/healthz" >/dev/null 2>&1; do
     i=$((i+1))
     [ $i -gt 120 ] && break
     sleep 0.25
@@ -58,7 +61,7 @@ log "Postgres back and ready"
 
 # Verify server recovers connectivity to Postgres
 i=0
-until curl -sf 127.0.0.1:18130/healthz >/dev/null 2>&1; do
+until curl -sf "$SPIKE_URL/healthz" >/dev/null 2>&1; do
   i=$((i+1))
   [ $i -gt 60 ] && break
   sleep 0.5
@@ -69,25 +72,25 @@ wait $LP
 log "Load finished successfully"
 
 # Reconciliation of acknowledged writes against database state
-grep "^C " "$ACK" | cut -d" " -f2 | sort -u > /tmp/acked_creates.txt || true
-grep "^D " "$ACK" | cut -d" " -f2 | sort -u > /tmp/acked_completions.txt || true
-grep "^X " "$ACK" | cut -d" " -f2 | sort -u > /tmp/acked_cancels.txt || true
+grep "^C " "$ACK" | cut -d" " -f2 | sort -u > "$TMP_DIR/acked_creates.txt" || true
+grep "^D " "$ACK" | cut -d" " -f2 | sort -u > "$TMP_DIR/acked_completions.txt" || true
+grep "^X " "$ACK" | cut -d" " -f2 | sort -u > "$TMP_DIR/acked_cancels.txt" || true
 
-psql_cmd "SELECT id FROM tasks;" | sort -u > /tmp/db_tasks.txt
-psql_cmd "SELECT id FROM tasks WHERE status->>'state' = 'TASK_STATE_COMPLETED';" | sort -u > /tmp/db_completed.txt
-psql_cmd "SELECT id FROM tasks WHERE status->>'state' = 'TASK_STATE_CANCELED';" | sort -u > /tmp/db_canceled.txt
-psql_cmd "SELECT task_id FROM task_index;" | sort -u > /tmp/db_index.txt
+psql_cmd "SELECT id FROM tasks;" | sort -u > "$TMP_DIR/db_tasks.txt"
+psql_cmd "SELECT id FROM tasks WHERE status->>'state' = 'TASK_STATE_COMPLETED';" | sort -u > "$TMP_DIR/db_completed.txt"
+psql_cmd "SELECT id FROM tasks WHERE status->>'state' = 'TASK_STATE_CANCELED';" | sort -u > "$TMP_DIR/db_canceled.txt"
+psql_cmd "SELECT task_id FROM task_index;" | sort -u > "$TMP_DIR/db_index.txt"
 
-TOTAL_ACK_C=$(wc -l < /tmp/acked_creates.txt)
-TOTAL_ACK_D=$(wc -l < /tmp/acked_completions.txt)
-TOTAL_ACK_X=$(wc -l < /tmp/acked_cancels.txt)
+TOTAL_ACK_C=$(wc -l < "$TMP_DIR/acked_creates.txt")
+TOTAL_ACK_D=$(wc -l < "$TMP_DIR/acked_completions.txt")
+TOTAL_ACK_X=$(wc -l < "$TMP_DIR/acked_cancels.txt")
 
-MISSING_C=$(comm -23 /tmp/acked_creates.txt /tmp/db_tasks.txt | wc -l)
-MISSING_D=$(comm -23 /tmp/acked_completions.txt /tmp/db_completed.txt | wc -l)
-MISSING_X=$(comm -23 /tmp/acked_cancels.txt /tmp/db_canceled.txt | wc -l)
+MISSING_C=$(comm -23 "$TMP_DIR/acked_creates.txt" "$TMP_DIR/db_tasks.txt" | wc -l)
+MISSING_D=$(comm -23 "$TMP_DIR/acked_completions.txt" "$TMP_DIR/db_completed.txt" | wc -l)
+MISSING_X=$(comm -23 "$TMP_DIR/acked_cancels.txt" "$TMP_DIR/db_canceled.txt" | wc -l)
 
-ORPHAN_TASKS=$(comm -23 /tmp/db_tasks.txt /tmp/db_index.txt | wc -l)
-ORPHAN_INDEX=$(comm -23 /tmp/db_index.txt /tmp/db_tasks.txt | wc -l)
+ORPHAN_TASKS=$(comm -23 "$TMP_DIR/db_tasks.txt" "$TMP_DIR/db_index.txt" | wc -l)
+ORPHAN_INDEX=$(comm -23 "$TMP_DIR/db_index.txt" "$TMP_DIR/db_tasks.txt" | wc -l)
 
 log "Audit results:"
 log "  Acked creates: $TOTAL_ACK_C | Missing: $MISSING_C"
@@ -101,7 +104,7 @@ SUBMITTED_HANDLES=$(psql_cmd "SELECT DISTINCT to_handle FROM task_index JOIN tas
 log "Checking level-triggered park re-offer for handles with submitted tasks:"
 for H in $SUBMITTED_HANDLES; do
   [ -z "$H" ] && continue
-  R=$(curl -s -m 5 -w ' http=%{http_code} t=%{time_total}s' -X POST -H "Authorization: Bearer $SPIKE_TOKEN" -H "X-Coord-Handle: $H" -H 'X-Coord-Wait: 3' 127.0.0.1:18130/wake/listen)
+  R=$(curl -s -m 5 -w ' http=%{http_code} t=%{time_total}s' -X POST -H "Authorization: Bearer $SPIKE_TOKEN" -H "X-Coord-Handle: $H" -H 'X-Coord-Wait: 3' "$SPIKE_URL/wake/listen")
   log "  park $H -> $R"
 done
 

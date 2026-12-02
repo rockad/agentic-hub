@@ -10,7 +10,7 @@ from pathlib import Path
 import random
 import time
 
-from lib import A2A, Mcp, metrics, new_client, pct, reset, wait_ready
+from lib import A2A, Mcp, TOK, metrics, new_client, pct, reset, wait_ready
 
 def parse_args(argv=None):
     p = argparse.ArgumentParser()
@@ -84,7 +84,7 @@ async def listener(i, client, handle):
     mcp = Mcp(client)
     await mcp.init()
     await mcp.call("a2a_hello", {"handle": handle})
-    h = {"Authorization": "Bearer spike-token", "A2A-Version": "1.0", "X-Coord-Handle": handle,
+    h = {"Authorization": f"Bearer {TOK}", "A2A-Version": "1.0", "X-Coord-Handle": handle,
          "X-Coord-Wait": str(args.round)}
     while not stop.is_set():
         try:
@@ -111,7 +111,7 @@ async def listener(i, client, handle):
                     await asyncio.sleep(1)
                 continue
             if sc_out and sc_out[1] and sc_out[1][0] and not sc_out[1][1] and "Not bound" not in sc_out[1][0]:
-                await timed("own.wake_confirm", client.post("/wake/confirm", headers={"Authorization": "Bearer spike-token", "Content-Type": "application/json"}, json={"handle": handle}))
+                await timed("own.wake_confirm", client.post("/wake/confirm", headers={"Authorization": f"Bearer {TOK}", "Content-Type": "application/json"}, json={"handle": handle}))
                 taken = sc_out[1][0].split(",")
                 for tid in taken:
                     await asyncio.sleep(random.uniform(0.1, 0.6))
@@ -195,7 +195,7 @@ async def session_heartbeat(k, client):
         await asyncio.sleep(random.expovariate(rate))
         n += 1
         h = f"card-a/sender{k}#12345678"
-        await timed("own.session_register", client.post("/sessions", headers={"Authorization": "Bearer spike-token", "Content-Type": "application/json"}, json={"handle": h, "card_id": "card-a", "session_id": f"sess-{k}-{n}"}))
+        await timed("own.session_register", client.post("/sessions", headers={"Authorization": f"Bearer {TOK}", "Content-Type": "application/json"}, json={"handle": h, "card_id": "card-a", "session_id": f"sess-{k}-{n}"}))
 
 
 async def sampler(client):

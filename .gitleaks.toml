@@ -33,7 +33,7 @@ regexes = ['''Authorization: Bearer spike-token''']
 [[allowlists]]
 description = "Synthetic Bearer spike-token in initial SP5 shell driver commit (replaced by env var)"
 condition = "AND"
-paths = ['''plugins/coordination/tools/sp5/d[78]_.*\.sh$''']
+paths = ['''^(?:plugins/coordination/tools|tools/coordination)/sp5/d[78]_.*\.sh$''']
 regexTarget = "match"
 regexes = ['''Authorization: Bearer spike-token''']
 

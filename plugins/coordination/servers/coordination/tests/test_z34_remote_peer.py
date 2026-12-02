@@ -16,12 +16,17 @@ from types import SimpleNamespace
 import pytest
 from conftest import PLUGIN_DIR
 
-TOOLS_DIR = PLUGIN_DIR / "tools"
+try:
+    REPO_ROOT: Path | None = PLUGIN_DIR.parents[1]
+except IndexError:
+    REPO_ROOT = None
+
+TOOLS_DIR = REPO_ROOT / "tools" / "coordination" if REPO_ROOT is not None else Path("/nonexistent")
 REMOTE_PEER_PATH = TOOLS_DIR / "remote_peer.py"
 
 pytestmark = pytest.mark.skipif(
     not TOOLS_DIR.is_dir(),
-    reason="tools/ outside server Docker build context",
+    reason="tools/coordination outside server Docker build context",
 )
 
 
@@ -36,10 +41,8 @@ def _load_remote_peer():
 
 def test_remote_peer_exists_outside_shipped_plugin_paths():
     assert REMOTE_PEER_PATH.is_file()
-    rel = REMOTE_PEER_PATH.relative_to(PLUGIN_DIR)
-    assert rel.parts[0] == "tools"
-    assert rel.parts[0] not in {"bin", "claude", "skills", "rules"}
-    assert "src" not in rel.parts
+    assert not REMOTE_PEER_PATH.is_relative_to(PLUGIN_DIR)
+    assert REMOTE_PEER_PATH.relative_to(REPO_ROOT).parts[:2] == ("tools", "coordination")
 
 
 def test_remote_peer_uses_only_stdlib_imports():
@@ -67,12 +70,10 @@ def test_read_key_file_enforces_0600_and_validates_content(tmp_path: Path, monke
     key_file.chmod(0o400)
     assert rp.read_key_file(key_file) == "a2ak_test_01234567_secret"
 
-    for bad_mode in (0o640, 0o644, 0o604, 0o660, 0o700):
-        # 0o700 has no group/other bits so only group/other modes fail:
-        if bad_mode & 0o077:
-            key_file.chmod(bad_mode)
-            with pytest.raises(rp.KeyFileError, match="permissions"):
-                rp.read_key_file(key_file)
+    for bad_mode in (0o640, 0o644, 0o604, 0o660, 0o700, 0o4600):
+        key_file.chmod(bad_mode)
+        with pytest.raises(rp.KeyFileError, match="permissions"):
+            rp.read_key_file(key_file)
 
     key_file.chmod(0o600)
     symlink = tmp_path / "peer.link"
@@ -319,3 +320,155 @@ def test_cli_send_get_and_no_secret_leak_smoke(tmp_path: Path):
     assert recorded[1]["path"] == "/a2a/v1/tasks/task-rest-1?historyLength=5"
     assert recorded[2]["path"] == "/a2a/v1"
     assert recorded[2]["body"]["method"] == "SendMessage"
+
+
+def test_redirect_is_refused_without_forwarding_authorization(tmp_path: Path):
+    secret = "a2ak_test_87654321_RedirectMustNeverForwardBearer"
+    key_file = tmp_path / "peer.key"
+    key_file.write_text(secret + "\n", encoding="utf-8")
+    key_file.chmod(0o600)
+
+    target_hits: list[dict[str, object]] = []
+
+    class TargetHandler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+        def do_POST(self):  # noqa: N802
+            target_hits.append({"path": self.path, "auth": self.headers.get("Authorization")})
+            self.send_response(200)
+            self.end_headers()
+
+        def do_GET(self):  # noqa: N802
+            target_hits.append({"path": self.path, "auth": self.headers.get("Authorization")})
+            self.send_response(200)
+            self.end_headers()
+
+    target_srv = ThreadingHTTPServer(("127.0.0.1", 0), TargetHandler)
+    target_thread = threading.Thread(target=target_srv.serve_forever, daemon=True)
+    target_thread.start()
+    target_url = f"http://127.0.0.1:{target_srv.server_address[1]}/steal"
+
+    class RedirectHandler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+        def do_POST(self):  # noqa: N802
+            self.send_response(302)
+            self.send_header("Location", target_url)
+            self.end_headers()
+
+    redir_srv = ThreadingHTTPServer(("127.0.0.1", 0), RedirectHandler)
+    redir_thread = threading.Thread(target=redir_srv.serve_forever, daemon=True)
+    redir_thread.start()
+    redir_url = f"http://127.0.0.1:{redir_srv.server_address[1]}"
+
+    try:
+        res = subprocess.run(
+            [
+                sys.executable,
+                str(REMOTE_PEER_PATH),
+                "send",
+                "--url",
+                redir_url,
+                "--key-file",
+                str(key_file),
+                "--tenant",
+                "agy@box",
+                "--text",
+                "hello",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert res.returncode == 1
+        assert "302" in res.stderr
+        assert secret not in res.stdout and secret not in res.stderr
+        assert target_hits == []
+    finally:
+        redir_srv.shutdown()
+        redir_srv.server_close()
+        target_srv.shutdown()
+        target_srv.server_close()
+
+
+def test_rpc_error_and_invalid_timeout_handling(tmp_path: Path):
+    secret = "a2ak_test_11112222_RpcErrorExitCodeCheck"
+    key_file = tmp_path / "peer.key"
+    key_file.write_text(secret + "\n", encoding="utf-8")
+    key_file.chmod(0o600)
+
+    rp = _load_remote_peer()
+    for bad_timeout in (0.0, -5.0, float("nan"), float("inf")):
+        with pytest.raises(rp.PeerError, match="Timeout"):
+            rp._validate_timeout(bad_timeout)
+
+        res_bad = subprocess.run(
+            [
+                sys.executable,
+                str(REMOTE_PEER_PATH),
+                "get",
+                "--url",
+                "http://127.0.0.1:8121",
+                "--key-file",
+                str(key_file),
+                "--task-id",
+                "t1",
+                "--timeout",
+                str(bad_timeout),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert res_bad.returncode == 2
+        assert secret not in res_bad.stderr
+
+    class RpcErrorHandler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+        def do_POST(self):  # noqa: N802
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            out = json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "error": {"code": -32001, "message": "not found"},
+                }
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), RpcErrorHandler)
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        res = subprocess.run(
+            [
+                sys.executable,
+                str(REMOTE_PEER_PATH),
+                "get",
+                "--url",
+                f"http://127.0.0.1:{srv.server_address[1]}",
+                "--key-file",
+                str(key_file),
+                "--task-id",
+                "missing",
+                "--rpc",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert res.returncode == 1
+        assert secret not in res.stdout and secret not in res.stderr
+        assert json.loads(res.stdout)["error"]["code"] == -32001
+    finally:
+        srv.shutdown()
+        srv.server_close()

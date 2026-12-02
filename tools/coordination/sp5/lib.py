@@ -7,10 +7,11 @@ import uuid
 import httpx
 
 BASE = os.environ.get("A2A_SPIKE_URL", "http://127.0.0.1:18130")
+TOK = os.environ.get("A2A_SPIKE_TOKEN", "spike-token")
 HDR = {"A2A-Version": "1.0"}
 
 
-def auth(tok="spike-token"):
+def auth(tok=TOK):
     return {"Authorization": f"Bearer {tok}", **HDR}
 
 
@@ -32,7 +33,7 @@ def sse_json(text: str):
 
 
 class A2A:
-    def __init__(self, client: httpx.AsyncClient, tok="spike-token"):
+    def __init__(self, client: httpx.AsyncClient, tok=TOK):
         self.c, self.tok = client, tok
         self.h = {**auth(tok), "Content-Type": "application/json"}
 
@@ -80,7 +81,7 @@ class Mcp:
     """Minimal legacy stateful streamable-HTTP MCP client (what Claude Code / agy do)."""
     PV = "2025-06-18"
 
-    def __init__(self, client, tok="spike-token"):
+    def __init__(self, client, tok=TOK):
         self.c, self.tok, self.sid = client, tok, None
         self.h = {"Authorization": f"Bearer {tok}", "Content-Type": "application/json",
                   "Accept": "application/json, text/event-stream"}
@@ -111,12 +112,12 @@ class Mcp:
         return 200, (json.dumps(msg), True)
 
 
-async def metrics(c, tok="spike-token"):
+async def metrics(c, tok=TOK):
     r = await c.get("/spike/metrics", headers=auth(tok))
     return r.json()
 
 
-async def reset(c, tok="spike-token"):
+async def reset(c, tok=TOK):
     await c.post("/spike/reset", headers=auth(tok))
 
 

@@ -212,6 +212,11 @@ class CoordinationService:
         if to is not None and (not isinstance(to, str) or not HANDLE_RE.match(to)):
             raise InvalidParams("coord.to must be a handle: <card>/<name>~<sid8>")
         self._validate_message(message)
+        if caller.local:
+            if not await self._dir.card_exists(tenant):
+                raise InvalidParams("unknown card")
+        else:
+            await self._require_peer_card_grant(caller, tenant)
         if message.task_id:
             return await self._follow_up(caller, message)
         return await self._new_task(caller, tenant, message, to)

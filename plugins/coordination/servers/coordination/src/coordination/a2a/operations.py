@@ -35,7 +35,7 @@ from coordination.a2a import errors as E
 from coordination.a2a.cards import CardBuilder, CardRegistry, SessionLister
 from coordination.a2a.push import PushConfigs, PushSender
 from coordination.config import Config
-from coordination.service import Caller, CoordinationService
+from coordination.service import Caller, CoordinationService, Directory
 from coordination.service.errors import ServiceError
 from coordination.service.types import CARD_RE
 from coordination.store.task_store import CoordTaskStore
@@ -71,6 +71,7 @@ class A2AOperations:
         builder: CardBuilder,
         sessions: SessionLister,
         *,
+        directory: Directory | None = None,
         push: PushConfigs | None = None,
         sender: PushSender | None = None,
         sleep: Sleep = asyncio.sleep,
@@ -83,6 +84,7 @@ class A2AOperations:
         self._registry = registry
         self._builder = builder
         self._sessions = sessions
+        self._dir = directory
         self._push = push if config.push_enabled else None
         self.sender = sender if config.push_enabled else None
         self._sleep = sleep
@@ -97,14 +99,19 @@ class A2AOperations:
             raise E.invalid_params("the tenant in the URL and the tenant in the body differ")
         return ctx.tenant or body_tenant
 
-    def _check_tenant(self, caller: Caller, tenant: str) -> None:
+    async def _check_tenant(self, caller: Caller, tenant: str) -> None:
         """A non-empty tenant must be a defined card; a remote-peer key's must also be in its
         `cards_allowed`. Both failures are the same `CardNotAllowed` for a peer (X3)."""
         if not tenant:
             return
         if not CARD_RE.match(tenant):
             raise E.invalid_params("tenant must be a card id")
-        defined = tenant in self._registry
+        if self._registry.definitions:
+            defined = tenant in self._registry
+        elif self._dir is not None:
+            defined = await self._dir.card_exists(tenant)
+        else:
+            defined = False
         if not caller.local:
             if tenant not in caller.cards_allowed or not defined:
                 raise E.card_not_allowed()
@@ -118,6 +125,7 @@ class A2AOperations:
         tenant = self._merge_tenant(ctx, req.tenant)
         if not tenant:
             raise E.front_desk()  # Z13: no member listing, no routing by metadata.target
+        await self._check_tenant(caller, tenant)
         if not req.HasField("message"):
             raise E.invalid_params("message is required")
         cfg = req.configuration
@@ -155,7 +163,7 @@ class A2AOperations:
     # -- reads and cancel ------------------------------------------------------------------
 
     async def get_task(self, ctx: CallContext, req: pb.GetTaskRequest) -> pb.Task:
-        self._check_tenant(ctx.caller, self._merge_tenant(ctx, req.tenant))
+        await self._check_tenant(ctx.caller, self._merge_tenant(ctx, req.tenant))
         if not req.id:
             raise E.invalid_params("id is required")
         limit = req.history_length if req.HasField("history_length") else None
@@ -164,7 +172,7 @@ class A2AOperations:
         return await self._call(self._service.get_task(ctx.caller, req.id, history_length=limit))
 
     async def list_tasks(self, ctx: CallContext, req: pb.ListTasksRequest) -> pb.ListTasksResponse:
-        self._check_tenant(ctx.caller, self._merge_tenant(ctx, req.tenant))
+        await self._check_tenant(ctx.caller, self._merge_tenant(ctx, req.tenant))
         if req.HasField("page_size") and not 1 <= req.page_size <= 100:
             raise E.invalid_params("pageSize is between 1 and 100")  # default 50, maximum 100 (spec 3.3.1)
         if req.HasField("history_length") and req.history_length < 0:
@@ -178,7 +186,7 @@ class A2AOperations:
         return response
 
     async def cancel_task(self, ctx: CallContext, req: pb.CancelTaskRequest) -> pb.Task:
-        self._check_tenant(ctx.caller, self._merge_tenant(ctx, req.tenant))
+        await self._check_tenant(ctx.caller, self._merge_tenant(ctx, req.tenant))
         if not req.id:
             raise E.invalid_params("id is required")
         return await self._call(self._service.cancel_task(ctx.caller, req.id))
@@ -195,7 +203,7 @@ class A2AOperations:
         tenant = self._merge_tenant(ctx, req.tenant)
         if not tenant:
             raise E.front_desk()
-        self._check_tenant(ctx.caller, tenant)
+        await self._check_tenant(ctx.caller, tenant)
         definition = self._registry.get(tenant)
         if definition is None:
             raise E.invalid_params("unknown card")
@@ -222,13 +230,13 @@ class A2AOperations:
 
     async def create_push_config(self, ctx: CallContext, req: pb.TaskPushNotificationConfig) -> pb.TaskPushNotificationConfig:
         push = self._push_service()
-        self._check_tenant(ctx.caller, self._merge_tenant(ctx, req.tenant))
+        await self._check_tenant(ctx.caller, self._merge_tenant(ctx, req.tenant))
         await self._originator_task(ctx.caller, req.task_id)
         return await push.create(ctx.caller.principal, req.task_id, req)
 
     async def get_push_config(self, ctx: CallContext, req: pb.GetTaskPushNotificationConfigRequest) -> pb.TaskPushNotificationConfig:
         push = self._push_service()
-        self._check_tenant(ctx.caller, self._merge_tenant(ctx, req.tenant))
+        await self._check_tenant(ctx.caller, self._merge_tenant(ctx, req.tenant))
         await self._originator_task(ctx.caller, req.task_id)
         return await push.get(ctx.caller.principal, req.task_id, req.id)
 
@@ -236,13 +244,13 @@ class A2AOperations:
         self, ctx: CallContext, req: pb.ListTaskPushNotificationConfigsRequest
     ) -> pb.ListTaskPushNotificationConfigsResponse:
         push = self._push_service()
-        self._check_tenant(ctx.caller, self._merge_tenant(ctx, req.tenant))
+        await self._check_tenant(ctx.caller, self._merge_tenant(ctx, req.tenant))
         await self._originator_task(ctx.caller, req.task_id)
         return pb.ListTaskPushNotificationConfigsResponse(configs=await push.list(ctx.caller.principal, req.task_id))
 
     async def delete_push_config(self, ctx: CallContext, req: pb.DeleteTaskPushNotificationConfigRequest) -> None:
         push = self._push_service()
-        self._check_tenant(ctx.caller, self._merge_tenant(ctx, req.tenant))
+        await self._check_tenant(ctx.caller, self._merge_tenant(ctx, req.tenant))
         await self._originator_task(ctx.caller, req.task_id)
         await push.delete(ctx.caller.principal, req.task_id, req.id)
 

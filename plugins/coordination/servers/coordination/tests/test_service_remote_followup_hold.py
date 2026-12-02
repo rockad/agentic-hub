@@ -15,7 +15,8 @@ from conftest import run
 from coordination.admin.review import ReviewAdmin
 from coordination.service.errors import CardNotAllowed, QuotaExceeded, TaskNotFound, UnsupportedOperation
 from coordination.service.quotas import MAX_HELD_PER_PEER
-from service_helpers import CARD_A, CARD_B, H_A1, H_B1, local, msg, remote, service_env, to_meta
+from coordination.store.tables import cards
+from service_helpers import CARD_A, CARD_B, CARD_C, H_A1, H_B1, local, msg, remote, service_env, to_meta
 
 S = pb.TaskState
 
@@ -383,6 +384,12 @@ def test_a_peer_whose_card_grant_was_removed_cannot_get_list_repeat_or_cancel_it
             with pytest.raises(CardNotAllowed, match="card not allowed"):
                 await env.service.send_message(revoked, CARD_B, _with_task(msg("done-fu", message_id="m-done-fu"), t_done.id))
 
+            # Follow-up carrying a revoked or undefined tenant is refused before touching allowed or unknown tasks.
+            for bad_tenant in (CARD_A, "nobody@nowhere"):
+                for tid in (t_allowed.id, "00000000-0000-0000-0000-000000000000"):
+                    with pytest.raises(CardNotAllowed, match="card not allowed"):
+                        await env.service.send_message(revoked, bad_tenant, _with_task(msg("bad-tenant"), tid))
+
             # Unknown or another principal's task still returns TaskNotFound (no oracle).
             for missing_id in ("00000000-0000-0000-0000-000000000000", other_task.id):
                 with pytest.raises(TaskNotFound):
@@ -391,15 +398,38 @@ def test_a_peer_whose_card_grant_was_removed_cannot_get_list_repeat_or_cancel_it
                     await env.service.cancel_task(revoked, missing_id)
 
             listed = await env.service.list_tasks(revoked, pb.ListTasksRequest())
+            # Empty cards_allowed hides every card-addressed task (only to_card=None handle-miss stub remains).
+            listed_empty = await env.service.list_tasks(remote("p", ()), pb.ListTasksRequest())
+
+            # A card deleted from the registry while still listed in cards_allowed is refused and hidden too.
+            with_c = remote("p", (CARD_B, CARD_C))
+            c_msg = msg("to-c", message_id="m-to-c")
+            t_c = await env.service.send_message(with_c, CARD_C, c_msg)
+            async with env.engine.begin() as conn:
+                await conn.execute(sa.delete(cards).where(cards.c.card_id == CARD_C))
+            with pytest.raises(CardNotAllowed, match="card not allowed"):
+                await env.service.get_task(with_c, t_c.id)
+            with pytest.raises(CardNotAllowed, match="card not allowed"):
+                await env.service.cancel_task(with_c, t_c.id)
+            with pytest.raises(CardNotAllowed, match="card not allowed"):
+                await env.service.send_message(with_c, CARD_C, c_msg)
+            with pytest.raises(CardNotAllowed, match="card not allowed"):
+                await env.service.send_message(with_c, CARD_B, _with_task(msg("c-fu"), t_c.id))
+            listed_removed_card = await env.service.list_tasks(with_c, pb.ListTasksRequest())
+
             # Local recipient and handle-miss stub still read normally; revoked tasks were never canceled.
             local_open = await env.service.get_task(me_a, t_open.id)
             local_done = await env.service.get_task(me_a, t_done.id)
+            allowed_view = await env.service.get_task(revoked, t_allowed.id)
             rej_view = await env.service.get_task(revoked, t_rej.id)
-            return listed, t_allowed.id, t_rej.id, local_open, local_done, rej_view
+            return listed, listed_empty, listed_removed_card, t_allowed.id, t_rej.id, local_open, local_done, allowed_view, rej_view
 
-    listed, allowed_id, rej_id, local_open, local_done, rej_view = run(go())
+    listed, listed_empty, listed_removed_card, allowed_id, rej_id, local_open, local_done, allowed_view, rej_view = run(go())
     assert {t.id for t in listed.tasks} == {allowed_id, rej_id}
     assert listed.total_size == 2
+    assert {t.id for t in listed_empty.tasks} == {rej_id} and listed_empty.total_size == 1
+    assert {t.id for t in listed_removed_card.tasks} == {allowed_id, rej_id} and listed_removed_card.total_size == 2
+    assert len(allowed_view.history) == 1
     assert local_open.status.state == S.TASK_STATE_WORKING
     assert local_done.status.state == S.TASK_STATE_COMPLETED
     assert rej_view.status.state == S.TASK_STATE_REJECTED

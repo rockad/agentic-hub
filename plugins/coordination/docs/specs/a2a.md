@@ -59,9 +59,9 @@ Success bodies are ProtoJSON with `application/a2a+json`, as the SDK serves them
 - Order of checks on JSON-RPC: JSON body (-32700), a JSON-RPC 2.0 object, no batch (-32600), then the version (-32009), then the method (-32601), then the caller, then the params (-32602), then the operation. The version check is before the method lookup so a v0.3 client, whose method names differ, is told about the version. On REST the version is checked before the body is read.
 - `A2A-Version`: `1.0` and `1.0.<patch>` are served; a missing header, `0.3` and anything else is -32009 with a message that says to send `1.0` and `data.received` (first 32 characters), `data.supported`. [design] `1.0.x` is accepted because the card says `1.0` and a patch level is not a different protocol; `1.1` is not.
 - Content types of message parts `text/plain` and `application/json`; anything else is -32005. Limits are the service's: 8 parts, 32 KiB per text part, 200 history messages.
-- Tenant rules: an empty tenant is the front desk (above). A non-empty tenant must be a defined card. For a `remote-peer` key a tenant outside `cards_allowed` and a tenant that is not defined are the same answer, `CardNotAllowed` (-32010, HTTP 403, X3). For a local key an unknown card is `InvalidParams`. A tenant in the REST path and a different one in the body is `InvalidParams`. The tenant is checked on reads and cancel too, as well as on `SendMessage`.
+- Tenant rules: an empty tenant is the front desk (above). A non-empty tenant must be a defined card. For a `remote-peer` key a tenant outside `cards_allowed` and a tenant that is not defined are the same answer, `CardNotAllowed` (-32010, HTTP 403, X3). For a local key an unknown card is `InvalidParams`. A tenant in the REST path and a different one in the body is `InvalidParams`. The tenant is checked on reads and cancel too, as well as on `SendMessage`; in addition, `GetTask`, `CancelTask`, `SendMessage` (new, follow-up, and idempotent repeats), and push-config operations check the task's own target card against the peer's `cards_allowed` even when `tenant` is omitted or names another allowed card (refusing with `CardNotAllowed` after ownership visibility).
 - Caller: from the principal, never from the body. `local-harness` is the key's card plus a handle only when `X-Coord-Handle` names exactly one live, registered session of that same card [design: any other value is ignored, not an error, because the handle is a hint and a stale one from a hook script should not break a call]. `remote-peer` is `peer:<peer_id>` and its `cards_allowed`; the header is not read.
-- `ListTasks`: `pageSize` 1 to 100 (default 50), `historyLength` not negative, artifacts omitted unless `includeArtifacts`; the envelope fields are always present. Paging, filters and visibility are the service's over `task_index`.
+- `ListTasks`: `pageSize` 1 to 100 (default 50), `historyLength` not negative, artifacts omitted unless `includeArtifacts`; the envelope fields are always present. Paging, filters and visibility are the service's over `task_index` (excluding tasks addressed to cards outside `cards_allowed` for remote-peer callers).
 - Idempotency: the same `messageId` returns the existing task (the service's rule). [verified] on both bindings.
 
 ### 4.1 Blocking `SendMessage` (D22)
@@ -76,7 +76,7 @@ The A2A errors use the SDK's own tables (`a2a.utils.errors`), so a client built 
 
 | code | name | HTTP | when |
 | --- | --- | --- | --- |
-| -32010 | `CARD_NOT_ALLOWED` | 403 | a peer's tenant is outside `cards_allowed` or not defined |
+| -32010 | `CARD_NOT_ALLOWED` | 403 | a peer's tenant or task card is outside `cards_allowed` or not defined |
 | -32011 | `QUOTA_EXCEEDED` | 429, `Retry-After` | the remote-peer quotas of 3.3.2 |
 | -32012 | `FORBIDDEN` | 403 | the caller can see the task but the action is not theirs |
 

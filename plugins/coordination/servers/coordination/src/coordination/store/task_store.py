@@ -399,8 +399,14 @@ class CoordTaskStore:
             rows = (await session.execute(sa.select(task_index).where(task_index.c.task_id.in_(list(task_ids))))).all()
         return {r.task_id: IndexRow(**r._mapping) for r in rows}
 
-    async def list(self, params: pb.ListTasksRequest, viewer: Viewer) -> pb.ListTasksResponse:
-        """`ListTasks` restricted to what `viewer` may see, newest first, with the SDK's cursor."""
+    async def list(
+        self, params: pb.ListTasksRequest, viewer: Viewer, *, cards_allowed: Collection[str] | None = None
+    ) -> pb.ListTasksResponse:
+        """`ListTasks` restricted to what `viewer` may see, newest first, with the SDK's cursor.
+
+        When `cards_allowed` is given (remote-peer callers), tasks addressed to a card outside that
+        set are hidden too, so a revoked card grant cannot be read through `ListTasks`.
+        """
         tm = self._tm
         stamp = tm.last_updated
         base = (
@@ -408,6 +414,13 @@ class CoordTaskStore:
             .outerjoin(task_index, task_index.c.task_id == tm.id)
             .where(tm.owner == OWNER, visible_to(viewer, tm))
         )
+        if cards_allowed is not None:
+            allowed = list(cards_allowed)
+            base = base.where(
+                sa.or_(task_index.c.to_card.is_(None), task_index.c.to_card.in_(allowed))
+                if allowed
+                else task_index.c.to_card.is_(None)
+            )
         if params.context_id:
             base = base.where(tm.context_id == params.context_id)
         if params.status:

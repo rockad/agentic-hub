@@ -7,6 +7,7 @@ LOG_DIR="${A2A_SPIKE_LOG_DIR:-$SCRIPT_DIR/logs}"
 BACKUP_DIR="${A2A_SPIKE_BACKUP_DIR:-$SCRIPT_DIR/backups}"
 COMPOSE_FILE="${A2A_SPIKE_COMPOSE:-$SCRIPT_DIR/compose.yaml}"
 PYTHON="${PYTHON:-python3}"
+SPIKE_TOKEN="${A2A_SPIKE_TOKEN:-spike-token}"
 mkdir -p "$LOG_DIR" "$BACKUP_DIR"
 LOG="$LOG_DIR/d7.log"
 : > "$LOG"
@@ -20,7 +21,7 @@ log "Starting D7 backup under load test..."
 "$PYTHON" load.py --mult 10 --secs 120 --listeners 200 --tag d7-load --log-dir "$LOG_DIR" > "$LOG_DIR/d7-load.out" 2>&1 &
 LP=$!
 
-until [ "$(curl -s -H 'Authorization: Bearer spike-token' 127.0.0.1:18130/spike/metrics | jq -r '.counters.tasks_created // 0')" -ge 150 ]; do
+until [ "$(curl -s -H "Authorization: Bearer $SPIKE_TOKEN" 127.0.0.1:18130/spike/metrics | jq -r '.counters.tasks_created // 0')" -ge 150 ]; do
   sleep 2
 done
 log "Load running, tasks_created >= 150"

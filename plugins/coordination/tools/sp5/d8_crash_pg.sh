@@ -5,6 +5,7 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 cd "$SCRIPT_DIR"
 LOG_DIR="${A2A_SPIKE_LOG_DIR:-$SCRIPT_DIR/logs}"
 PYTHON="${PYTHON:-python3}"
+SPIKE_TOKEN="${A2A_SPIKE_TOKEN:-spike-token}"
 mkdir -p "$LOG_DIR"
 LOG="$LOG_DIR/d8.log"
 ACK="$LOG_DIR/d8-ack.txt"
@@ -100,7 +101,7 @@ SUBMITTED_HANDLES=$(psql_cmd "SELECT DISTINCT to_handle FROM task_index JOIN tas
 log "Checking level-triggered park re-offer for handles with submitted tasks:"
 for H in $SUBMITTED_HANDLES; do
   [ -z "$H" ] && continue
-  R=$(curl -s -m 5 -w ' http=%{http_code} t=%{time_total}s' -X POST -H 'Authorization: Bearer spike-token' -H "X-Coord-Handle: $H" -H 'X-Coord-Wait: 3' 127.0.0.1:18130/wake/listen)
+  R=$(curl -s -m 5 -w ' http=%{http_code} t=%{time_total}s' -X POST -H "Authorization: Bearer $SPIKE_TOKEN" -H "X-Coord-Handle: $H" -H 'X-Coord-Wait: 3' 127.0.0.1:18130/wake/listen)
   log "  park $H -> $R"
 done
 

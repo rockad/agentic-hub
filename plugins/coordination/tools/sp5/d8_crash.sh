@@ -6,6 +6,7 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 cd "$SCRIPT_DIR"
 LOG_DIR="${A2A_SPIKE_LOG_DIR:-$SCRIPT_DIR/logs}"
 PYTHON="${PYTHON:-python3}"
+SPIKE_TOKEN="${A2A_SPIKE_TOKEN:-spike-token}"
 mkdir -p "$LOG_DIR"
 LOG="$LOG_DIR/d8.log"
 ACK="$LOG_DIR/d8-ack.txt"
@@ -57,6 +58,6 @@ HS=$(sq /data/a2a.db "select distinct to_handle from task_index join tasks on ta
 N=$(echo "$HS" | rg -c .)
 log "handles with SUBMITTED (offered, unconfirmed) tasks after final restart: $N (checking up to 5)"
 for H in $HS; do
-  R=$(curl -s -m 5 -w ' http=%{http_code} t=%{time_total}s' -X POST -H 'Authorization: Bearer spike-token' -H "X-Coord-Handle: $H" -H 'X-Coord-Wait: 3' 127.0.0.1:18125/wake/listen)
+  R=$(curl -s -m 5 -w ' http=%{http_code} t=%{time_total}s' -X POST -H "Authorization: Bearer $SPIKE_TOKEN" -H "X-Coord-Handle: $H" -H 'X-Coord-Wait: 3' 127.0.0.1:18125/wake/listen)
   log "park $H -> $R"
 done

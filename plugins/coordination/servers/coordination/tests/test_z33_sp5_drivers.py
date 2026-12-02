@@ -6,12 +6,17 @@ import ast
 import re
 import subprocess
 import sys
-from pathlib import Path
 
+import pytest
 from conftest import PLUGIN_DIR
 
 TOOLS_DIR = PLUGIN_DIR / "tools"
 SP5_DIR = TOOLS_DIR / "sp5"
+
+pytestmark = pytest.mark.skipif(
+    not TOOLS_DIR.is_dir(),
+    reason="tools/ outside server Docker build context",
+)
 
 EXPECTED_FILES = {
     "README.md",

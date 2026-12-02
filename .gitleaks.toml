@@ -31,6 +31,13 @@ regexTarget = "match"
 regexes = ['''Authorization: Bearer spike-token''']
 
 [[allowlists]]
+description = "Synthetic Bearer spike-token in initial SP5 shell driver commit (replaced by env var)"
+condition = "AND"
+paths = ['''plugins/coordination/tools/sp5/d[78]_.*\.sh$''']
+regexTarget = "match"
+regexes = ['''Authorization: Bearer spike-token''']
+
+[[allowlists]]
 description = "Env var name A2A_EXPOSURE_STAGE near 'api 1.5' prose in master-plan.md"
 condition = "AND"
 paths = ['''plugins/coordination/docs/plans/master-plan\.md$''']

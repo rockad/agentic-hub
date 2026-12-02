@@ -16,7 +16,13 @@ from types import SimpleNamespace
 import pytest
 from conftest import PLUGIN_DIR
 
-REMOTE_PEER_PATH = PLUGIN_DIR / "tools" / "remote_peer.py"
+TOOLS_DIR = PLUGIN_DIR / "tools"
+REMOTE_PEER_PATH = TOOLS_DIR / "remote_peer.py"
+
+pytestmark = pytest.mark.skipif(
+    not TOOLS_DIR.is_dir(),
+    reason="tools/ outside server Docker build context",
+)
 
 
 def _load_remote_peer():

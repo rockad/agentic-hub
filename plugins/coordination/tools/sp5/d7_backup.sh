@@ -7,6 +7,7 @@ cd "$SCRIPT_DIR"
 LOG_DIR="${A2A_SPIKE_LOG_DIR:-$SCRIPT_DIR/logs}"
 mkdir -p "$LOG_DIR"
 PYTHON="${PYTHON:-python3}"
+SPIKE_TOKEN="${A2A_SPIKE_TOKEN:-spike-token}"
 LOG="$LOG_DIR/d7.log"
 : > "$LOG"
 log() { echo "[$(date +%T)] $*" | tee -a "$LOG"; }
@@ -16,7 +17,7 @@ sq() { docker exec $T sqlite3 -readonly "$@"; }
 x sh -c 'rm -rf /data/backup && mkdir -p /data/backup'
 "$PYTHON" load.py --mult 10 --secs 100 --listeners 200 --tag d7-load --log-dir "$LOG_DIR" > "$LOG_DIR/d7-load.out" 2>&1 &
 LP=$!
-until [ "$(curl -s -H "Authorization: Bearer spike-token" 127.0.0.1:18125/spike/metrics | jq -r ".counters.tasks_created // 0")" -ge 150 ]; do sleep 2; done
+until [ "$(curl -s -H "Authorization: Bearer $SPIKE_TOKEN" 127.0.0.1:18125/spike/metrics | jq -r ".counters.tasks_created // 0")" -ge 150 ]; do sleep 2; done
 log "load running, tasks_created >= 150"
 log "WAL size at backup time: $(x sh -c 'ls -l /data/a2a.db-wal | awk "{print \$5}"') bytes; db: $(x sh -c 'ls -l /data/a2a.db | awk "{print \$5}"') bytes"
 CB=$(sq /data/a2a.db "select (select count(*) from tasks)||'/'||(select count(*) from task_index)")
@@ -55,7 +56,7 @@ docker run -d --name a2a-spike-sp5-restore -v a2a-spike-sp5-restore:/data -p 127
 sleep 6
 log "restored server health: $(curl -s 127.0.0.1:18127/healthz)"
 TID=$(sq /data/backup/backup.db "select task_id from task_index limit 1")
-log "GetTask on restored server for $TID: $(curl -s -H 'Authorization: Bearer spike-token' -H 'A2A-Version: 1.0' 127.0.0.1:18127/a2a/v1/tasks/$TID | jq -c '{id, state: .status.state}')"
-log "restored ListTasks totalSize: $(curl -s -H 'Authorization: Bearer spike-token' -H 'A2A-Version: 1.0' '127.0.0.1:18127/a2a/v1/tasks?pageSize=1' | jq -c '.totalSize')"
-log "restored server accepts new write: $(curl -s -H 'Authorization: Bearer spike-token' -H 'A2A-Version: 1.0' -H 'Content-Type: application/json' 127.0.0.1:18127/a2a/v1/message:send -d '{"message":{"messageId":"restore-probe","role":"ROLE_USER","parts":[{"text":"x"}],"metadata":{"coord":{"to":"card-a/h1"}}}}' | jq -c '.task.status.state')"
+log "GetTask on restored server for $TID: $(curl -s -H "Authorization: Bearer $SPIKE_TOKEN" -H 'A2A-Version: 1.0' 127.0.0.1:18127/a2a/v1/tasks/$TID | jq -c '{id, state: .status.state}')"
+log "restored ListTasks totalSize: $(curl -s -H "Authorization: Bearer $SPIKE_TOKEN" -H 'A2A-Version: 1.0' '127.0.0.1:18127/a2a/v1/tasks?pageSize=1' | jq -c '.totalSize')"
+log "restored server accepts new write: $(curl -s -H "Authorization: Bearer $SPIKE_TOKEN" -H 'A2A-Version: 1.0' -H 'Content-Type: application/json' 127.0.0.1:18127/a2a/v1/message:send -d '{"message":{"messageId":"restore-probe","role":"ROLE_USER","parts":[{"text":"x"}],"metadata":{"coord":{"to":"card-a/h1"}}}}' | jq -c '.task.status.state')"
 docker rm -f a2a-spike-sp5-restore >/dev/null 2>&1

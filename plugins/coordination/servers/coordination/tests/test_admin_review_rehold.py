@@ -137,6 +137,20 @@ def test_show_keeps_a_task_of_oversized_data_parts_and_counts_their_size():
     assert shown["size_bytes"] > 8 * 31 * 1024
 
 
+def test_show_flags_frame_truncated_for_single_escaped_data_part():
+    """#144 / MAJOR #1: a single data part <32 KiB protobuf whose escaped JSON exceeds 32 KiB is
+    summarised by `part_to_dict` and must propagate `truncated: true` to the top-level frame."""
+    task = make_task([])
+    message = task.history.add(message_id="m0", role=pb.Role.ROLE_USER)
+    part = message.parts.add(media_type="application/json")
+    json_format.ParseDict({"a": '"' * 17000}, part.data)
+    assert part.data.ByteSize() < 32 * 1024
+    shown = show(task)
+    frame = shown["frame"]
+    assert frame["truncated"] is True
+    assert frame["tasks"][0]["messages"][0]["parts"][0]["truncated"] is True
+
+
 @pytest.mark.parametrize("bad", ["yes", 1, "true", [], {}])
 def test_show_all_must_be_a_boolean(bad):
     with pytest.raises(AdminError) as e:

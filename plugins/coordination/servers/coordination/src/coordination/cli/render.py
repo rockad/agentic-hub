@@ -129,7 +129,12 @@ def cap_notice(frame: dict[str, Any]) -> list[str]:
         if part.get("truncated")
     )
     dropped = int(frame.get("omitted_tasks") or 0)
-    hidden = f"{cut} part(s) cut or not shown" + (f", {dropped} task(s) not shown at all" if dropped else "")
+    clauses = []
+    if cut:
+        clauses.append(f"{cut} part(s) cut or not shown")
+    if dropped:
+        clauses.append(f"{dropped} task(s) not shown at all")
+    hidden = ", ".join(clauses) if clauses else "content cut or not shown"
     return [f"CUT AT THE DISPLAY CAP: {hidden}. You have not seen everything the peer sent."]
 
 

@@ -227,26 +227,21 @@ def _top_origin(tasks: list[dict[str, Any]]) -> dict[str, Any]:
     return {"kind": "mixed", "from": None, "verified_by_server": True}
 
 
+def _all_parts(tasks: Iterable[dict[str, Any]]) -> Iterable[dict[str, Any]]:
+    """Every part across every message and artifact in `tasks`, in order."""
+    for task in tasks:
+        for block in (*task.get("messages", ()), *task.get("artifacts", ())):
+            yield from block.get("parts", ())
+
+
 def _text_parts(tasks: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     """Every inlined text part, in order, so the result cap can trim them."""
-    found = []
-    for task in tasks:
-        for message in task.get("messages", ()):
-            found += [p for p in message["parts"] if p.get("type") == "text" and "text" in p]
-        for artifact in task.get("artifacts", ()):
-            found += [p for p in artifact["parts"] if p.get("type") == "text" and "text" in p]
-    return found
+    return [p for p in _all_parts(tasks) if p.get("type") == "text" and "text" in p]
 
 
 def _data_parts(tasks: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     """Every inlined data part, in order, so the result cap can summarise them (#144)."""
-    found = []
-    for task in tasks:
-        for message in task.get("messages", ()):
-            found += [p for p in message["parts"] if p.get("type") == "data" and "data" in p]
-        for artifact in task.get("artifacts", ()):
-            found += [p for p in artifact["parts"] if p.get("type") == "data" and "data" in p]
-    return found
+    return [p for p in _all_parts(tasks) if p.get("type") == "data" and "data" in p]
 
 
 def _summarise_data(part: dict[str, Any]) -> None:
@@ -287,7 +282,7 @@ def fit(frame: dict[str, Any], limit: int = MAX_RESULT_BYTES) -> dict[str, Any]:
         longest["text"] = longest["text"][:keep]
         longest["truncated"] = True
         size = len(render_text(frame).encode())
-    for part in sorted(_data_parts(tasks), key=lambda p: len(render_text({"v": p["data"]})), reverse=True):
+    for part in sorted(_data_parts(tasks), key=lambda p: len(render_text({"v": p["data"]}).encode()), reverse=True):
         if size <= limit:
             return frame
         _summarise_data(part)
@@ -324,6 +319,6 @@ def build_frame(tasks: list[dict[str, Any]], *, incoming: bool = False, **extra:
         "tasks": tasks,
     }
     frame.update(extra)
-    if any(p.get("truncated") for p in _text_parts(tasks)):
+    if any(p.get("truncated") for p in _all_parts(tasks)):
         frame["truncated"] = True
     return fit(frame)

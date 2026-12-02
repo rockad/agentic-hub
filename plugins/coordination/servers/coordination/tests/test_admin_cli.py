@@ -416,6 +416,24 @@ def test_review_show_names_tasks_dropped_whole():
     dropped = {**CUT, "frame": {**CUT["frame"], "tasks": [], "omitted_tasks": 1}}
     _, out, _, _ = run_cli(["review", "show", TASK], client=FakeClient(replies={"review.show": dropped}))
     assert "1 task(s) not shown at all" in out
+    assert "0 part(s)" not in out
+
+
+def test_cap_notice_handles_both_clauses_and_zero_fallback():
+    from coordination.cli.render import cap_notice
+
+    assert cap_notice({"truncated": True, "tasks": [], "omitted_tasks": 0}) == [
+        "CUT AT THE DISPLAY CAP: content cut or not shown. You have not seen everything the peer sent."
+    ]
+    assert cap_notice(
+        {
+            "truncated": True,
+            "omitted_tasks": 2,
+            "tasks": [{"messages": [{"parts": [{"truncated": True}]}]}],
+        }
+    ) == [
+        "CUT AT THE DISPLAY CAP: 1 part(s) cut or not shown, 2 task(s) not shown at all. You have not seen everything the peer sent."
+    ]
 
 
 def test_releasing_a_cut_task_warns_before_the_phrase_and_the_prompt_is_unchanged():

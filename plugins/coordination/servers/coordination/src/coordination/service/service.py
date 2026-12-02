@@ -212,6 +212,11 @@ class CoordinationService:
         if to is not None and (not isinstance(to, str) or not HANDLE_RE.match(to)):
             raise InvalidParams("coord.to must be a handle: <card>/<name>~<sid8>")
         self._validate_message(message)
+        if caller.local:
+            if not await self._dir.card_exists(tenant):
+                raise InvalidParams("unknown card")
+        else:
+            await self._require_peer_card_grant(caller, tenant)
         if message.task_id:
             return await self._follow_up(caller, message)
         return await self._new_task(caller, tenant, message, to)
@@ -237,7 +242,16 @@ class CoordinationService:
             if size > MAX_PART_BYTES:
                 raise InvalidParams(f"a part is at most {MAX_PART_BYTES} bytes")
 
+    async def _require_peer_card_grant(self, caller: Caller, card_id: str | None) -> None:
+        """X3 / revoked card-grant policy: a remote-peer caller cannot read, repeat, follow up, or
+        cancel a task addressed to a card outside its `cards_allowed` (or one that no longer exists)."""
+        if caller.local or card_id is None:
+            return
+        if card_id not in caller.cards_allowed or not await self._dir.card_exists(card_id):
+            raise CardNotAllowed("card not allowed")
+
     async def _new_task(self, caller: Caller, tenant: str, message: pb.Message, to: str | None) -> pb.Task:
+        await self._require_peer_card_grant(caller, tenant)
         principal = caller.principal
         task_id = derive_task_id(principal, tenant, message.context_id, message.message_id)
 
@@ -423,6 +437,7 @@ class CoordinationService:
         index = await self._store.get_index(message.task_id)
         if index is None or index.from_principal != caller.principal:
             raise Forbidden("only the originator may send a follow-up")
+        await self._require_peer_card_grant(caller, index.to_card)
         task = stored.task
         if message.context_id and message.context_id != task.context_id:
             raise InvalidParams("context_id does not match the task")
@@ -431,12 +446,6 @@ class CoordinationService:
             return await self._view(task, index)  # idempotent repeat (also of a follow-up that re-held the task)
         if state in TERMINAL or state is State.QUARANTINED:
             raise UnsupportedOperation("the task is held or finished")
-        if not caller.local and (
-            index.to_card not in caller.cards_allowed or not await self._dir.card_exists(index.to_card or "")
-        ):
-            # Same check and the same constant answer as a new task (X3): a peer whose card grant was removed, or
-            # whose card is gone, adds nothing to its old task. The message is not appended, nothing is held again.
-            raise CardNotAllowed("card not allowed")
         if len(task.history) >= MAX_HISTORY:
             raise InvalidParams(f"a task keeps at most {MAX_HISTORY} messages")
         if not caller.local:
@@ -534,6 +543,7 @@ class CoordinationService:
         self, caller: Caller, task_id: str, *, history_length: int | None = None, mark_seen: bool = False
     ) -> pb.Task:
         """`GetTask` / `a2a_get`. A task the caller may not see is `TaskNotFound`, never a hint.
+        A remote-peer caller whose card grant for the task's card was removed gets `CardNotAllowed`.
 
         `mark_seen` (WS2 of Z25: `a2a_get` and `a2a_wait` pass it) records that the session that sent
         the task has read it at the version just read, which clears it from the sender's "has an
@@ -543,6 +553,7 @@ class CoordinationService:
         if stored is None:
             raise TaskNotFound(task_id)
         index = await self._store.get_index(task_id)
+        await self._require_peer_card_grant(caller, index.to_card if index is not None else None)
         view = await self._view(stored.task, index)
         if mark_seen:
             await self._mark_seen(caller, stored.task, index, version_number(stored.version))
@@ -553,11 +564,16 @@ class CoordinationService:
         return view
 
     async def list_tasks(self, caller: Caller, request: pb.ListTasksRequest) -> pb.ListTasksResponse:
-        """`ListTasks`: only what the caller may see, newest first, with the SDK's page token."""
+        """`ListTasks`: only what the caller may see (excluding revoked card grants for remote
+        peers), newest first, with the SDK's page token."""
         page = request.page_size
         if page and page > 100:
             raise InvalidParams("page_size is at most 100")
-        response = await self._store.list(request, caller.viewer)
+        allowed_cards: frozenset[str] | None = None
+        if not caller.local:
+            allowed = [c for c in caller.cards_allowed if await self._dir.card_exists(c)]
+            allowed_cards = frozenset(allowed)
+        response = await self._store.list(request, caller.viewer, cards_allowed=allowed_cards)
         indexes = await self._store.get_indexes([t.id for t in response.tasks])
         views = [await self._view(t, indexes.get(t.id)) for t in response.tasks]
         del response.tasks[:]
@@ -910,7 +926,8 @@ class CoordinationService:
 
     async def cancel_task(self, caller: Caller, task_id: str, *, reason: str | None = None) -> pb.Task:
         """`CancelTask` / `a2a_cancel` (spec 4.10): originator only; allowed on a held task, which
-        it ends; a finished task is `TaskNotCancelable`."""
+        it ends; a remote-peer caller without a grant for the task's card gets `CardNotAllowed`;
+        a finished task is `TaskNotCancelable`."""
         if reason is not None and len(reason.encode()) > MAX_REASON_BYTES:
             raise InvalidParams("reason is at most 1 KiB")
         stored = await self._store.get(task_id, caller.viewer)
@@ -919,6 +936,7 @@ class CoordinationService:
         index = await self._store.get_index(task_id)
         if index is None or index.from_principal != caller.principal:
             raise Forbidden("only the originator may cancel")
+        await self._require_peer_card_grant(caller, index.to_card)
         if logical_state(stored.task) in TERMINAL:
             raise TaskNotCancelable(task_id)
 

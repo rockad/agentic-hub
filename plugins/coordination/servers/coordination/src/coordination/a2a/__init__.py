@@ -143,7 +143,7 @@ def build_a2a(
         )
     ops = A2AOperations(
         config, service, store, registry, builder, sessions,
-        push=push, sender=sender, sleep=sleep, poll_s=poll_s, monotonic=monotonic,
+        directory=directory, push=push, sender=sender, sleep=sleep, poll_s=poll_s, monotonic=monotonic,
     )
     return A2AEndpoint(ops, registry, builder, directory)
 

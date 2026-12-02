@@ -13,9 +13,10 @@ import sqlalchemy as sa
 from a2a.types import a2a_pb2 as pb
 from conftest import run
 from coordination.admin.review import ReviewAdmin
-from coordination.service.errors import CardNotAllowed, QuotaExceeded, UnsupportedOperation
+from coordination.service.errors import CardNotAllowed, QuotaExceeded, TaskNotFound, UnsupportedOperation
 from coordination.service.quotas import MAX_HELD_PER_PEER
-from service_helpers import CARD_A, CARD_B, H_A1, H_B1, local, msg, remote, service_env, to_meta
+from coordination.store.tables import cards
+from service_helpers import CARD_A, CARD_B, CARD_C, H_A1, H_B1, local, msg, remote, service_env, to_meta
 
 S = pb.TaskState
 
@@ -337,3 +338,98 @@ def test_a_different_new_message_at_a_full_quota_is_still_refused(config):
                 await env.service.send_message(peer, CARD_A, msg("one too many", message_id="m-over"), metadata=to_meta(H_A1))
 
     run(go())
+
+
+def test_a_peer_whose_card_grant_was_removed_cannot_get_list_repeat_or_cancel_its_old_task(config):
+    """2026-12-01 revoked card-grant policy: once `cards_allowed` drops `CARD_A`, `get_task`,
+    `cancel_task`, `send_message` follow-ups (and idempotent repeats of either) all raise
+    `CardNotAllowed`, `list_tasks` hides the task, and unknown/other-principal ids still raise
+    `TaskNotFound`."""
+
+    async def go():
+        async with service_env(config) as env:
+            await env.add_session(H_A1)
+            await env.add_session(H_B1)
+            me_a, me_b = local(CARD_A, H_A1), local(CARD_B, H_B1)
+            both = remote("p", (CARD_A, CARD_B))
+            first_msg = msg("first-a", message_id="m-first-a", context_id="ctx-grant-a")
+            t_open = await env.service.send_message(both, CARD_A, first_msg, metadata=to_meta(H_A1))
+            await env.service.release_hold(t_open.id, actor="aleksandr")
+            await env.service.respond(me_a, t_open.id, "working", text="secret-working-reply")
+
+            t_done = await env.service.send_message(both, CARD_A, msg("second-a", message_id="m-done-a"), metadata=to_meta(H_A1))
+            await env.service.release_hold(t_done.id, actor="aleksandr")
+            await env.service.respond(me_a, t_done.id, "completed", text="secret-completed-reply")
+
+            t_allowed = await env.service.send_message(both, CARD_B, msg("keep-b", message_id="m-b"), metadata=to_meta(H_B1))
+            # A handle-miss stub (`to_card=None`) stays readable while the peer still has other grants.
+            t_rej = await env.service.send_message(
+                both, CARD_B, msg("miss", message_id="m-miss"), metadata=to_meta("antigravity@box/nope~00000000")
+            )
+            # Unrelated task of another sender.
+            other_task = await env.service.send_message(me_b, CARD_A, msg("other"), metadata=to_meta(H_A1))
+
+            revoked = remote("p", (CARD_B,))  # CARD_A grant removed; CARD_B remains allowed
+            for target in (t_open.id, t_done.id):
+                with pytest.raises(CardNotAllowed, match="card not allowed"):
+                    await env.service.get_task(revoked, target)
+                with pytest.raises(CardNotAllowed, match="card not allowed"):
+                    await env.service.cancel_task(revoked, target)
+
+            # Initial message_id repeat and follow-up message_id repeat both refuse.
+            with pytest.raises(CardNotAllowed, match="card not allowed"):
+                await env.service.send_message(revoked, CARD_A, first_msg, metadata=to_meta(H_A1))
+            with pytest.raises(CardNotAllowed, match="card not allowed"):
+                await env.service.send_message(revoked, CARD_B, _with_task(msg("dup", message_id="m-first-a"), t_open.id))
+            with pytest.raises(CardNotAllowed, match="card not allowed"):
+                await env.service.send_message(revoked, CARD_B, _with_task(msg("done-fu", message_id="m-done-fu"), t_done.id))
+
+            # Follow-up carrying a revoked or undefined tenant is refused before touching allowed or unknown tasks.
+            for bad_tenant in (CARD_A, "nobody@nowhere"):
+                for tid in (t_allowed.id, "00000000-0000-0000-0000-000000000000"):
+                    with pytest.raises(CardNotAllowed, match="card not allowed"):
+                        await env.service.send_message(revoked, bad_tenant, _with_task(msg("bad-tenant"), tid))
+
+            # Unknown or another principal's task still returns TaskNotFound (no oracle).
+            for missing_id in ("00000000-0000-0000-0000-000000000000", other_task.id):
+                with pytest.raises(TaskNotFound):
+                    await env.service.get_task(revoked, missing_id)
+                with pytest.raises(TaskNotFound):
+                    await env.service.cancel_task(revoked, missing_id)
+
+            listed = await env.service.list_tasks(revoked, pb.ListTasksRequest())
+            # Empty cards_allowed hides every card-addressed task (only to_card=None handle-miss stub remains).
+            listed_empty = await env.service.list_tasks(remote("p", ()), pb.ListTasksRequest())
+
+            # A card deleted from the registry while still listed in cards_allowed is refused and hidden too.
+            with_c = remote("p", (CARD_B, CARD_C))
+            c_msg = msg("to-c", message_id="m-to-c")
+            t_c = await env.service.send_message(with_c, CARD_C, c_msg)
+            async with env.engine.begin() as conn:
+                await conn.execute(sa.delete(cards).where(cards.c.card_id == CARD_C))
+            with pytest.raises(CardNotAllowed, match="card not allowed"):
+                await env.service.get_task(with_c, t_c.id)
+            with pytest.raises(CardNotAllowed, match="card not allowed"):
+                await env.service.cancel_task(with_c, t_c.id)
+            with pytest.raises(CardNotAllowed, match="card not allowed"):
+                await env.service.send_message(with_c, CARD_C, c_msg)
+            with pytest.raises(CardNotAllowed, match="card not allowed"):
+                await env.service.send_message(with_c, CARD_B, _with_task(msg("c-fu"), t_c.id))
+            listed_removed_card = await env.service.list_tasks(with_c, pb.ListTasksRequest())
+
+            # Local recipient and handle-miss stub still read normally; revoked tasks were never canceled.
+            local_open = await env.service.get_task(me_a, t_open.id)
+            local_done = await env.service.get_task(me_a, t_done.id)
+            allowed_view = await env.service.get_task(revoked, t_allowed.id)
+            rej_view = await env.service.get_task(revoked, t_rej.id)
+            return listed, listed_empty, listed_removed_card, t_allowed.id, t_rej.id, local_open, local_done, allowed_view, rej_view
+
+    listed, listed_empty, listed_removed_card, allowed_id, rej_id, local_open, local_done, allowed_view, rej_view = run(go())
+    assert {t.id for t in listed.tasks} == {allowed_id, rej_id}
+    assert listed.total_size == 2
+    assert {t.id for t in listed_empty.tasks} == {rej_id} and listed_empty.total_size == 1
+    assert {t.id for t in listed_removed_card.tasks} == {allowed_id, rej_id} and listed_removed_card.total_size == 2
+    assert len(allowed_view.history) == 1
+    assert local_open.status.state == S.TASK_STATE_WORKING
+    assert local_done.status.state == S.TASK_STATE_COMPLETED
+    assert rej_view.status.state == S.TASK_STATE_REJECTED

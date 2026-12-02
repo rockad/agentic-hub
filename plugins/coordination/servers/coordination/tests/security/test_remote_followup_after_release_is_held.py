@@ -18,8 +18,11 @@ import json
 import time
 
 import sqlalchemy as sa
+from a2a_helpers import make_a2a_env
 from auth_helpers import bearer
 from a2a.types import a2a_pb2 as pb
+from conftest import run
+from cryptography.fernet import Fernet
 from coordination.service.coord import coord_get
 from coordination.store.tables import api_keys
 from wake_helpers import CARD_AGY, CARD_CLAUDE, H_AGY, H_CLAUDE, HS_CLAUDE, local_caller, make_wake_env, message, run_wake
@@ -217,3 +220,189 @@ def test_a_peer_whose_card_grant_was_removed_cannot_follow_up_over_a2a(pg_db):
             assert "PEER-LATER-CANARY" not in json.dumps(got)
 
     run_wake(wk, scenario)
+
+
+def test_a_peer_whose_card_grant_was_removed_cannot_read_list_repeat_or_cancel_over_a2a(pg_db):
+    """2026-12-01 revoked card-grant policy over real `/a2a/v1` (JSON-RPC + REST) and SQL `api_keys`:
+    removing `CARD_CLAUDE` from `cards_allowed` while keeping `CARD_AGY` blocks `GetTask`,
+    `CancelTask`, initial/follow-up idempotent repeats, and `ListTasks` for the `CARD_CLAUDE` task,
+    without leaking the recipient's answer or turning unknown/other-principal ids into an oracle."""
+    wk = make_wake_env(pg_db)
+    secret_answer = "LOCAL-SECRET-ANSWER-4a8e"
+
+    async def scenario(wk):
+        await wk.add_session(H_CLAUDE, HS_CLAUDE)
+        await wk.add_session(H_AGY, "conv-agy")
+        async with wk.client() as http:
+            mcp = wk.mcp(http, wk.keys.claude)
+            await mcp.call("a2a_hello", {"handle": H_CLAUDE})
+
+            # Grant peer both cards initially so it creates one task on each.
+            async with wk.env.engine.begin() as conn:
+                await conn.execute(
+                    sa.update(api_keys).where(api_keys.c.peer_id == "peer1").values(cards_allowed=[CARD_CLAUDE, CARD_AGY])
+                )
+
+            first_params = send_params(FIRST, "m-1")
+            first_params["message"]["contextId"] = "ctx-revoked-grant"
+            tid = (await rpc(http, wk.keys.peer, "SendMessage", first_params)).json()["result"]["task"]["id"]
+            await wk.app.state.service.release_hold(tid, actor="admin:alice")
+            res = await mcp.call("a2a_respond", {"task_id": tid, "state": "working", "text": secret_answer})
+            assert res["isError"] is False, res
+
+            agy_task = (
+                await rpc(
+                    http,
+                    wk.keys.peer,
+                    "SendMessage",
+                    {**send_params("AGY-BODY-OK", "m-agy"), "tenant": CARD_AGY},
+                )
+            ).json()["result"]["task"]["id"]
+            other_task = (await wk.send(H_CLAUDE, "other-sender-task")).id
+
+            # Revoke CARD_CLAUDE grant while keeping CARD_AGY allowed.
+            async with wk.env.engine.begin() as conn:
+                await conn.execute(
+                    sa.update(api_keys).where(api_keys.c.peer_id == "peer1").values(cards_allowed=[CARD_AGY])
+                )
+
+            # GetTask & CancelTask over JSON-RPC (no tenant, revoked tenant, and another allowed tenant)
+            for method in ("GetTask", "CancelTask"):
+                for extra in ({}, {"tenant": CARD_CLAUDE}, {"tenant": CARD_AGY}):
+                    r = await rpc(http, wk.keys.peer, method, {"id": tid, **extra})
+                    assert r.status_code == 403, (method, extra, r.status_code, r.text)
+                    assert r.json()["error"]["code"] == -32010
+                    assert r.json()["error"]["message"] == "Card not allowed."
+                    assert secret_answer not in r.text
+
+            # GetTask & CancelTask over REST (unprefixed and allowed-tenant prefix)
+            for path in (f"/a2a/v1/tasks/{tid}", f"/a2a/v1/{CARD_AGY}/tasks/{tid}"):
+                rg = await http.get(path, headers={**V, **bearer(wk.keys.peer)})
+                assert rg.status_code == 403 and rg.json()["error"]["message"] == "Card not allowed.", (path, rg.text)
+                assert secret_answer not in rg.text
+                rc = await http.post(f"{path}:cancel", headers={**V, **bearer(wk.keys.peer)})
+                assert rc.status_code == 403 and rc.json()["error"]["message"] == "Card not allowed.", (path, rc.text)
+
+            # Idempotent repeats (initial first message and follow-up) refuse with 403 CardNotAllowed
+            r_init_dup = await rpc(http, wk.keys.peer, "SendMessage", first_params)
+            assert r_init_dup.status_code == 403 and r_init_dup.json()["error"]["message"] == "Card not allowed."
+            assert secret_answer not in r_init_dup.text
+
+            r_fu_dup = await rpc(
+                http,
+                wk.keys.peer,
+                "SendMessage",
+                {**send_params(FIRST, "m-1", tid), "tenant": CARD_AGY},
+            )
+            assert r_fu_dup.status_code == 403 and r_fu_dup.json()["error"]["message"] == "Card not allowed."
+            assert secret_answer not in r_fu_dup.text
+
+            # REST SendMessage follow-up and initial/follow-up repeats refuse with 403 CardNotAllowed
+            no_tenant_init = {k: v for k, v in send_params(FIRST, "m-1").items() if k != "tenant"}
+            no_tenant_fu_dup = {k: v for k, v in send_params(FIRST, "m-1", tid).items() if k != "tenant"}
+            for path, payload in (
+                (f"/a2a/v1/{CARD_CLAUDE}/message:send", no_tenant_init),
+                (f"/a2a/v1/{CARD_AGY}/message:send", no_tenant_fu_dup),
+                ("/a2a/v1/message:send", {**send_params(LATER, "m-rest-fu", tid), "tenant": CARD_AGY}),
+            ):
+                rs = await http.post(path, headers={**V, **bearer(wk.keys.peer)}, content=json.dumps(payload))
+                assert rs.status_code == 403 and rs.json()["error"]["message"] == "Card not allowed.", (path, rs.text)
+                assert secret_answer not in rs.text
+
+            # Follow-up carrying a revoked or undefined tenant is refused before touching allowed or unknown tasks
+            for bad_tenant in (CARD_CLAUDE, "nobody@nowhere"):
+                for target_id in (agy_task, "00000000-0000-0000-0000-000000000000"):
+                    rb = await rpc(
+                        http,
+                        wk.keys.peer,
+                        "SendMessage",
+                        {**send_params(LATER, f"m-bad-{bad_tenant}-{target_id}", target_id), "tenant": bad_tenant},
+                    )
+                    assert rb.status_code == 403 and rb.json()["error"]["code"] == -32010
+                    assert rb.json()["error"]["message"] == "Card not allowed."
+
+            # ListTasks (JSON-RPC and REST) excludes the revoked-card task and keeps only the allowed one
+            listed_rpc = await rpc(http, wk.keys.peer, "ListTasks", {})
+            assert listed_rpc.status_code == 200
+            result_rpc = listed_rpc.json()["result"]
+            assert result_rpc["totalSize"] == 1
+            assert [t["id"] for t in result_rpc["tasks"]] == [agy_task]
+            assert tid not in listed_rpc.text and secret_answer not in listed_rpc.text
+
+            listed_rest = await http.get("/a2a/v1/tasks", headers={**V, **bearer(wk.keys.peer)})
+            assert listed_rest.status_code == 200
+            assert listed_rest.json()["totalSize"] == 1
+            assert [t["id"] for t in listed_rest.json()["tasks"]] == [agy_task]
+            assert tid not in listed_rest.text and secret_answer not in listed_rest.text
+
+            # agy_task remained untouched (1 message only)
+            agy_view = (await rpc(http, wk.keys.peer, "GetTask", {"id": agy_task})).json()["result"]
+            assert len(agy_view["history"]) == 1
+
+            # Unknown or another principal's task id still answers TaskNotFound (-32001) on GetTask & CancelTask
+            for method in ("GetTask", "CancelTask"):
+                for missing_id in ("00000000-0000-0000-0000-000000000000", other_task):
+                    rm = await rpc(http, wk.keys.peer, method, {"id": missing_id})
+                    assert rm.json()["error"]["code"] == -32001, (method, missing_id, rm.text)
+
+            # Local recipient still sees the task intact in WORKING state
+            got = (await mcp.call("a2a_get", {"task_id": tid}))["structuredContent"]["tasks"][0]
+            assert got["state"] == "TASK_STATE_WORKING" and secret_answer in json.dumps(got)
+
+    run_wake(wk, scenario)
+
+
+def test_a_peer_whose_card_grant_was_removed_cannot_touch_its_push_configs(pg_db):
+    """Revoking `CARD_CLAUDE` from `cards_allowed` blocks all four push-config operations via
+    `A2AOperations._originator_task` (`403 CardNotAllowed`), while preserving `TaskNotFound` for
+    unknown task ids when no disallowed tenant is named."""
+    env = make_a2a_env(pg_db, push_enabled=True, push_enc_key=Fernet.generate_key().decode())
+
+    async def fake_resolve(_host: str, _port: int) -> list[str]:
+        return ["93.184.216.34"]
+
+    async def fake_validate(_url: str) -> bool:
+        return True
+
+    wire = env.wire(env.app(push_resolve=fake_resolve, push_validator=fake_validate))
+    tid = wire.result(env.keys.peer, "SendMessage", send_params(FIRST, "m-push"))["task"]["id"]
+    created = wire.result(
+        env.keys.peer,
+        "CreateTaskPushNotificationConfig",
+        {"taskId": tid, "url": "https://hook.example/h", "token": "tok-1"},
+    )
+    cid = created["id"]
+
+    async def revoke_claude_grant() -> None:
+        async with env.engine.begin() as conn:
+            await conn.execute(
+                sa.update(api_keys).where(api_keys.c.peer_id == "peer1").values(cards_allowed=[CARD_AGY])
+            )
+
+    run(revoke_claude_grant())
+
+    calls = (
+        ("CreateTaskPushNotificationConfig", {"taskId": tid, "url": "https://hook.example/new"}),
+        ("GetTaskPushNotificationConfig", {"taskId": tid, "id": cid}),
+        ("ListTaskPushNotificationConfigs", {"taskId": tid}),
+        ("DeleteTaskPushNotificationConfig", {"taskId": tid, "id": cid}),
+    )
+    for method, params in calls:
+        for extra in ({}, {"tenant": CARD_CLAUDE}, {"tenant": CARD_AGY}):
+            r = wire.rpc(env.keys.peer, method, {**params, **extra})
+            assert r.status_code == 403, (method, extra, r.status_code, r.text)
+            assert r.json()["error"]["code"] == -32010
+            assert r.json()["error"]["message"] == "Card not allowed."
+
+    rest_calls = (
+        ("POST", f"/tasks/{tid}/pushNotificationConfigs", {"url": "https://hook.example/new"}),
+        ("GET", f"/tasks/{tid}/pushNotificationConfigs/{cid}", None),
+        ("GET", f"/tasks/{tid}/pushNotificationConfigs", None),
+        ("DELETE", f"/tasks/{tid}/pushNotificationConfigs/{cid}", None),
+    )
+    for http_method, path, body in rest_calls:
+        r = wire.rest(env.keys.peer, http_method, path, json_body=body)
+        assert r.status_code == 403 and r.json()["error"]["message"] == "Card not allowed.", (http_method, path, r.text)
+
+    # Unknown task id without a disallowed tenant still returns TaskNotFound (-32001)
+    assert wire.error(env.keys.peer, "ListTaskPushNotificationConfigs", {"taskId": "00000000-0000-0000-0000-000000000000"})["code"] == -32001

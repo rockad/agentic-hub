@@ -37,7 +37,7 @@ from typing import Any
 from a2a.types import a2a_pb2 as pb
 from google.protobuf import json_format
 
-from coordination.mcp.sanitize import clean_json, clean_text, exceeds_depth
+from coordination.mcp.sanitize import clean_json, clean_text, exceeds_depth, merges_keys
 from coordination.service import coord as C
 from coordination.service.types import MAX_CONTEXT_ID, MAX_PAGES, InboxItem
 from coordination.text_sanitize import sanitize_preview
@@ -122,7 +122,8 @@ def part_to_dict(part: pb.Part, *, max_data_bytes: int = MAX_PART_BYTES) -> dict
             # Nesting past the display depth used to become null, silently: a value that cannot be shown whole
             # is summarised and flagged like one that is too big (#144), so a reviewer is never shown a value
             # that has been changed without being told.
-            too_deep = exceeds_depth(raw_value)
+            # Cleaning that merges two keys loses a value the same way, so it is the same kind of cut.
+            too_deep = exceeds_depth(raw_value) or merges_keys(raw_value)
             value = None if too_deep else clean_json(raw_value)
             size = len(render_text({"v": raw_value if too_deep else value}).encode())
             if too_deep or size > max_data_bytes:
@@ -596,7 +597,15 @@ _VOLATILE = frozenset({"state", "delivery", "recipient_listening", "hold", "orph
 _VOLATILE_RESERVE = 256
 
 
-def _digest(tasks: list[dict[str, Any]], shape: list[int]) -> str:
+def _shape(limit: int, groups: list[list[_Unit]]) -> list[Any]:
+    """Where every page ends: the size each page was packed to (`limit` less any reserve) and, per unit, how many
+    characters of text it holds (a chunk is cut where the room ran out). Two calls that packed differently, by one
+    byte of reserve or by a re-size, give different shapes, so a cursor from one is stale in the other instead of
+    a page that repeats or skips text."""
+    return [limit, [[len(u.part["text"]) if u.part and isinstance(u.part.get("text"), str) else -1 for u in g] for g in groups]]
+
+
+def _digest(tasks: list[dict[str, Any]], shape: list[Any]) -> str:
     """A fingerprint of what is paged: each task's id and its messages and artifacts, nothing that moves by itself,
     and the page boundaries (`shape`: the units on each page), so a cursor from a call that packed the pages
     differently is stale instead of duplicating or skipping content."""
@@ -782,7 +791,7 @@ def build_paged_frame(
         omitted_tasks=omitted_tasks,
         unexamined_parts=unexamined.get("unexamined_parts", 0),
         unexamined_blocks=unexamined.get("unexamined_blocks", 0),
-        digest=_digest(tasks, [len(g) for g in groups]),
+        digest=_digest(tasks, _shape(limit, groups)),
     )
 
 

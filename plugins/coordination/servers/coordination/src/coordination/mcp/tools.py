@@ -102,6 +102,10 @@ STALE_CURSOR_TEXT = "The result changed since its first page. Call again without
 #: sizing a page before its digest is known).
 _CURSOR_FIELD = len(",\"nextCursor\":\"\"")
 _SAMPLE_DIGEST = "5f3a9c1e7b2d4086a1c3e5f7"
+
+
+def _round_up(n: int, step: int = 64) -> int:
+    return -(-n // step) * step
 MAX_DATA_BYTES = 16 * 1024  # spec 4.8: `data` is at most 16 KiB serialised
 
 _INTERRUPTED_OR_DONE = frozenset(
@@ -554,9 +558,11 @@ class McpTools:
         longer than the estimate the page is sized again with its true length."""
         number = cursor.page if cursor else 1
         now = int(self._clock.now().timestamp())
-        reserve = _CURSOR_FIELD + len(
-            self._cursors.encode(tool=tool, handle=handle, page=MAX_PAGES, digest=_SAMPLE_DIGEST, state=state, now=now)
-        ) + 64  # fmt: skip
+        # The reserve must be the SAME on every call that pages this result, or the pages are cut in other places
+        # and page 2 repeats or skips text: it comes from a sample encoded at a fixed time (the token length moves
+        # with the expiry through zlib) and is rounded up, so a few bytes of drift do not change it.
+        sample = self._cursors.encode(tool=tool, handle=handle, page=MAX_PAGES, digest=_SAMPLE_DIGEST, state=state, now=0)
+        reserve = _round_up(_CURSOR_FIELD + len(sample) + 64)
         for _ in range(3):
             paged = build_paged_frame(tasks, page=number, incoming=incoming, reserve=reserve, **extra)
             if not paged.has_next:
@@ -566,7 +572,7 @@ class McpTools:
             )
             if len(render_text({**paged.frame, "nextCursor": token}).encode()) <= MAX_RESULT_BYTES:
                 return paged, token
-            reserve = _CURSOR_FIELD + len(token) + 64
+            reserve = _round_up(_CURSOR_FIELD + len(token) + 64)
         raise ToolError("internal_error", "The page could not be sized.")
 
     # -- identity ------------------------------------------------------------------------

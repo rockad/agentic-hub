@@ -492,3 +492,51 @@ def test_json_past_the_display_depth_is_summarised_and_counted_as_cut():
     assert parts[0]["omitted"] is True and parts[0]["truncated"] is True and "data" not in parts[0]
     assert "data" in parts[1] and "truncated" not in parts[1]
     assert F.build_paged_frame([as_dict(task)]).unviewable_parts == 1
+
+
+# -- a reserve that drifts between two calls must never corrupt a page (#144 re-check, R-MINOR-1) ------------
+
+
+def test_pages_cut_with_reserves_one_byte_apart_are_lossless_or_have_other_digests():
+    """Page 1 packed with reserve R and page 2 with R+1 (what a token length that moved by a byte gives): the
+    escape-heavy text is cut in other places, so either the two calls agree and the text is whole, or the digests
+    differ and the cursor would be stale. Never equal digests with repeated or skipped text."""
+    task = make_task()
+    add_message(task, ['"' * 32768, "\\" * 32768, '"\n' * 16384])  # each escapes to more than a page: chunked
+    tasks = [as_dict(task)]
+    original = "".join(p["text"] for p in parts_of(tasks[0]["messages"] and {"tasks": tasks}) if "text" in p)
+    corrupted = stale = agreed = 0
+    for reserve in range(200, 290):
+        a = F.build_paged_frame(tasks, page=1, reserve=reserve)
+        b = F.build_paged_frame(tasks, page=2, reserve=reserve + 1)
+        if a.digest != b.digest:
+            stale += 1
+            continue
+        agreed += 1
+        both = [F.build_paged_frame(tasks, page=n, reserve=reserve) for n in range(1, a.total_pages + 1)]
+        both[1] = b  # page 2 from the drifted call, the rest from the first
+        if joined_text(both) != original:
+            corrupted += 1
+    assert corrupted == 0
+    assert stale > 0 and agreed + stale == 90  # the drift is real: it does change where the text is cut
+
+
+def test_the_same_reserve_gives_the_same_digest_and_pages():
+    tasks = [as_dict(data_task(12, blob_bytes=21000))]
+    a, b = F.build_paged_frame(tasks, reserve=320), F.build_paged_frame(tasks, reserve=320)
+    assert a.digest == b.digest and a.frame == b.frame
+
+
+# -- keys that collide once cleaned (#144 re-check, R-MINOR-2) -----------------------------------------------
+
+
+def test_json_keys_that_collide_after_cleaning_make_the_part_cut_and_unviewable():
+    task = make_task()
+    message = add_message(task, [])
+    add_data(message, {"note": "harmless", "note​": "HIDDEN PAYLOAD"})
+    add_data(message, {"a": {"b": 1, "c": [{"k\x1b[31m": 1, "k": 2}]}})  # nested, in a list, with an escape sequence
+    add_data(message, {"fine": 1, "also fine": {"x": 2}})
+    parts = as_dict(task)["messages"][0]["parts"]
+    assert [bool(p.get("omitted")) for p in parts] == [True, True, False]
+    assert parts[0]["truncated"] is True and "data" not in parts[0]
+    assert F.build_paged_frame([as_dict(task)]).unviewable_parts == 2

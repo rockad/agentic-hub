@@ -261,3 +261,27 @@ def test_what_a_call_does_not_examine_makes_a_held_body_unviewable_and_is_named(
     assert shown["unexamined_parts"] == 5 and shown["omitted_parts"] >= 5
     assert shown["frame"]["truncated"] is True and shown["frame"]["unexamined_parts"] == 5
     assert code == "refused" and denied["denied"] is True
+
+
+def test_json_keys_that_collide_once_cleaned_are_unviewable_so_the_release_is_refused_and_deny_works(config):
+    """Cleaning removes zero-width characters from keys, so `note` and `note<ZWSP>` render as one key and one value
+    vanished while the body still counted as complete. Now the part is summarised as cut."""
+
+    async def go():
+        async with service_env(config) as env:
+            await env.add_session(H_A1)
+            review = ReviewAdmin(env.service, env.store)
+            message = msg("x")
+            message.ClearField("parts")
+            json_format.ParseDict({"note": "harmless", "note​": "HIDDEN PAYLOAD"}, message.parts.add(media_type="application/json").data)
+            task = await env.service.send_message(remote("p", (CARD_A,)), CARD_A, message, metadata=to_meta(H_A1))
+            shown = await show(review, task.id)
+            with pytest.raises(AdminError) as e:
+                await release(review, task.id)
+            denied = await review.deny({"task_id": task.id, "phrase": f"deny {task.id[-6:]}"}, ACTOR)
+            return shown, e.value.code, denied
+
+    shown, code, denied = run(go())
+    part = shown["frame"]["tasks"][0]["messages"][0]["parts"][0]
+    assert part["omitted"] is True and part["truncated"] is True and "data" not in part
+    assert shown["unviewable_parts"] == 1 and code == "refused" and denied["denied"] is True

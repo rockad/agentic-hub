@@ -86,3 +86,19 @@ def exceeds_depth(value: Any, max_depth: int = 16) -> bool:
         elif isinstance(item, list):
             stack.extend((v, depth + 1) for v in item)
     return False
+
+
+def merges_keys(value: Any) -> bool:
+    """Whether cleaning (`clean_json`) would make two keys of one object equal, so one value would silently
+    replace the other (`{"note": 1, "note<zero-width space>": 2}` renders one key). `part_to_dict` summarises such a
+    part as cut instead of showing a value that has lost a sibling. Iterative, with an early exit."""
+    stack: list[Any] = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            if len({strip_controls(str(k)) for k in item}) < len(item):
+                return True
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+    return False

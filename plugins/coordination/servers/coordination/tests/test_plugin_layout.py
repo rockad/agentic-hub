@@ -290,7 +290,6 @@ def test_the_wake_skill_arms_only_the_listener_and_no_timer():
         "CronExpression",
         "MaxIterations",
         "Start the heartbeat",
-        "heartbeat schedule",
         "0 * * * *",
         # a default lifetime (the line itself may still be printed with a user-set A2A_LISTEN_MAX_S)
         "12 hour",

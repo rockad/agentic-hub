@@ -27,9 +27,9 @@ def clean_block(value: object) -> str:
 def _body(out: TextIO, text: str) -> None:
     """Print peer-derived text with `| ` in front of EVERY line. A line that starts any other way was written by the
     CLI, so a peer cannot make its text look like the footer (`--- end of untrusted data ---`, `page 3 of 3`,
-    `Every page was viewed.`): whatever it writes, the line starts with `| `. (Cleaning strips every control
-    character but the line feed, so a line feed is the only way to start a new line.)"""
-    for line in text.split("\n"):
+    `Every page was viewed.`): whatever it writes, the line starts with `| `. (`splitlines` is used so that
+    even a separator the cleaning leaves, such as U+2028, starts a bar line of its own.)"""
+    for line in text.splitlines() or [""]:  # splitlines also breaks at U+2028, U+2029, which `clean` leaves
         print(f"| {line}", file=out)
 
 
@@ -248,7 +248,8 @@ def review_show(out: TextIO, result: dict[str, Any]) -> None:
                 kind = part.get("type")
                 if kind == "text" and "text" in part:
                     if "part_chunk" in part:  # a long text part, split over pages: keep the pieces apart
-                        _body(out, f"[text piece {_count(part.get('part_chunk'))} of {_count(part.get('part_chunks'))}]")
+                        # the CLI's own label, with no bar: every line of peer text starts with `| `, so none can look like it
+                        print(f"-- text piece {_count(part.get('part_chunk'))} of {_count(part.get('part_chunks'))} --", file=out)
                     _body(out, clean_block(part["text"]))
                 elif kind == "data" and "data" in part:
                     _body(out, f"[data part] {clean_block(part['data'])}")

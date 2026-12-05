@@ -489,8 +489,18 @@ def _part_units(t: int, kind: str, b: int, part: dict[str, Any], budget: int, wa
     yield _Unit(t, kind, b, part, _render_len(part), True)
 
 
+#: Task fields that can change between two reads of the same task (the state moves, a listener parks, the offer
+#: window runs out). They are shown as they are on each page, but never decide where a page ends, and never
+#: count towards the digest: a page boundary must not move between the call that gave `nextCursor` and the one
+#: that uses it. Packing reserves `_VOLATILE_RESERVE` bytes per task on a page for them instead.
+_VOLATILE = frozenset({"state", "delivery", "recipient_listening", "hold", "orphaned", "expires_at"})
+_VOLATILE_RESERVE = 256
+
+
 def _digest(tasks: list[dict[str, Any]]) -> str:
-    return hashlib.sha256(render_text(tasks).encode()).hexdigest()[:24]
+    """A fingerprint of what is paged: each task's id and its messages and artifacts, nothing that moves by itself."""
+    body = [[t.get("task_id"), t.get("messages"), t.get("artifacts")] for t in tasks]
+    return hashlib.sha256(render_text(body).encode()).hexdigest()[:24]
 
 
 def _page_tasks(
@@ -595,7 +605,11 @@ def build_paged_frame(
             raise PageOutOfRange(page, 1)
         return PageResult(whole, 1, 1, False, unviewable_parts=flagged)
     envs = [_task_env(t) for t in tasks]
-    task_cost = [_render_len({**env, "messages": [], **({"artifacts": []} if "artifacts" in t else {})}) for env, t in zip(envs, tasks, strict=True)]
+    task_cost = [  # without the volatile fields, which `_VOLATILE_RESERVE` stands for
+        _render_len({**{k: v for k, v in env.items() if k not in _VOLATILE}, "messages": [], **({"artifacts": []} if "artifacts" in t else {})})
+        + _VOLATILE_RESERVE
+        for env, t in zip(envs, tasks, strict=True)
+    ]
     block_cost = max(
         (_render_len({**_block_env(b), "parts": []}) for t in tasks for k in ("messages", "artifacts") for b in t.get(k, ())),
         default=0,

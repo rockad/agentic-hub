@@ -66,7 +66,7 @@ def test_no_tool_argument_is_a_path_a_url_a_command_or_a_credential():
         schema = spec.schema
         for prop in schema.get("properties", {}):
             names.add(prop)
-    assert names == {"handle", "name", "limit", "include_followups", "sent", "task_id", "history_length", "timeout_seconds", "task_ids", "to", "text", "data", "context_id", "wait_seconds", "state", "artifacts", "reason"}
+    assert names == {"handle", "name", "limit", "include_followups", "sent", "task_id", "history_length", "timeout_seconds", "task_ids", "to", "text", "data", "context_id", "wait_seconds", "state", "artifacts", "reason", "cursor"}
     assert not [n for n in names if re.search(r"path|url|uri|file|cmd|command|exec|shell|key|token|secret|password|credential", n)]
 
 

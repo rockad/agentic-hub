@@ -359,3 +359,22 @@ def test_random_bodies_are_paged_losslessly_and_every_page_fits():
                                 texts.append(p["text"])
             assert got == sent, case
             assert all(r.total_pages == len(pages) for r in pages)
+
+
+def test_what_moves_by_itself_never_moves_a_page_boundary_or_the_digest():
+    """A listener parks, the state changes, the offer window runs out between the call that gave `nextCursor` and
+    the one that uses it: the pages must still cut at the same places, or a part is shown twice or never."""
+    task = make_task()
+    add_message(task, [f"part-{i}-" + "x" * 2500 for i in range(30)])
+    quiet = as_dict(task)
+    busy = as_dict(task)
+    busy.update(state="TASK_STATE_INPUT_REQUIRED", delivery="accepted", recipient_listening=True, hold="quarantine", orphaned=True)
+    busy["expires_at"] = "2026-11-16T10:00:00.123456+00:00"
+    quiet.update(state="TASK_STATE_SUBMITTED", recipient_listening=False, expires_at=None)
+
+    def layout(tasks: list[dict]) -> list[list[str]]:
+        return [[p["text"][:7] for p in parts_of(r.frame)] for r in all_pages(tasks, limit=8192)]
+
+    assert layout([quiet]) == layout([busy])
+    assert F.build_paged_frame([quiet], limit=8192).digest == F.build_paged_frame([busy], limit=8192).digest
+    assert all(size(r.frame) <= 8192 for r in all_pages([busy], limit=8192))

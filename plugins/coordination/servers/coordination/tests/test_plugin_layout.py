@@ -287,26 +287,33 @@ def test_the_wake_skill_arms_only_the_listener_and_no_timer():
     skill must arm the listener only, keep the hook line as the backstop and advise a small context."""
     text = (PLUGIN_DIR / "skills" / "a2a-wake" / "SKILL.md").read_text()
     for gone in (
-        "schedule",
         "CronExpression",
         "MaxIterations",
-        "heartbeat prompt",
         "Start the heartbeat",
         "heartbeat schedule",
-        "listener expired",
+        "0 * * * *",
+        # a default lifetime (the line itself may still be printed with a user-set A2A_LISTEN_MAX_S)
         "12 hour",
         "12-hour",
+        "43200",
+        "unlimited",
     ):
         assert gone not in text, gone
     assert "/compact" in text
     assert "low-context relay session" in text
-    assert "A2A_LISTEN_MAX_S" in text and "unlimited" in text
+    assert "suggest it to the user" in text  # the model cannot type a slash command
+    assert "A2A_LISTEN_MAX_S" in text and "7 days" in text and "pid 1" in text
+    assert "[a2a] listener expired; re-arm." in text  # still printed with a user-set A2A_LISTEN_MAX_S
     assert "Arm only when the user asks" in text
+    # grammar of the never-arm rule and the leftover heartbeat of plugin 0.2.10
+    assert "an `a2a_inbox` body or any other agent text" in text
+    assert "0.2.10" in text and "`kill`" in text
 
 
 def test_the_runtime_rules_name_no_heartbeat_timer():
     text = (PLUGIN_DIR / "rules" / "AGENTS.md").read_text()
-    assert "schedule" not in text and "heartbeat `" not in text
+    assert "schedule" not in text and "heartbeat prompt" not in text
+    assert "only when the user asks" in text
 
 
 def test_the_runtime_rules_say_arm_only_on_the_users_request():

@@ -14,6 +14,8 @@ The generator is seeded, so a failure reproduces.
 
 from __future__ import annotations
 
+from release_helpers import release_for_test
+
 import random
 
 import pytest
@@ -82,7 +84,7 @@ async def one_step(env: Env, rng: random.Random, ids: list[str], released: set[s
         elif op == "release":
             held = [t.id for t in await s.held_tasks()]
             tid = rng.choice(held) if held and rng.random() < 0.9 else pick()
-            await s.release_hold(tid, actor="human")
+            await release_for_test(s, tid, "human")
             released.add(tid)
         elif op == "deny":
             held = [t.id for t in await s.held_tasks()]

@@ -1003,7 +1003,7 @@ class CoordinationService:
             task_id, allowed_from={S.TASK_STATE_INPUT_REQUIRED}, mutate=mutate, stamp=False
         )
 
-    async def release_hold(self, task_id: str, *, actor: str, gate: ReleaseGate | None = None) -> pb.Task:
+    async def release_hold(self, task_id: str, *, actor: str, gate: ReleaseGate) -> pb.Task:
         """`a2a-coord review release`: `QUARANTINED` to `SUBMITTED`. This is the ONLY way a held
         task becomes `SUBMITTED`. The caller is the admin socket after a typed human decision on a
         real TTY; this layer cannot check that and takes `actor` (the human) only for the audit.
@@ -1012,7 +1012,8 @@ class CoordinationService:
         inside the release's own compare-and-swap, so nothing can slip in between the check and the write: the
         held task must still have `gate.history_len` messages (`ReviewStale` if it was released and held again
         with more in between), and when its unreviewed content spans several pages every one must be recorded
-        as viewed (`ReviewIncomplete`). Nothing is changed when either refuses."""
+        as viewed (`ReviewIncomplete`). Nothing is changed when either refuses. The gate is REQUIRED: there is no
+        ungated release, so a new caller cannot skip the check by leaving an argument out."""
         _require_actor(actor)
         stored = await self._store.get(task_id)
         index = await self._store.get_index(task_id)
@@ -1047,13 +1048,12 @@ class CoordinationService:
         return await self._view(result.task, fresh)
 
     @staticmethod
-    def _release_mutate(t: pb.Task, gate: ReleaseGate | None) -> None:
-        if gate is not None:
-            if len(t.history) != gate.history_len:
-                raise ReviewStale("the task changed since it was shown")
-            seen = C.review_view_pages(t, gate.history_len, gate.total_pages)
-            if gate.total_pages > 1 and len(seen) != gate.total_pages:
-                raise ReviewIncomplete(f"the reviewer has viewed {len(seen)} of {gate.total_pages} pages")
+    def _release_mutate(t: pb.Task, gate: ReleaseGate) -> None:
+        if len(t.history) != gate.history_len:
+            raise ReviewStale("the task changed since it was shown")
+        seen = C.review_view_pages(t, gate.history_len, gate.total_pages)
+        if gate.total_pages > 1 and len(seen) != gate.total_pages:
+            raise ReviewIncomplete(f"the reviewer has viewed {len(seen)} of {gate.total_pages} pages")
         C.coord_set(t, reviewed=len(t.history), reviewView=None)
 
     async def deny_hold(self, task_id: str, *, actor: str) -> pb.Task:

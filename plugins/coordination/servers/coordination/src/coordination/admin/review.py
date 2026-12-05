@@ -29,7 +29,14 @@ from typing import Any
 
 from a2a.types import a2a_pb2 as pb
 from coordination.admin.protocol import PHRASE_CHARS, AdminError, phrase_for
-from coordination.mcp.frame import MAX_RESULT_BYTES, PageOutOfRange, PageResult, build_paged_frame, task_to_dict
+from coordination.mcp.frame import (
+    MAX_RESULT_BYTES,
+    PageOutOfRange,
+    PageResult,
+    ScanBudget,
+    build_paged_frame,
+    task_to_dict,
+)
 from coordination.service import CoordinationService, ReleaseGate
 from coordination.service import coord as C
 from coordination.service.states import State, logical_state
@@ -154,9 +161,16 @@ def _page_arg(args: Mapping[str, Any]) -> int:
     return page
 
 
-def _frames_of(task: pb.Task, shown: int, page: int) -> PageResult:
+def _frames_of(task: pb.Task, shown: int, page: int, *, released: int | None = None) -> PageResult:
+    """Page `page` of the first `shown`-from-the-end messages of `task`. `released` (the `--all` view only) marks
+    each message `released_earlier` by its POSITION in the history, so a screen never has to compare ids. The call
+    converts at most one `ScanBudget`; what it leaves out makes the body unviewable and blocks the release."""
     try:
-        return build_paged_frame([task_to_dict(task, history_length=shown, max_data_bytes=MAX_RESULT_BYTES)], page=page)
+        shown_task = task_to_dict(task, history_length=shown, max_data_bytes=MAX_RESULT_BYTES, budget=ScanBudget())
+        if released is not None:  # `--all` shows the whole history, so message i of the dict is message i of it
+            for number, message in enumerate(shown_task["messages"]):
+                message["released_earlier"] = number < released
+        return build_paged_frame([shown_task], page=page)
     except (ValueError, OverflowError) as exc:  # the metadata does not serialise (see `_coord`), or a page out of range
         if isinstance(exc, PageOutOfRange):
             raise AdminError("invalid_args", f"page {exc.page} is out of range (1..{exc.total_pages})") from None
@@ -206,7 +220,7 @@ class ReviewAdmin:
                 continue
             # `all`: the full history, so a follow-up is read in the context of what was released before.
             shown = len(task.history) if every else len(_unreviewed(task))
-            paged = _frames_of(task, shown, 1 if peek else page)
+            paged = _frames_of(task, shown, 1 if peek else page, released=_released(task)[0] if every else None)
             decision = paged if not every else _frames_of(task, len(_unreviewed(task)), 1)
             viewed = C.review_view_pages(task, len(task.history), decision.total_pages)
             if not every and not peek and paged.total_pages > 1:
@@ -224,12 +238,9 @@ class ReviewAdmin:
                 "unviewable_parts": decision.unviewable_parts,
                 "omitted_parts": decision.omitted_parts,
                 "omitted_tasks": decision.omitted_tasks,
+                "unexamined_parts": decision.unexamined_parts,
+                "unexamined_blocks": decision.unexamined_blocks,
             }
-            if every and not peek:
-                released_count, _ = _released(task)
-                out["released_message_ids"] = [
-                    sanitize_preview(m.message_id, max_len=128) for m in list(task.history)[:released_count]
-                ]
             if not peek:
                 out["frame"] = paged.frame
             return out
@@ -246,7 +257,6 @@ class ReviewAdmin:
         if args.get("phrase") != phrase_for("release", task_id):
             raise AdminError("phrase_mismatch", "the typed phrase does not match; nothing was released")
         stored = await self._tasks.get(task_id)
-        gate = None
         if stored is not None and logical_state(stored.task) is State.QUARANTINED:
             task = stored.task
             review = _review_of(task)
@@ -263,11 +273,12 @@ class ReviewAdmin:
                     f"'a2a-coord review show {task_id} --page <n>' before releasing",
                 )
             gate = ReleaseGate(history_len=len(task.history), total_pages=review.total_pages)
-        elif stored is not None:
-            # Not held: the service refuses as before (invalid_transition for a task that was released, denied or
-            # expired). The gate keeps a follow-up that holds it in between from being released unseen: it adds a
-            # message, which the gate does not match.
-            gate = ReleaseGate(history_len=len(stored.task.history), total_pages=1)
+        else:
+            # Not held, or not there: the service refuses as before (invalid_transition for a task that was
+            # released, denied or expired; not found for none). The release has no ungated form, so a gate is
+            # given anyway: it matches the history as read here, and a follow-up that holds the task in between
+            # adds a message, which it does not match.
+            gate = ReleaseGate(history_len=len(stored.task.history) if stored is not None else 0, total_pages=1)
         released = await self._service.release_hold(task_id, actor=actor, gate=gate)
         return {"task_id": released.id, "state": pb.TaskState.Name(released.status.state), "released": True}
 

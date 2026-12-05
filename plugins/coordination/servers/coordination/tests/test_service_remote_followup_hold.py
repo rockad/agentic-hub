@@ -4,6 +4,8 @@ The route-level proof is `tests/security/test_remote_followup_after_release_is_h
 
 from __future__ import annotations
 
+from release_helpers import release_for_test
+
 import asyncio
 from datetime import timedelta
 
@@ -38,7 +40,7 @@ def test_a_remote_followup_after_release_re_holds_and_review_shows_only_the_new_
             review = ReviewAdmin(env.service, env.store)
             first = await env.service.send_message(peer, CARD_A, msg("first body"), metadata=to_meta(H_A1))
             shown_first = await review.show({"task_id": first.id})
-            await env.service.release_hold(first.id, actor="aleksandr")
+            await release_for_test(env.service, first.id, "aleksandr")
             await env.service.respond(me, first.id, "working")
             env.clock.advance(hours=1)  # the re-hold must restart the clock, not keep the old expiry
             followed_at, notified_before = env.clock.now(), len(env.notifier.calls)
@@ -51,7 +53,7 @@ def test_a_remote_followup_after_release_re_holds_and_review_shows_only_the_new_
             inbox, pending, wake = await env.service.inbox(me), await env.service.pending_count(H_A1), await env.service.has_wake_pending(H_A1)
             with pytest.raises(UnsupportedOperation):  # held again: nothing more grows while it is held
                 await env.service.send_message(peer, CARD_A, _with_task(msg("third"), first.id))
-            await env.service.release_hold(first.id, actor="aleksandr")
+            await release_for_test(env.service, first.id, "aleksandr")
             after = await env.service.get_task(me, first.id)
             return (shown_first, held, repeat, index, shown, listed, inbox, pending, wake, after,
                     await env.transitions_of(first.id), await env.audit_rows("hold_entered"), env.notifier.calls,
@@ -88,7 +90,7 @@ def test_the_per_peer_held_quota_also_bounds_re_holds(config):
             for i in range(MAX_HELD_PER_PEER):
                 env.clock.advance(seconds=61)  # stay under the 10 per minute SendMessage rate
                 ids.append((await env.service.send_message(peer, CARD_A, msg(f"t{i}"), metadata=to_meta(H_A1))).id)
-            await env.service.release_hold(ids[0], actor="aleksandr")  # one slot free, then taken again
+            await release_for_test(env.service, ids[0], "aleksandr")  # one slot free, then taken again
             env.clock.advance(seconds=61)
             await env.service.send_message(peer, CARD_A, msg("one more"), metadata=to_meta(H_A1))
             env.clock.advance(seconds=61)
@@ -124,7 +126,7 @@ def test_the_re_hold_restarts_the_hold_ttl_in_both_released_states(config, answe
             await env.add_session(H_A1)
             peer, me = remote("p", (CARD_A,)), local(CARD_A, H_A1)
             first = await env.service.send_message(peer, CARD_A, msg("first"), metadata=to_meta(H_A1))
-            await env.service.release_hold(first.id, actor="aleksandr")
+            await release_for_test(env.service, first.id, "aleksandr")
             if answered:
                 await env.service.respond(me, first.id, "working")
             env.clock.advance(hours=5)  # long enough that a kept old expiry (release + submitted TTL) differs
@@ -144,7 +146,7 @@ async def _peer_at_the_cap_with_released_tasks(env, peer, released: int, princip
         env.clock.advance(seconds=61)  # stay under the 10 per minute SendMessage rate
         ids.append((await env.service.send_message(peer, CARD_A, msg(f"r{i}"), metadata=to_meta(H_A1))).id)
     for task_id in ids:
-        await env.service.release_hold(task_id, actor="aleksandr")
+        await release_for_test(env.service, task_id, "aleksandr")
     for i in range(MAX_HELD_PER_PEER - 1):
         env.clock.advance(seconds=61)
         await env.service.send_message(peer, CARD_A, msg(f"h{i}"), metadata=to_meta(H_A1))
@@ -218,7 +220,7 @@ def test_a_peer_whose_card_grant_was_removed_cannot_follow_up_its_old_task(confi
             await env.add_session(H_A1)
             me = local(CARD_A, H_A1)
             first = await env.service.send_message(remote("p", (CARD_A,)), CARD_A, msg("first"), metadata=to_meta(H_A1))
-            await env.service.release_hold(first.id, actor="aleksandr")
+            await release_for_test(env.service, first.id, "aleksandr")
             revoked = remote("p", (CARD_B,))  # same peer, the grant for CARD_A is gone
             with pytest.raises(CardNotAllowed, match="card not allowed"):
                 await env.service.send_message(revoked, CARD_A, _with_task(msg("more"), first.id))
@@ -354,11 +356,11 @@ def test_a_peer_whose_card_grant_was_removed_cannot_get_list_repeat_or_cancel_it
             both = remote("p", (CARD_A, CARD_B))
             first_msg = msg("first-a", message_id="m-first-a", context_id="ctx-grant-a")
             t_open = await env.service.send_message(both, CARD_A, first_msg, metadata=to_meta(H_A1))
-            await env.service.release_hold(t_open.id, actor="aleksandr")
+            await release_for_test(env.service, t_open.id, "aleksandr")
             await env.service.respond(me_a, t_open.id, "working", text="secret-working-reply")
 
             t_done = await env.service.send_message(both, CARD_A, msg("second-a", message_id="m-done-a"), metadata=to_meta(H_A1))
-            await env.service.release_hold(t_done.id, actor="aleksandr")
+            await release_for_test(env.service, t_done.id, "aleksandr")
             await env.service.respond(me_a, t_done.id, "completed", text="secret-completed-reply")
 
             t_allowed = await env.service.send_message(both, CARD_B, msg("keep-b", message_id="m-b"), metadata=to_meta(H_B1))

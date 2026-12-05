@@ -3,6 +3,8 @@ release waits for every page, a RE-HELD follow-up starts the reading again, and 
 
 from __future__ import annotations
 
+from release_helpers import release_for_test
+
 import asyncio
 from datetime import UTC
 
@@ -128,7 +130,7 @@ def test_all_pages_of_the_context_do_not_stand_in_for_the_decision_pages(config)
             peer, me = remote("p", (CARD_A,)), local(CARD_A, H_A1)
             review = ReviewAdmin(env.service, env.store)
             task = await env.service.send_message(peer, CARD_A, big(), metadata=to_meta(H_A1))
-            await env.service.release_hold(task.id, actor=ACTOR)  # the first hold, released directly
+            await release_for_test(env.service, task.id, ACTOR)  # the first hold, released directly
             await env.service.respond(me, task.id, "working")
             await env.service.send_message(peer, CARD_A, with_task(big("m-2"), task.id))
             every = await show(review, task.id, all=True)

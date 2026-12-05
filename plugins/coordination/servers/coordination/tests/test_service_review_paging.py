@@ -7,6 +7,8 @@ RE-HELD follow-up wipes the record, and no view recorded for an earlier hold can
 
 from __future__ import annotations
 
+from release_helpers import release_for_test
+
 import asyncio
 
 import pytest
@@ -117,7 +119,7 @@ def test_only_a_held_task_can_be_viewed(config):
             first = await held_task(env, remote("p", (CARD_A,)))
             with pytest.raises(TaskNotFound):
                 await env.service.record_review_page("no-such-task-0000000000000000000000000000", history_len=1, page=1, total_pages=2)
-            await env.service.release_hold(first.id, actor="aleksandr")
+            await release_for_test(env.service, first.id, "aleksandr")
             with pytest.raises(UnsupportedOperation):  # released: nothing is held any more
                 await env.service.record_review_page(first.id, history_len=1, page=1, total_pages=2)
             return await stored(env, first.id)
@@ -226,7 +228,7 @@ def test_a_view_recorded_before_a_re_hold_is_wiped_even_if_it_was_complete(confi
             peer, me = remote("p", (CARD_A,)), local(CARD_A, H_A1)
             first = await held_task(env, peer)
             await env.service.record_review_page(first.id, history_len=1, page=1, total_pages=1)
-            await env.service.release_hold(first.id, actor="aleksandr")
+            await release_for_test(env.service, first.id, "aleksandr")
             await env.service.respond(me, first.id, "working")
             await env.service.send_message(peer, CARD_A, with_task(msg("again"), first.id))
             return await stored(env, first.id)
@@ -270,7 +272,7 @@ def test_a_view_racing_a_follow_up_never_lands_on_the_new_hold(config):
         async with service_env(config) as env:
             peer, me = remote("p", (CARD_A,)), local(CARD_A, H_A1)
             first = await held_task(env, peer)
-            await env.service.release_hold(first.id, actor="aleksandr")
+            await release_for_test(env.service, first.id, "aleksandr")
             await env.service.respond(me, first.id, "working")
             results = await asyncio.gather(
                 env.service.send_message(peer, CARD_A, with_task(msg("again"), first.id)),
@@ -304,3 +306,69 @@ def test_a_release_racing_a_view_of_the_last_page_is_all_or_nothing(config):
         assert C.coord_get(task).get("reviewed") == 1
     else:  # the release came first: it was refused, and the late view is on a still-held task
         assert isinstance(results[1], ReviewIncomplete) and C.coord_get(task).get("hold") == "quarantine"
+
+
+def test_a_release_alone_wipes_the_view_record(config):
+    """Isolated from the re-hold wipe (a mutant that drops this one, and keeps the other, must fail here)."""
+
+    async def go():
+        async with service_env(config) as env:
+            first = await held_task(env, remote("p", (CARD_A,)))
+            await env.service.record_review_page(first.id, history_len=1, page=1, total_pages=2)
+            assert view_of(await stored(env, first.id))  # recorded while held
+            await env.service.record_review_page(first.id, history_len=1, page=2, total_pages=2)
+            await env.service.release_hold(first.id, actor="aleksandr", gate=ReleaseGate(history_len=1, total_pages=2))
+            return await stored(env, first.id)
+
+    released = run(go())
+    assert released.status.state == S.TASK_STATE_SUBMITTED and "reviewView" not in C.coord_get(released)
+
+
+def test_a_re_hold_alone_wipes_a_view_record_that_somehow_survived_the_release(config):
+    """Isolated from the release wipe: plant a record on the released task, as damage or an older build would leave
+    one, and the follow-up that holds the task again must still remove it."""
+
+    async def go():
+        async with service_env(config) as env:
+            peer, me = remote("p", (CARD_A,)), local(CARD_A, H_A1)
+            first = await held_task(env, peer)
+            await release_for_test(env.service, first.id, "aleksandr")
+            await env.service.respond(me, first.id, "working")
+            planted = {"historyLen": 2, "totalPages": 2, "pages": [1, 2]}  # what a complete view of the NEXT hold would be
+            await env.store.transition(
+                first.id,
+                allowed_from={S.TASK_STATE_WORKING},
+                mutate=lambda t: C.coord_set(t, reviewView=planted),
+                stamp=False,
+            )
+            assert C.coord_get(await stored(env, first.id)).get("reviewView") == planted
+            await env.service.send_message(peer, CARD_A, with_task(big_message(), first.id))  # RE-HELD
+            return await stored(env, first.id)
+
+    reheld = run(go())
+    assert "reviewView" not in C.coord_get(reheld) and len(reheld.history) == 2
+
+
+def test_a_deny_wipes_the_view_record(config):
+    async def go():
+        async with service_env(config) as env:
+            first = await held_task(env, remote("p", (CARD_A,)))
+            await env.service.record_review_page(first.id, history_len=1, page=1, total_pages=2)
+            await env.service.deny_hold(first.id, actor="aleksandr")
+            return await stored(env, first.id)
+
+    denied = run(go())
+    assert denied.status.state == S.TASK_STATE_REJECTED and "reviewView" not in C.coord_get(denied)
+
+
+def test_release_hold_has_no_ungated_form(config):
+    """The gate is a required keyword: a caller that leaves it out is a TypeError, never a release with no check."""
+
+    async def go():
+        async with service_env(config) as env:
+            first = await held_task(env, remote("p", (CARD_A,)))
+            with pytest.raises(TypeError):
+                await env.service.release_hold(first.id, actor="aleksandr")
+            return await stored(env, first.id)
+
+    assert C.coord_get(run(go())).get("hold") == "quarantine"

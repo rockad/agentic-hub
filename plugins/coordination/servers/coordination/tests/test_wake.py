@@ -23,6 +23,8 @@ The 200-listener p99 test is in `test_wake_e2e.py` (a real server on a socket).
 
 from __future__ import annotations
 
+from release_helpers import release_for_test
+
 import asyncio
 import json
 import logging
@@ -792,7 +794,7 @@ def test_a_held_task_never_wakes_and_its_release_does(wk):
             assert await wk.app.state.service.wake_pending_set(H_CLAUDE) == frozenset()
             assert wk.table.is_listening(H_CLAUDE)
             # the admin release is the only way out of the hold; it notifies like any new task
-            await wk.app.state.service.release_hold(held.id, actor="admin:test")
+            await release_for_test(wk.app.state.service, held.id, "admin:test")
             r = await wk.settle(listener, 5)
             assert r.status_code == 200 and r.text == "1"
 
@@ -1134,7 +1136,7 @@ def test_a_new_task_wakes_the_parked_listener_by_notification_not_by_the_periodi
             await wk.parked_and_checked(H_CLAUDE)
             held = await wk.send_from_peer(CARD_CLAUDE, "held")
             assert await wk.not_done(listener, 0.3)
-            await service.release_hold(held.id, actor="admin:test")
+            await release_for_test(service, held.id, "admin:test")
             assert (await wk.settle(listener, 5)).status_code == 200
 
     run_wake(wk, scenario)

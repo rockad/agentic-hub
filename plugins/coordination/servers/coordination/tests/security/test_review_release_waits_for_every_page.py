@@ -185,3 +185,79 @@ def test_every_page_served_keeps_the_untrusted_frame_and_the_cap(config):
         assert frame["untrusted"] is True and frame["notice"] == UNTRUSTED_NOTICE
         assert frame["origin"]["kind"] == "remote" and frame["origin"]["verified_by_server"] is True
         assert len(render_text(frame).encode()) <= MAX_RESULT_BYTES
+
+
+def nested(depth: int) -> dict:
+    value: dict = {"leaf": "the-part-the-reviewer-never-sees"}
+    for _ in range(depth):
+        value = {"k": value}
+    return value
+
+
+def test_json_nested_deeper_than_the_display_depth_is_unviewable_so_the_release_is_refused_and_deny_works(config):
+    """The display used to turn nesting past 16 levels into null and still call the page complete, so a release went
+    through on content the reviewer never saw. Now such a part is summarised and counted as unviewable."""
+
+    async def go():
+        async with service_env(config) as env:
+            await env.add_session(H_A1)
+            review = ReviewAdmin(env.service, env.store)
+            message = msg("x")
+            message.ClearField("parts")
+            json_format.ParseDict(nested(20), message.parts.add(media_type="application/json").data)
+            task = await env.service.send_message(remote("p", (CARD_A,)), CARD_A, message, metadata=to_meta(H_A1))
+            shown = await show(review, task.id)
+            with pytest.raises(AdminError) as e:
+                await release(review, task.id)
+            denied = await review.deny({"task_id": task.id, "phrase": f"deny {task.id[-6:]}"}, ACTOR)
+            return shown, e.value.code, denied
+
+    shown, code, denied = run(go())
+    part = shown["frame"]["tasks"][0]["messages"][0]["parts"][0]
+    assert part["omitted"] is True and part["truncated"] is True and "data" not in part  # said, not nulled
+    assert shown["unviewable_parts"] == 1
+    assert code == "refused" and denied["denied"] is True
+
+
+def test_a_depth_of_exactly_the_display_limit_is_still_shown_whole(config):
+    async def go():
+        async with service_env(config) as env:
+            await env.add_session(H_A1)
+            review = ReviewAdmin(env.service, env.store)
+            message = msg("x")
+            message.ClearField("parts")
+            json_format.ParseDict(nested(15), message.parts.add(media_type="application/json").data)  # 16 levels with the leaf
+            task = await env.service.send_message(remote("p", (CARD_A,)), CARD_A, message, metadata=to_meta(H_A1))
+            shown = await show(review, task.id)
+            return shown, await release(review, task.id)
+
+    shown, released = run(go())
+    assert shown["unviewable_parts"] == 0 and released["released"] is True
+
+
+def test_what_a_call_does_not_examine_makes_a_held_body_unviewable_and_is_named(config, monkeypatch):
+    """One call converts at most a `ScanBudget` of parts. Anything past it is counted (`unexamined_parts`), put in
+    `omitted_parts`, and keeps the release blocked; deny still works. (A held body is at most 8 parts, so the bound
+    is lowered here to reach it.)"""
+    from coordination.admin import review as review_module
+    from coordination.mcp.frame import ScanBudget
+
+    monkeypatch.setattr(review_module, "ScanBudget", lambda: ScanBudget(parts_left=3))
+
+    async def go():
+        async with service_env(config) as env:
+            await env.add_session(H_A1)
+            review = ReviewAdmin(env.service, env.store)
+            task = await env.service.send_message(remote("p", (CARD_A,)), CARD_A, data_message(), metadata=to_meta(H_A1))
+            shown = await show(review, task.id)
+            for n in range(1, shown["total_pages"] + 1):
+                await show(review, task.id, page=n)
+            with pytest.raises(AdminError) as e:
+                await release(review, task.id)
+            denied = await review.deny({"task_id": task.id, "phrase": f"deny {task.id[-6:]}"}, ACTOR)
+            return shown, e.value.code, denied
+
+    shown, code, denied = run(go())
+    assert shown["unexamined_parts"] == 5 and shown["omitted_parts"] >= 5
+    assert shown["frame"]["truncated"] is True and shown["frame"]["unexamined_parts"] == 5
+    assert code == "refused" and denied["denied"] is True

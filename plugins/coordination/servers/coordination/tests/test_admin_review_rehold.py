@@ -71,7 +71,7 @@ class FakeService:
         pages = set(C.review_view_pages(self.task, history_len, total_pages)) | {page}
         C.coord_set(self.task, reviewView={"historyLen": history_len, "totalPages": total_pages, "pages": sorted(pages)})
 
-    async def release_hold(self, task_id, *, actor, gate=None):
+    async def release_hold(self, task_id, *, actor, gate):
         self.released.append(gate)
         C.coord_set(self.task, hold=None)
         self.task.status.state = pb.TaskState.TASK_STATE_SUBMITTED

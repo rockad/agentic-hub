@@ -14,6 +14,8 @@ and a local-harness key. The last test is the regression guard: a LOCAL follow-u
 
 from __future__ import annotations
 
+from release_helpers import release_for_test
+
 import json
 import time
 
@@ -50,7 +52,7 @@ def send_params(text, mid, task_id=None):
 async def _released_task(wk, http, mcp, answer):
     """A peer's task, held, released by a human, then answered by the session as `answer`."""
     tid = (await rpc(http, wk.keys.peer, "SendMessage", send_params(FIRST, "m-1"))).json()["result"]["task"]["id"]
-    await wk.app.state.service.release_hold(tid, actor="admin:alice")
+    await release_for_test(wk.app.state.service, tid, "admin:alice")
     if answer:
         res = await mcp.call("a2a_respond", {"task_id": tid, "state": answer, "text": "ok"})
         assert res["isError"] is False, res
@@ -101,7 +103,7 @@ def _scenario(answer):
             await _assert_quarantined(wk, http, mcp, tid)
 
             # a second human release is what lets the session see it, once, as an offered task
-            await wk.app.state.service.release_hold(tid, actor="admin:alice")
+            await release_for_test(wk.app.state.service, tid, "admin:alice")
             inbox = (await mcp.call("a2a_inbox"))["structuredContent"]
             assert inbox["held_for_review"] == 0
             assert [t["state"] for t in inbox["tasks"]] == ["TASK_STATE_SUBMITTED"]
@@ -246,7 +248,7 @@ def test_a_peer_whose_card_grant_was_removed_cannot_read_list_repeat_or_cancel_o
             first_params = send_params(FIRST, "m-1")
             first_params["message"]["contextId"] = "ctx-revoked-grant"
             tid = (await rpc(http, wk.keys.peer, "SendMessage", first_params)).json()["result"]["task"]["id"]
-            await wk.app.state.service.release_hold(tid, actor="admin:alice")
+            await release_for_test(wk.app.state.service, tid, "admin:alice")
             res = await mcp.call("a2a_respond", {"task_id": tid, "state": "working", "text": secret_answer})
             assert res["isError"] is False, res
 

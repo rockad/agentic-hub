@@ -24,8 +24,12 @@
 #   429, 5xx, no answer  back off; the backoff resets when the call lasted at least 10 s
 #   any other status  silent exit 0 (waiting does not fix a client error)
 # It also ends, silently with exit 0, when the process that owned it at start (its parent, polled
-# every A2A_POLL_S) is gone. After A2A_LISTEN_MAX_S seconds (default 43200, 12 h) it prints
-# "[a2a] listener expired; re-arm." and exits 0.
+# every A2A_POLL_S) is gone. No timer wakes the model: with A2A_LISTEN_MAX_S unset or 0 the listener waits at
+# no model cost and, as a safety cap, ends SILENTLY after 7 days at most (a log line, exit 0, nothing on
+# stdout; agy may still resume the session once when the command ends, at most once per 7 days [unverified:
+# needs a live check]; the pre-invocation hook line asks for a re-arm when the conversation is used again). Only an explicit positive A2A_LISTEN_MAX_S makes it print "[a2a] listener expired; re-arm." and
+# exit 0 after that many seconds. It also refuses to start (log line, silent exit 0) when its owner is pid 1
+# (a reparented or detached run, which the owner watch can never see end) and no positive A2A_LISTEN_MAX_S is set.
 #
 # Usage: a2a-agy-listen <conversation-id>
 #   The conversation id is the session's own id, the one agy gives its hooks as conversationId. It
@@ -44,12 +48,16 @@
 #                       or the a2a-coord entry's Authorization header in mcp_config.json)
 #   A2A_STATE_DIR       scratch files and agy-listen.log; default ${XDG_STATE_HOME:-~/.local/state}/a2a-coord
 #   A2A_ROUND_S         round length in seconds, 1 to 900, default 900
-#   A2A_LISTEN_MAX_S    lifetime in seconds, 1 to 604800, default 43200
+#   A2A_LISTEN_MAX_S    lifetime in seconds with the loud expiry line, 1 to 604800 (a larger number is clamped to
+#                       604800 and logged). Unset or 0 (the default): no printed expiry, the silent 7 day safety cap
+#                       applies. Anything that is not plain digits without a leading zero is logged (one constant
+#                       line, never the value) and treated as unset.
 #   A2A_OWNER_PID       pid whose death ends the listener; default the parent pid
 #   A2A_POLL_S          owner-watch tick in whole seconds, default 1
 #   A2A_BACKOFF_MAX_S   default 60
 #   A2A_BACKOFF_RESET_S a call that lasted at least this long resets the backoff, default 10
 #   A2A_410_RETRY_S     window for retrying a 410 after start, default 15; keep it above curl's 10 s connect timeout (a 5xx or no answer after at least this long counts as a parked round, see below)
+#   A2A_LISTEN_SAFETY_CAP_S  test seam only: shortens the silent safety cap, 1 to 604800, default 604800 (never lengthens it)
 #   A2A_PROC_DIR        where the owner's /proc/<pid>/status is read; default /proc (a test seam)
 #
 # A number in the environment is taken only as digits without a leading zero (dash reads 08 and 09
@@ -87,7 +95,22 @@ URL=${URL%/}
 # The URL is checked once the log exists (below, a2a-lib.sh a2a_url_check): plain http URL characters
 # only, and plain http only to a loopback host, so the bearer key is never sent in cleartext elsewhere.
 ROUND=$(num "${A2A_ROUND_S:-}" 900 1 900)
-MAXS=$(num "${A2A_LISTEN_MAX_S:-}" 43200 1 604800)
+# MAXS: the lifetime that prints the expiry line; 0 means none was asked for, and the silent safety cap SAFETY
+# (7 days; A2A_LISTEN_SAFETY_CAP_S is a test seam) ends the listener instead, with no output.
+MAXS=0
+MAXNOTE=
+case ${A2A_LISTEN_MAX_S:-} in
+  '' | 0) ;;
+  *[!0-9]* | 0?*) MAXNOTE="A2A_LISTEN_MAX_S is not a usable number, using the default" ;;
+  *)
+    if [ "${#A2A_LISTEN_MAX_S}" -gt 9 ] || [ "$A2A_LISTEN_MAX_S" -gt 604800 ]; then
+      MAXS=604800
+      MAXNOTE="A2A_LISTEN_MAX_S is above 604800, clamped to 604800"
+    else
+      MAXS=$A2A_LISTEN_MAX_S
+    fi ;;
+esac
+SAFETY=$(num "${A2A_LISTEN_SAFETY_CAP_S:-}" 604800 1 604800)
 POLL=$(num "${A2A_POLL_S:-}" 1 1 60)
 BMAX=$(num "${A2A_BACKOFF_MAX_S:-}" 60 1 3600)
 RESET=$(num "${A2A_BACKOFF_RESET_S:-}" 10 1 3600)
@@ -126,7 +149,13 @@ esac
 OWNER=''
 case ${A2A_OWNER_PID:-} in '' | *[!0-9]*) ;; *) OWNER=$A2A_OWNER_PID ;; esac
 [ -n "$OWNER" ] || OWNER=$PPID
-[ "$OWNER" -gt 1 ] 2> /dev/null || OWNER=$PPID
+[ "$OWNER" -ge 1 ] 2> /dev/null || OWNER=$PPID # an explicit 1 is kept, and refused below unless a cap is set
+
+[ -z "$MAXNOTE" ] || log "$MAXNOTE"
+if [ "$OWNER" = 1 ] && [ "$MAXS" -eq 0 ]; then
+  log "owner is pid 1 (a detached run) and no positive A2A_LISTEN_MAX_S is set: refusing to start, exit 0"
+  exit 0
+fi
 
 PROCDIR=${A2A_PROC_DIR:-/proc}
 
@@ -178,9 +207,18 @@ trap 'cleanup; exit 0' EXIT
 find "$STATE" -maxdepth 1 -type f -name 'agy-run.*' -mtime +1 -exec rm -f {} + 2> /dev/null # left by a killed run (before the run directories)
 find "$STATE" -maxdepth 1 -type d -name 'agy-run.*' -mtime +1 -exec rm -rf {} + 2> /dev/null # a run directory left by a killed run
 
-expire() { # the lifetime is over: the one line that tells the session to re-arm
-  log "lifetime of ${MAXS}s reached, exit 0"
-  printf '[a2a] listener expired; re-arm.\n'
+lifetime_over() { # the A2A_LISTEN_MAX_S lifetime, else the silent safety cap, has run out
+  lo_el=$(( $(date +%s) - t_start ))
+  if [ "$MAXS" -gt 0 ]; then [ "$lo_el" -ge "$MAXS" ]; else [ "$lo_el" -ge "$SAFETY" ]; fi
+}
+
+expire() { # the lifetime is over: with a requested lifetime the one line that tells the session to re-arm, else silence
+  if [ "$MAXS" -gt 0 ]; then
+    log "lifetime of ${MAXS}s reached, exit 0"
+    printf '[a2a] listener expired; re-arm.\n'
+  else
+    log "safety cap of ${SAFETY}s reached, silent exit 0"
+  fi
   exit 0
 }
 
@@ -188,14 +226,14 @@ nap() { # $1 seconds, in POLL steps, ending the listener early if the owner dies
   left=$1
   while [ "$left" -gt 0 ]; do
     owner_alive || { log "owner $OWNER gone during a wait, exit 0"; exit 0; }
-    [ $(( $(date +%s) - t_start )) -lt "$MAXS" ] || expire
+    lifetime_over && expire
     sleep "$POLL"
     left=$((left - POLL))
   done
 }
 
 owner_alive || { log "owner $OWNER is not alive at start, exit 0"; exit 0; }
-log "start owner=$OWNER round=${ROUND}s max=${MAXS}s"
+log "start owner=$OWNER round=${ROUND}s max=${MAXS}s safety=${SAFETY}s (max 0: silent safety cap only)"
 
 cr=$(printf '\r')
 n=0
@@ -207,7 +245,7 @@ t_start=$(date +%s)
 
 while :; do
   owner_alive || { log "owner $OWNER gone, exit 0"; exit 0; }
-  [ $(( $(date +%s) - t_start )) -lt "$MAXS" ] || expire
+  lifetime_over && expire
   n=$((n + 1))
   t0=$(date +%s)
   rm -f "$TMP.body" "$TMP.hdr" "$TMP.code" "$TMP.err"
@@ -229,7 +267,7 @@ EOF
       kill "$CURL_PID" 2> /dev/null; wait "$CURL_PID" 2> /dev/null; CURL_PID=''
       exit 0
     fi
-    if [ $(( $(date +%s) - t_start )) -ge "$MAXS" ]; then
+    if lifetime_over; then
       kill "$CURL_PID" 2> /dev/null; wait "$CURL_PID" 2> /dev/null; CURL_PID=''
       expire
     fi
@@ -254,7 +292,9 @@ EOF
       log "200 with a body that is not a count of 1 to 4 digits: not waking, treated as a server error"
       code=500 ;;
     408)
-      backoff=1; again=$((again + 1)); continue ;;
+      backoff=1; again=$((again + 1))
+      [ "$dur" -ge 1 ] || nap 1 # a round that came back at once (a proxy ignoring X-Coord-Wait) must not spin hot
+      continue ;;
     409)
       log "409 superseded, exit 0"; exit 0 ;;
     401 | 403)

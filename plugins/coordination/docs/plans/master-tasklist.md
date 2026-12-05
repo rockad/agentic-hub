@@ -606,7 +606,8 @@ Anything that seemed off with agy is noted here and checked once agy has quota a
 - [ ] 6. **`recipient_listening` against the peer list** [observed; field-test row B2]. A send reported `recipient_listening: false` for a session the peer list showed as `listening` a minute earlier. Code reading says `recipient_listening` is a point-in-time "a listener is parked now" check [verified in code 2026-11-28]; confirm against real agy behaviour.
 - [ ] 7. **Agy-to-agy messaging and wake** [user-verified 2026-11-28; the server wake counters at that time did not show it]. Re-run once with the counters watched.
 - [ ] 8. **Key and file hygiene** [reported by agy]. `~/.gemini/config/mcp_config.json` mode 0600; the key file and the literal copy match (the doctor checks the hash; last run 0 FAIL 0 WARN [verified by the PM, 2026-11-28]; re-run 2026-11-29 on the 0.2.3 copy: 0 FAIL and 1 WARN, the mode-775 script).
-- [ ] 9. **Scratch cleanup**: `/tmp/a2a-wake-spike.*` [reported safe to remove] and the AW worktrees after the merge.
+- [ ] 9. **Does a silent finish wake the model?** [unverified; user-only live check, plugin 0.2.11 follow-up of PR #153]. The agy listener now ends silently after 7 days at most (the safety cap) or refuses to start when its owner is pid 1. No spike tested whether agy resumes an idle session when a background command exits 0 with no output. Check once: while a session is idle, let a parked command exit 0 with no output (for example a listener the user starts with a short `A2A_LISTEN_SAFETY_CAP_S`) and see whether agy resumes the session. The expected cost is at most one wake per 7 days.
+- [ ] 10. **Scratch cleanup**: `/tmp/a2a-wake-spike.*` [reported safe to remove] and the AW worktrees after the merge.
 
 ## 5. Open items, risks and caveats
 

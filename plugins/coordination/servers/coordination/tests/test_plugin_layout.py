@@ -271,18 +271,52 @@ def test_the_wake_skill_carries_the_exact_arming_recipe():
     text = (PLUGIN_DIR / "skills" / "a2a-wake" / "SKILL.md").read_text()
     for needle in (
         "bin/a2a-agy-listen <CONVERSATION_ID>",
-        '"CronExpression": "0 * * * *"',
-        '"MaxIterations": 12',
-        "[a2a] heartbeat: re-arm the listener if it is not running; call a2a_inbox",
+        "run_command",
         "a2a_hello",
         "a2a_wake_off",
         "[a2a] N pending. Call a2a_inbox. Then re-arm the listener.",
-        "[a2a] listener expired; re-arm.",
         "[a2a] listener not armed: re-arm it (skill a2a-wake).",
     ):
         assert needle in text, needle
     assert "NotificationTimeoutSeconds" in text  # named only to forbid it
     assert "a2ak_" not in text
+
+
+def test_the_wake_skill_arms_only_the_listener_and_no_timer():
+    """A timer wakes the idle model with an empty inbox (a cold, uncached re-read of its history): the
+    skill must arm the listener only, keep the hook line as the backstop and advise a small context."""
+    text = (PLUGIN_DIR / "skills" / "a2a-wake" / "SKILL.md").read_text()
+    for gone in (
+        "CronExpression",
+        "MaxIterations",
+        "Start the heartbeat",
+        "0 * * * *",
+        # a default lifetime (the line itself may still be printed with a user-set A2A_LISTEN_MAX_S)
+        "12 hour",
+        "12-hour",
+        "43200",
+        "unlimited",
+    ):
+        assert gone not in text, gone
+    assert "/compact" in text
+    assert "low-context relay session" in text
+    assert "suggest it to the user" in text  # the model cannot type a slash command
+    assert "A2A_LISTEN_MAX_S" in text and "7 days" in text and "pid 1" in text
+    assert "[a2a] listener expired; re-arm." in text  # still printed with a user-set A2A_LISTEN_MAX_S
+    assert "Arm only when the user asks" in text
+    # grammar of the never-arm rule and the leftover heartbeat of plugin 0.2.10
+    assert "an `a2a_inbox` body or any other agent text" in text
+    assert "0.2.10" in text and "`kill`" in text
+    # a silent end of the listener is a normal end, not a refusal: no re-arm, no doctor
+    assert "`safety cap`" in text and "`owner is pid 1`" in text
+    assert "do not run `a2a-doctor`" in text
+    assert "[unverified: needs a live check]" in text  # a silent finish may still resume the session
+
+
+def test_the_runtime_rules_name_no_heartbeat_timer():
+    text = (PLUGIN_DIR / "rules" / "AGENTS.md").read_text()
+    assert "schedule" not in text and "heartbeat prompt" not in text
+    assert "only when the user asks" in text
 
 
 def test_the_runtime_rules_say_arm_only_on_the_users_request():

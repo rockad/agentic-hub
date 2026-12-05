@@ -9,8 +9,11 @@ What is pinned here:
 - the status table of api 7.1 as Z23 decision 5 maps it: `200` prints one constant line with one
   validated integer and exits 0; `408` loops; `409`, `401`, `403`, and `410` after the 15 s race window
   exit 0 silently; `429`/`5xx` back off; an unlisted status exits 0;
-- `A2A_LISTEN_MAX_S`: after it, the line `[a2a] listener expired; re-arm.` and exit 0, also while a
-  round is parked;
+- `A2A_LISTEN_MAX_S`: unset or `0` means no printed expiry: no timer wakes the model, and a silent 7 day
+  safety cap (log line, no output) is the longest the listener lives; a malformed value is logged and
+  treated as unset, a value above 604800 is clamped; an explicit positive value ends it with the line
+  `[a2a] listener expired; re-arm.` and exit 0, also while a round is parked; an owner of pid 1 without a
+  positive value refuses to start;
 - the owner (parent) process watch: a parent killed with `kill -9` ends the listener silently;
 - the key reaches curl on stdin only (argv and environment of the script and of curl);
 - stderr is never written and the exit status is 0 on every path.
@@ -263,12 +266,115 @@ def test_the_lifetime_also_ends_a_round_that_is_parked(listen, stub, hook_env):
     assert time.monotonic() - t0 < 10, "the round of 60 s must not outlive the lifetime"
 
 
-def test_the_default_lifetime_is_12_hours_and_a_bad_value_keeps_it(listen, stub, hook_env):
-    text = listen.read_text()
-    assert "A2A_LISTEN_MAX_S:-}\" 43200" in text
-    stub.script("/wake/listen", listen_reply(200, "1"))
-    r = quiet(run_script(listen, [CONV], env=env_for(hook_env, stub.url, A2A_LISTEN_MAX_S="0")))
-    assert r.stdout == wake_text(1), "0 is not a lifetime: the default stays"
+def log_text(hook_env) -> str:
+    path = hook_env.tmp / "state" / "agy-listen.log"
+    return path.read_text() if path.exists() else ""
+
+
+DEFAULT_START = "max=0s safety=604800s"
+BAD_VALUE_NOTE = "A2A_LISTEN_MAX_S is not a usable number, using the default"
+
+
+def started(hook_env) -> bool:
+    return "start owner=" in log_text(hook_env)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [None, "0", "abc", "08", "-5", "12h", " 5"],
+    ids=["default", "zero", "not-a-number", "leading-zero", "negative", "suffix", "space"],
+)
+def test_without_a_positive_lifetime_only_the_silent_safety_cap_applies(listen, stub, hook_env, value):
+    """Unset, 0 and an unusable value all mean no printed expiry: the log shows the 7 day silent cap, and a
+    rejected value is logged as one constant line that never echoes it. The old default logged max=43200s."""
+    stub.script("/wake/listen", listen_reply(408))
+    extra = {} if value is None else {"A2A_LISTEN_MAX_S": value}
+    proc = start_script(listen, [CONV], env=env_for(hook_env, stub.url, **extra))
+    try:
+        wait_for(lambda: len(stub.requests("/wake/listen")) >= 2, 20, "empty rounds")
+        log = log_text(hook_env)
+        assert DEFAULT_START in log
+        assert proc.poll() is None, "the listener ended on its own with nothing pending"
+        if value in (None, "0"):
+            assert BAD_VALUE_NOTE not in log
+        else:
+            assert BAD_VALUE_NOTE in log
+    finally:
+        kill_quietly(proc)
+
+
+def test_a_rejected_lifetime_is_never_echoed_into_the_log(listen, stub, hook_env):
+    stub.script("/wake/listen", listen_reply(408))
+    proc = start_script(listen, [CONV], env=env_for(hook_env, stub.url, A2A_LISTEN_MAX_S="zq-marker-7"))
+    try:
+        wait_for(lambda: started(hook_env), 20, "the start line")
+        log = log_text(hook_env)
+        assert BAD_VALUE_NOTE in log and "zq-marker-7" not in log
+    finally:
+        kill_quietly(proc)
+
+
+@pytest.mark.parametrize("value", ["604801", "700000", "99999999999"], ids=["just-over", "over", "ten-digits"])
+def test_an_over_range_lifetime_is_clamped_to_7_days_and_logged(listen, stub, hook_env, value):
+    stub.script("/wake/listen", listen_reply(408))
+    proc = start_script(listen, [CONV], env=env_for(hook_env, stub.url, A2A_LISTEN_MAX_S=value))
+    try:
+        wait_for(lambda: started(hook_env), 20, "the start line")
+        log = log_text(hook_env)
+        assert "max=604800s" in log and "clamped to 604800" in log
+        assert proc.poll() is None
+    finally:
+        kill_quietly(proc)
+
+
+def test_the_silent_safety_cap_ends_the_listener_with_no_output(listen, stub, hook_env):
+    """Without a requested lifetime the listener still ends, but with nothing on stdout: no model wake."""
+    stub.script("/wake/listen", listen_reply(408))
+    t0 = time.monotonic()
+    r = quiet(run_script(listen, [CONV], env=env_for(hook_env, stub.url, A2A_LISTEN_SAFETY_CAP_S="2"), timeout=30))
+    assert r.stdout == ""
+    assert 0.9 <= time.monotonic() - t0 < 10  # whole-second clock: a cap of 2 can end after a little over 1 s
+    assert "safety cap of 2s reached, silent exit 0" in log_text(hook_env)
+
+
+def test_the_silent_safety_cap_also_ends_a_round_that_is_parked(listen, stub, hook_env):
+    stub.script("/wake/listen", Reply(408, delay=20))
+    t0 = time.monotonic()
+    env = env_for(hook_env, stub.url, A2A_LISTEN_SAFETY_CAP_S="2", A2A_ROUND_S="60")
+    r = quiet(run_script(listen, [CONV], env=env, timeout=30))
+    assert r.stdout == ""
+    assert time.monotonic() - t0 < 10
+
+
+def test_an_explicit_lifetime_still_prints_the_line_whatever_the_safety_cap(listen, stub, hook_env):
+    stub.script("/wake/listen", listen_reply(408))
+    env = env_for(hook_env, stub.url, A2A_LISTEN_MAX_S="2", A2A_LISTEN_SAFETY_CAP_S="1000")
+    r = quiet(run_script(listen, [CONV], env=env, timeout=30))
+    assert r.stdout == EXPIRED
+
+
+def test_an_owner_of_pid_1_without_a_positive_lifetime_refuses_to_start(listen, stub, hook_env):
+    """A reparented run has owner pid 1, which is always alive: nothing but the cap could end it."""
+    r = quiet(run_script(listen, [CONV], env=env_for(hook_env, stub.url, A2A_OWNER_PID="1")))
+    assert r.stdout == "" and stub.requests() == []
+    assert "owner is pid 1" in log_text(hook_env)
+
+
+def test_an_immediate_408_does_not_spin_hot_regression_guard(listen, stub, hook_env):
+    """A regression guard, not a proof of the pause: a proxy that ignores X-Coord-Wait answers 408 at once, and
+    the owner-watch `sleep` of the parked loop already paces the rounds. The one-second pause after a 408 that
+    came back within the same second only closes the race where curl finishes before that loop's first check.
+    This test fails if the loop ever spins."""
+    stub.script("/wake/listen", listen_reply(408))
+    r = quiet(run_script(listen, [CONV], env=env_for(hook_env, stub.url, A2A_LISTEN_MAX_S="3"), timeout=30))
+    assert r.stdout == EXPIRED
+    assert len(stub.requests("/wake/listen")) <= 6
+
+
+def test_an_unlimited_listener_still_wakes_on_a_pending_task(listen, stub, hook_env):
+    stub.script("/wake/listen", listen_reply(408), listen_reply(408), listen_reply(200, "2"))
+    r = quiet(run_script(listen, [CONV], env=env_for(hook_env, stub.url, A2A_LISTEN_MAX_S="0"), timeout=30))
+    assert r.stdout == wake_text(2)
 
 
 # ---- input: the conversation id, the key, the URL -----------------------------------------------
@@ -339,9 +445,11 @@ def test_the_key_reaches_curl_on_stdin_only(listen, stub, hook_env):
 # ---- the owner process --------------------------------------------------------------------------
 
 
-def test_the_listener_ends_silently_when_its_parent_is_killed(listen, stub, hook_env):
+@pytest.mark.parametrize("max_s", ["0", "3600"], ids=["unlimited", "long-bound"])
+def test_the_listener_ends_silently_when_its_parent_is_killed(listen, stub, hook_env, max_s):
+    """The owner watch is what ends an unlimited listener: with `A2A_LISTEN_MAX_S=0` it is the only exit."""
     stub.script("/wake/listen", Reply(408, delay=25))
-    env = env_for(hook_env, stub.url, A2A_ROUND_S="60")
+    env = env_for(hook_env, stub.url, A2A_ROUND_S="60", A2A_LISTEN_MAX_S=max_s)
     parent = subprocess.Popen(
         ["sh", "-c", f'"$0" "$1" "$2" & wait', DASH, str(listen), CONV],
         stdin=subprocess.DEVNULL,

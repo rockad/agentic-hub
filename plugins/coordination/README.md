@@ -228,7 +228,7 @@ plugins/coordination/
 ├── hooks.json                    # agy hooks: group a2a-coord, SessionStart and PreInvocation, commands ./bin/a2a-agy-*
 ├── claude/hooks.json             # Claude hooks (named by the Claude manifest): "${CLAUDE_PLUGIN_ROOT}/bin/..." commands
 ├── claude/mcp.json               # Claude MCP entry a2a-coord (agy never sees it; there is no mcp_config.json here)
-├── skills/a2a-wake/SKILL.md      # arm or disarm the opt-in agy idle wake (listener plus hourly heartbeat)
+├── skills/a2a-wake/SKILL.md      # arm or disarm the opt-in agy idle wake (the listener only, no timer)
 ├── bin/
 │   ├── a2a-lib.sh                # sourced settings reader & per-harness key resolver (~/.config/a2a-coord/settings)
 │   ├── a2a-mcp-headers           # Claude MCP headersHelper: reads keys/claude-code.key

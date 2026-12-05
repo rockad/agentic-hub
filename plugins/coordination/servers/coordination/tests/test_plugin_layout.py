@@ -271,18 +271,42 @@ def test_the_wake_skill_carries_the_exact_arming_recipe():
     text = (PLUGIN_DIR / "skills" / "a2a-wake" / "SKILL.md").read_text()
     for needle in (
         "bin/a2a-agy-listen <CONVERSATION_ID>",
-        '"CronExpression": "0 * * * *"',
-        '"MaxIterations": 12',
-        "[a2a] heartbeat: re-arm the listener if it is not running; call a2a_inbox",
+        "run_command",
         "a2a_hello",
         "a2a_wake_off",
         "[a2a] N pending. Call a2a_inbox. Then re-arm the listener.",
-        "[a2a] listener expired; re-arm.",
         "[a2a] listener not armed: re-arm it (skill a2a-wake).",
     ):
         assert needle in text, needle
     assert "NotificationTimeoutSeconds" in text  # named only to forbid it
     assert "a2ak_" not in text
+
+
+def test_the_wake_skill_arms_only_the_listener_and_no_timer():
+    """A timer wakes the idle model with an empty inbox (a cold, uncached re-read of its history): the
+    skill must arm the listener only, keep the hook line as the backstop and advise a small context."""
+    text = (PLUGIN_DIR / "skills" / "a2a-wake" / "SKILL.md").read_text()
+    for gone in (
+        "schedule",
+        "CronExpression",
+        "MaxIterations",
+        "heartbeat prompt",
+        "Start the heartbeat",
+        "heartbeat schedule",
+        "listener expired",
+        "12 hour",
+        "12-hour",
+    ):
+        assert gone not in text, gone
+    assert "/compact" in text
+    assert "low-context relay session" in text
+    assert "A2A_LISTEN_MAX_S" in text and "unlimited" in text
+    assert "Arm only when the user asks" in text
+
+
+def test_the_runtime_rules_name_no_heartbeat_timer():
+    text = (PLUGIN_DIR / "rules" / "AGENTS.md").read_text()
+    assert "schedule" not in text and "heartbeat `" not in text
 
 
 def test_the_runtime_rules_say_arm_only_on_the_users_request():

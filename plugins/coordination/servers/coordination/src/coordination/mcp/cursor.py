@@ -7,8 +7,9 @@ binds that to the tool and the calling session. Rules:
 
 - Signed (HMAC-SHA256) with a key the server generates per process, so a client cannot write or edit one, and a
   cursor from before a restart is simply invalid; the client starts again without it.
-- Bound to the tool and the session handle that got it: another tool, another session, or a changed handle
-  cannot use it.
+- Bound to the tool and the session handle that got it: both are covered by the signature but not carried in
+  the token, so another tool, another session, or a changed handle cannot use it. The token is signed, not
+  sealed: whoever holds it can read its state (task ids and counters, never any text), so it is not a secret.
 - Expires (`ttl_s`).
 - The signature is checked BEFORE anything is decoded, so an unsigned body is never inflated.
 - Size-bounded both ways: a token longer than `MAX_CURSOR_CHARS` is refused, a state too big to fit one is a
@@ -73,13 +74,16 @@ class CursorCodec:
         self._key = key if key is not None else os.urandom(32)
         self._ttl = ttl_s
 
-    def _mac(self, body: str) -> str:
-        return _b64(hmac.new(self._key, f"{_VERSION}.{body}".encode(), hashlib.sha256).digest())
+    def _mac(self, body: str, tool: str, handle: str) -> str:
+        # The tool and the session handle are authenticated but NOT in the token: the cursor is signed, not sealed
+        # (anyone holding it can read the state, the task ids), so the raw handle is not put where a model could
+        # echo it into a message. A reader that names another tool or handle computes another MAC and is refused.
+        return _b64(hmac.new(self._key, f"{_VERSION}\x00{tool}\x00{handle}\x00{body}".encode(), hashlib.sha256).digest())
 
     def encode(self, *, tool: str, handle: str, page: int, digest: str, state: Mapping[str, Any], now: int) -> str:
-        payload = {"t": tool, "h": handle, "p": page, "d": digest, "s": dict(state), "x": now + self._ttl}
+        payload = {"p": page, "d": digest, "s": dict(state), "x": now + self._ttl}
         body = _b64(zlib.compress(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode(), 9))
-        token = f"{_VERSION}.{body}.{self._mac(body)}"
+        token = f"{_VERSION}.{body}.{self._mac(body, tool, handle)}"
         if len(token) > MAX_CURSOR_CHARS:
             raise ValueError("the state of this cursor does not fit the cursor size bound")
         return token
@@ -97,7 +101,7 @@ class CursorCodec:
             raise CursorError
         version, _, rest = token.partition(".")
         body, _, mac = rest.partition(".")
-        if version != _VERSION or not body or not mac or not hmac.compare_digest(mac.encode(), self._mac(body).encode()):
+        if version != _VERSION or not body or not mac or not hmac.compare_digest(mac.encode(), self._mac(body, tool, handle).encode()):
             raise CursorError
         inflater = zlib.decompressobj()
         raw = inflater.decompress(_unb64(body), _MAX_INFLATED)
@@ -106,9 +110,7 @@ class CursorCodec:
         payload = json.loads(raw)
         page, digest, state = payload["p"], payload["d"], payload["s"]
         if (
-            payload["t"] != tool
-            or payload["h"] != handle
-            or not isinstance(payload["x"], int)
+            not isinstance(payload["x"], int)
             or payload["x"] < now
             or isinstance(page, bool)
             or not isinstance(page, int)

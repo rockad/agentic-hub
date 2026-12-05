@@ -349,3 +349,76 @@ def test_the_cursor_argument_is_declared_on_the_four_paged_tools_only(env):
             assert "cursor" not in tool["inputSchema"].get("required", [])
         else:
             assert "cursor" not in props, tool["name"]
+
+
+# the cap holds for what is DELIVERED, cursor included (#144 review MINOR-1) -----------------------------------
+
+
+def agy_sends_text(env, text_parts: list[str], to: str = H_CLAUDE) -> str:
+    ensure_agy(env)
+    message = pb.Message(message_id=str(uuid.uuid4()), role=pb.Role.ROLE_USER)
+    for text in text_parts:
+        message.parts.add(text=text)
+    task = run(
+        env.service.send_message(local_caller(CARD_AGY, handle=H_AGY), to.split("/", 1)[0], message, metadata={"coord": {"to": to}})
+    )
+    return task.id
+
+
+def assert_every_page_under_the_cap(frames: list[dict]) -> None:
+    for f in frames:
+        assert len(F.render_text(f).encode()) <= F.MAX_RESULT_BYTES, len(F.render_text(f).encode())
+
+
+def test_a_page_of_a_fifty_item_inbox_stays_under_the_cap_with_its_real_cursor(env):
+    """Reproduction of the review: 50 items (so a cursor of about 2 KiB) and escape-heavy text that fills the pages.
+    Sized without the cursor, page 1 plus `nextCursor` was 66,823 bytes."""
+    c = bound(env)
+    agy_sends_text(env, ['"' * 32000, '"' * 32000])
+    for n in range(49):
+        agy_sends_text(env, [f"small request {n}"])
+    first = c.call(env.keys.claude, "a2a_inbox", {"limit": 50})
+    assert not first.is_error and "nextCursor" in first.data
+    assert len(first.data["nextCursor"]) > 1000  # the real, large cursor of a 50-item inbox, not the small a2a_get one
+    frames = read_all(c, env.keys.claude, "a2a_inbox", {"limit": 50}, first)
+    assert len(frames) > 1
+    assert_every_page_under_the_cap(frames)
+    seen = [t["task_id"] for f in frames for t in f["tasks"]]
+    assert len(set(seen)) == 50  # every item is on some page
+    assert sum(len(p.get("text", "")) for f in frames for t in f["tasks"] for m in t["messages"] for p in m["parts"] if p.get("text", "").startswith('"')) == 64000
+
+
+def test_every_page_of_get_wait_and_cancel_stays_under_the_cap_with_its_cursor(env):
+    c = bound(env)
+    get_id = agy_sends_text(env, ['"' * 32000] * 6)
+    first = c.call(env.keys.claude, "a2a_get", {"task_id": get_id})
+    assert "nextCursor" in first.data
+    assert_every_page_under_the_cap(read_all(c, env.keys.claude, "a2a_get", {"task_id": get_id}, first))
+    # a2a_wait: the same inbox frame, found by the wait
+    waited = c.call(env.keys.claude, "a2a_wait", {"timeout_seconds": 5})
+    assert "nextCursor" in waited.data
+    assert_every_page_under_the_cap(read_all(c, env.keys.claude, "a2a_wait", {"timeout_seconds": 5}, waited))
+    # a2a_cancel: a big task this session sent
+    ensure_agy(env)
+    message = pb.Message(message_id=str(uuid.uuid4()), role=pb.Role.ROLE_USER)
+    for _ in range(6):
+        message.parts.add(text='"' * 32000)
+    sent = run(env.service.send_message(local_caller(CARD_CLAUDE, handle=H_CLAUDE), CARD_AGY, message, metadata={"coord": {"to": H_AGY}}))
+    cancelled = c.call(env.keys.claude, "a2a_cancel", {"task_id": sent.id})
+    assert "nextCursor" in cancelled.data
+    assert_every_page_under_the_cap(read_all(c, env.keys.claude, "a2a_cancel", {"task_id": sent.id}, cancelled))
+
+
+def test_a_call_that_exceeds_its_scan_bound_says_what_was_not_examined(env):
+    c = bound(env)
+    tid = agy_sends_big(env, count=8)
+    for _ in range(40):  # 41 messages of 8 parts of 31 KiB: about 10 MB, over the 4 MiB one call may read
+        message = big_message(8, task_id=tid)
+        run(env.service.send_message(local_caller(CARD_AGY, handle=H_AGY), CARD_CLAUDE, message, metadata={"coord": {"to": H_CLAUDE}}))
+    args = {"task_id": tid, "history_length": 50}
+    first = c.call(env.keys.claude, "a2a_get", args)
+    frames = read_all(c, env.keys.claude, "a2a_get", args, first)
+    assert len(frames) <= 16
+    for f in frames:
+        assert f["truncated"] is True and f["unexamined_parts"] > 0 and f["omitted_parts"] >= f["unexamined_parts"]
+    assert_every_page_under_the_cap(frames)

@@ -378,3 +378,117 @@ def test_what_moves_by_itself_never_moves_a_page_boundary_or_the_digest():
     assert layout([quiet]) == layout([busy])
     assert F.build_paged_frame([quiet], limit=8192).digest == F.build_paged_frame([busy], limit=8192).digest
     assert all(size(r.frame) <= 8192 for r in all_pages([busy], limit=8192))
+
+
+# -- the room a caller reserves for what it adds (`nextCursor`), #144 review MINOR-1 -------------------------
+
+
+def test_a_reserve_is_taken_off_every_page_of_a_paged_result_and_off_nothing_else():
+    tasks = [as_dict(data_task(12, blob_bytes=21000))]  # three parts fill a page
+    plain = all_pages(tasks)
+    reserved = all_pages(tasks, reserve=4096)
+    assert len(plain) > 1
+    assert all(size(p.frame) <= F.MAX_RESULT_BYTES - 4096 for p in reserved)  # room for the cursor on each page
+    assert any(size(p.frame) > F.MAX_RESULT_BYTES - 4096 for p in plain)  # and the plain packing needed it
+    ids = [part["data"]["i"] for page in reserved for part in parts_of(page.frame) if part.get("type") == "data"]
+    assert ids == list(range(12))  # still lossless
+    little = make_task()
+    add_message(little, ["x"])
+    small = F.build_paged_frame([as_dict(little)], reserve=60000)  # a result that fits one page gets no cursor, so no reserve
+    assert small.total_pages == 1 and "pagination" not in small.frame
+
+
+def test_the_digest_covers_the_page_boundaries_not_only_the_content():
+    tasks = [as_dict(data_task(12, blob_bytes=21000))]
+    a = F.build_paged_frame(tasks)
+    b = F.build_paged_frame(tasks, reserve=20000)  # the same content, packed into other pages
+    assert a.total_pages != b.total_pages and a.digest != b.digest
+    assert F.build_paged_frame(tasks).digest == a.digest  # and the same packing gives the same digest
+
+
+# -- bounded work (`ScanBudget`), #144 review MINOR-5 --------------------------------------------------------
+
+
+def many_message_task(messages: int, parts: int = 1, text: str = "hello") -> pb.Task:
+    task = make_task()
+    for _ in range(messages):
+        add_message(task, [text] * parts)
+    return task
+
+
+def test_the_part_bound_leaves_the_rest_unconverted_and_says_so():
+    task = many_message_task(10, parts=2)
+    budget = F.ScanBudget(parts_left=7)
+    out = F.task_to_dict(task, budget=budget)
+    assert sum(len(m["parts"]) for m in out["messages"]) == 7  # a prefix of the content
+    assert out["unexamined"] == {"parts": 13, "blocks": 6}  # 6 messages had nothing admitted
+    paged = F.build_paged_frame([out])
+    assert paged.frame["truncated"] is True and paged.frame["unexamined_parts"] == 13 and paged.frame["omitted_parts"] == 13
+    assert paged.unexamined_parts == 13 and paged.omitted_parts == 13 and not paged.complete
+
+
+def test_the_byte_bound_stops_at_the_first_part_that_does_not_fit_and_never_reads_past_it():
+    task = make_task()
+    add_message(task, ["a" * 1000, "b" * 5000, "c" * 10])  # the small last part must NOT be admitted after the miss
+    budget = F.ScanBudget(bytes_left=2000)
+    out = F.task_to_dict(task, budget=budget)
+    assert [p["text"][0] for p in out["messages"][0]["parts"]] == ["a"]
+    assert out["unexamined"] == {"parts": 2, "blocks": 0} and budget.exhausted
+
+
+def test_empty_messages_and_artifacts_count_against_the_bound_too():
+    task = make_task()
+    for _ in range(5):
+        task.history.add(message_id="e", role=pb.Role.ROLE_USER)
+    out = F.task_to_dict(task, budget=F.ScanBudget(parts_left=2))
+    assert len(out["messages"]) == 2 and out["unexamined"] == {"parts": 0, "blocks": 3}
+    paged = F.build_paged_frame([out])
+    assert not paged.complete and paged.frame["unexamined_blocks"] == 3  # nothing was hidden but empties: still said
+
+
+def test_a_call_with_room_has_no_unexamined_key_and_the_frame_keeps_its_shape():
+    out = F.task_to_dict(many_message_task(3), budget=F.ScanBudget())
+    assert "unexamined" not in out
+    paged = F.build_paged_frame([out])
+    assert paged.complete and not ({"unexamined_parts", "unexamined_blocks", "omitted_parts", "truncated"} & set(paged.frame))
+
+
+def test_one_budget_is_shared_by_every_task_of_a_call():
+    budget = F.ScanBudget(parts_left=4)
+    first = F.task_to_dict(many_message_task(3), budget=budget)
+    second = F.task_to_dict(many_message_task(3), budget=budget)
+    assert "unexamined" not in first and second["unexamined"] == {"parts": 2, "blocks": 2}
+    frame = F.build_paged_frame([first, second]).frame
+    assert frame["unexamined_parts"] == 2 and frame["unexamined_blocks"] == 2
+
+
+def test_the_default_bounds_are_constants_and_a_hostile_task_is_cut_by_them():
+    assert F.MAX_SCAN_BYTES == 4 * 1024 * 1024 and F.MAX_SCAN_PARTS == 1024
+    task = many_message_task(300, parts=8, text="y" * 20000)  # about 48 MB of text a caller could have asked for
+    started = time.monotonic()
+    out = F.task_to_dict(task, budget=F.ScanBudget())
+    paged = F.build_paged_frame([out])
+    assert time.monotonic() - started < 10
+    shown = sum(len(m["parts"]) for m in out["messages"])
+    assert shown * 20000 <= F.MAX_SCAN_BYTES and out["unexamined"]["parts"] == 2400 - shown
+    assert paged.total_pages <= MAX_PAGES and not paged.complete
+
+
+# -- JSON deeper than the display depth is flagged, not nulled, #144 review MINOR-2 --------------------------
+
+
+def test_json_past_the_display_depth_is_summarised_and_counted_as_cut():
+    task = make_task()
+    message = add_message(task, [])
+    deep: dict = {"leaf": "x"}
+    for _ in range(20):
+        deep = {"k": deep}
+    add_data(message, deep)
+    fine: dict = {"leaf": "x"}
+    for _ in range(15):
+        fine = {"k": fine}
+    add_data(message, fine)
+    parts = as_dict(task)["messages"][0]["parts"]
+    assert parts[0]["omitted"] is True and parts[0]["truncated"] is True and "data" not in parts[0]
+    assert "data" in parts[1] and "truncated" not in parts[1]
+    assert F.build_paged_frame([as_dict(task)]).unviewable_parts == 1

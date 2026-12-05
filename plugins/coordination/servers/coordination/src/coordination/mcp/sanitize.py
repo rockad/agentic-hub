@@ -70,3 +70,19 @@ def clean_json(value: Any, *, depth: int = 0, max_depth: int = 16) -> Any:
     if isinstance(value, list):
         return [clean_json(v, depth=depth + 1, max_depth=max_depth) for v in value]
     return value
+
+
+def exceeds_depth(value: Any, max_depth: int = 16) -> bool:
+    """Whether `clean_json` would cut `value` (nesting deeper than `max_depth`). A caller that must not show a
+    silently changed value (`part_to_dict`: the reviewer of a held task) checks this first and summarises the
+    part as cut instead. Iterative with an early exit, so the check itself costs no stack."""
+    stack: list[tuple[Any, int]] = [(value, 0)]
+    while stack:
+        item, depth = stack.pop()
+        if depth > max_depth:
+            return True
+        if isinstance(item, dict):
+            stack.extend((v, depth + 1) for v in item.values())
+        elif isinstance(item, list):
+            stack.extend((v, depth + 1) for v in item)
+    return False

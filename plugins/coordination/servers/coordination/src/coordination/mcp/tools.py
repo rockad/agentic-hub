@@ -56,6 +56,8 @@ from coordination.mcp.frame import (
     MAX_RESULT_BYTES,
     UNTRUSTED_NOTICE,
     PageOutOfRange,
+    PageResult,
+    ScanBudget,
     build_frame,
     build_paged_frame,
     context_id_of,
@@ -76,7 +78,7 @@ from coordination.mcp.sessions import (
 from coordination.service import Caller, CoordinationService, ListenerView, NoListeners, SentResult
 from coordination.service import coord as C
 from coordination.service.errors import ServiceError, TaskNotFound
-from coordination.service.types import CARD_RE, HANDLE_RE, MAX_CONTEXT_ID, InboxItem, card_of
+from coordination.service.types import CARD_RE, HANDLE_RE, MAX_CONTEXT_ID, MAX_PAGES, InboxItem, card_of
 from coordination.text_sanitize import sanitize_preview
 
 log = logging.getLogger("coordination.mcp")
@@ -96,6 +98,10 @@ MAX_WATCHED_TASKS = 20  # [design] bound on the polling cost of one `a2a_wait`
 #: short enough that a stale one is not a standing key to anything.
 CURSOR_TTL_S = 900
 STALE_CURSOR_TEXT = "The result changed since its first page. Call again without a cursor."
+#: Bytes `"nextCursor":"",` adds to a frame around the token itself, and a stand-in digest of the real length (for
+#: sizing a page before its digest is known).
+_CURSOR_FIELD = len(",\"nextCursor\":\"\"")
+_SAMPLE_DIGEST = "5f3a9c1e7b2d4086a1c3e5f7"
 MAX_DATA_BYTES = 16 * 1024  # spec 4.8: `data` is at most 16 KiB serialised
 
 _INTERRUPTED_OR_DONE = frozenset(
@@ -496,9 +502,10 @@ class McpTools:
     # -- paging (#144) -------------------------------------------------------------------
 
     @staticmethod
-    def _dict(task: pb.Task, **kw: Any) -> dict[str, Any]:
-        """`task_to_dict` for a paged read: a JSON value that fits a page is shown whole."""
-        return task_to_dict(task, max_data_bytes=MAX_RESULT_BYTES, **kw)
+    def _dict(task: pb.Task, *, budget: ScanBudget | None = None, **kw: Any) -> dict[str, Any]:
+        """`task_to_dict` for a paged read: a JSON value that fits a page is shown whole, and the call converts
+        at most what its `ScanBudget` admits (one budget per call; the rest is counted, never read)."""
+        return task_to_dict(task, max_data_bytes=MAX_RESULT_BYTES, budget=budget or ScanBudget(), **kw)
 
     def _cursor(self, tool: str, handle: str, token: str) -> Cursor:
         """The cursor of a page after the first, or the constant refusal. The signature, the tool, the calling
@@ -522,18 +529,45 @@ class McpTools:
         """Page 1 (`cursor` None) or the page `cursor` names of the frame of `tasks`, with `nextCursor` when
         there is a next page. A page after the first must be the same content the first page was cut from."""
         try:
-            paged = build_paged_frame(tasks, page=cursor.page if cursor else 1, incoming=incoming, **(extra or {}))
+            paged, token = self._sized_page(tool, handle, tasks, state, cursor, incoming, extra or {})
         except PageOutOfRange:
             raise ToolError("stale_cursor", STALE_CURSOR_TEXT) from None
         if cursor is not None and paged.digest != cursor.digest:
             raise ToolError("stale_cursor", STALE_CURSOR_TEXT)
-        if not paged.has_next:
+        if token is None:
             return paged.frame
-        token = self._cursors.encode(
-            tool=tool, handle=handle, page=paged.page + 1, digest=paged.digest, state=state,
-            now=int(self._clock.now().timestamp()),
-        )  # fmt: skip
         return {**paged.frame, "nextCursor": token}
+
+    def _sized_page(
+        self,
+        tool: str,
+        handle: str,
+        tasks: list[dict[str, Any]],
+        state: Mapping[str, Any],
+        cursor: Cursor | None,
+        incoming: bool,
+        extra: Mapping[str, Any],
+    ) -> tuple[PageResult, str | None]:
+        """The page and its cursor, sized so the frame DELIVERED, `nextCursor` included, is at most
+        `MAX_RESULT_BYTES` (a page of a big inbox plus a 2 KiB cursor was over the cap when the cursor was added
+        after the page was sized). The room is reserved from the size the cursor will have; if the real token is
+        longer than the estimate the page is sized again with its true length."""
+        number = cursor.page if cursor else 1
+        now = int(self._clock.now().timestamp())
+        reserve = _CURSOR_FIELD + len(
+            self._cursors.encode(tool=tool, handle=handle, page=MAX_PAGES, digest=_SAMPLE_DIGEST, state=state, now=now)
+        ) + 64  # fmt: skip
+        for _ in range(3):
+            paged = build_paged_frame(tasks, page=number, incoming=incoming, reserve=reserve, **extra)
+            if not paged.has_next:
+                return paged, None
+            token = self._cursors.encode(
+                tool=tool, handle=handle, page=paged.page + 1, digest=paged.digest, state=state, now=now
+            )
+            if len(render_text({**paged.frame, "nextCursor": token}).encode()) <= MAX_RESULT_BYTES:
+                return paged, token
+            reserve = _CURSOR_FIELD + len(token) + 64
+        raise ToolError("internal_error", "The page could not be sized.")
 
     # -- identity ------------------------------------------------------------------------
 
@@ -724,9 +758,10 @@ class McpTools:
         """The inbox frame, page 1 or the page `cursor` names. `changed` are the caller's own watched tasks
         `a2a_wait` shows in front of the items; the state the cursor carries is only what is needed to read the
         same tasks again, never any text."""
+        budget = ScanBudget()  # one for the whole call: what the call renders is bounded, not each task
         tasks = [
-            *(self._dict(t, artifacts=True) for t in changed or ()),
-            *(self._dict(i.task, item=i) for i in items),
+            *(self._dict(t, artifacts=True, budget=budget) for t in changed or ()),
+            *(self._dict(i.task, item=i, budget=budget) for i in items),
         ]
         extra: dict[str, Any] = {"pending_total": pending_total, "held_for_review": held}
         if held:
@@ -781,7 +816,7 @@ class McpTools:
         length = args.get("history_length", 20)
         task_id = args["task_id"]
         state = {"task_id": task_id, "history_length": length}
-        if "cursor" in args:
+        if args.get("cursor") is not None:
             cursor = self._cursor("a2a_get", handle, args["cursor"])
             if cursor.state != state:  # another task, or another history length: not the read the first page was
                 raise ToolError("invalid_cursor", "invalid or expired cursor")
@@ -850,7 +885,7 @@ class McpTools:
     async def _wait(self, ctx: CallContext, args: dict[str, Any]) -> dict[str, Any]:
         handle = await self._handle(ctx, args)
         caller = self._caller(ctx, handle)
-        if "cursor" in args:
+        if args.get("cursor") is not None:
             # A later page of the frame a wait returned: the same read, no wake confirmed, nothing waited for.
             return ok(await self._inbox_next_page("a2a_wait", handle, caller, args["cursor"]))
         await self._confirmed(handle)
@@ -982,7 +1017,7 @@ class McpTools:
         caller = self._caller(ctx, handle)
         task_id = args["task_id"]
         state = {"task_id": task_id}
-        if "cursor" in args:
+        if args.get("cursor") is not None:
             # A later page of the result of a cancel that already happened: a plain read, never a second cancel.
             cursor = self._cursor("a2a_cancel", handle, args["cursor"])
             if cursor.state != state:

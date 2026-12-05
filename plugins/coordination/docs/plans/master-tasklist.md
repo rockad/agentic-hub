@@ -394,7 +394,7 @@ Tick a box when it is done and say so in the commit that changes it. Items marke
 
 ### 4.2 S1: now running
 
-**State on 2026-12-01 (coordination 0.2.10 live).**
+**State on 2026-12-05 (coordination 0.2.12 live; 0.2.10 on 2026-12-01).**
 
 - [x] AW1 to AW4 (agy idle wake, Z23) merged as PR #128 (`ccbb9a4`, head `98d69b3`, 2026-11-29); review history in section 1; the last Opus wording minors are applied in this docs commit
 - [x] Decisions recorded in master-plan 12.3: Z24 (opt-in background listener, precondition met), Z25 (sender update counter, no wake), Z26 (cognitive-engine merge ruling)
@@ -418,10 +418,10 @@ Tick a box when it is done and say so in the commit that changes it. Items marke
 - [x] Z37 [closed / superseded by PR #142]: local-harness request origin split / woken-session proceeds notice handled.
 - [ ] Docs audit follow-ups (the N4 audit, `0d7b3e2`): a removal date or a reworded promise for the one-release key fallbacks (`api-key`, the `mcp_config.json` token) that the doctor and README still call "for one release"; a section on running the tests in `docs/DEVELOPING.md` (scope to decide); the G5b GUI-launched Claude test and the agy `plugin validate --strict` re-run as tasklist items; the S1-GATE plan wording for the dump sidecar (Z29: `dump once`)
 - [ ] Before any S2 exposure: B13 (one error shape for unknown card, no session, not yours and not found, for remote-peer callers) with Phase 3A (S2-LISTEN and the guess counter); also from the S1-DOC findings: state of the S1-DOC findings on 2026-11-29 [verified by running `a2a-coord expose check` read-only and reading `docker-compose.yml`]: the expose check is real (PR #127, an itemised PASS, FAIL and MANUAL report; at stage s1 it fails the https public URL, the rate limits and guess counter, and the 8121 loopback listener, as expected), `A2A_KEY_PEPPER` is passed through compose (optional), and the dump age shows in `a2a-coord status` and in the check (`backup_dump_fresh`); still open: no 8121 listener and no guess counter (Phase 3A)
-- [ ] S1-GATE: the user's live checks with Claude Code and agy, with the field-test ledger as evidence; Opus final verification (section 4.8 lists the agy items)
-- [ ] `a2a-wake` zero-idle-burn blocker & clarified Option A plan (`~/.agents/custom/plans/a2a-wake-zero-idle-burn-plan.md`); implementation paused until weekly quota reset.
+- [ ] S1-GATE: the user's live checks with Claude Code, with the field-test ledger as evidence; Opus final verification. Agy is no longer a dependency of the gate (2026-12-05: the agy quota is exhausted for several days; G1 and G2b are already `evidenced` from the field test of 2026-11-28/29); what is left is Claude-side: the G4 TTY sitting after the 0.2.12 deploy, the L8/L9 evidence file and a Claude Code restart. The agy-only checks stay in section 4.8 as follow-ups.
+- [x] `a2a-wake` zero-idle-burn fix merged as PR #153 (`68bcb08`, plugin `0.2.11`, 2026-12-05) and deployed: the skill arms only the listener (no `schedule` heartbeat, `/compact` suggested before arming), `a2a-agy-listen` has no timer by default and ends silently after 7 days at most; the open question whether a silent finish resumes the agy session is item 9 of section 4.8.
 
-**S1 Security Suite & Fix Queue PRs (Merged & Deployed through 0.2.10):**
+**S1 Security Suite & Fix Queue PRs (Merged & Deployed through 0.2.12):**
 
 - [x] **PR #141** (`2f119ca`, plugin `0.2.5`): S1-SEC M1 (re-hold remote follow-up after release).
 - [x] **PR #140** (`bc8c221`, tests only): PG/BKP dump/restore and Z6 atomic exit tests.
@@ -433,9 +433,10 @@ Tick a box when it is done and say so in the commit that changes it. Items marke
 
 **2026-12-01 & 2026-12-02 PR Rollups & User Decisions:**
 - [x] **PR #150** (`8c59811`, 2026-12-02): Standalone `remote-peer` test peer (`tools/coordination/remote_peer.py`) and SP5 load drivers (`tools/coordination/sp5/`) merged.
-- [x] **PR #151** (`307949c`, 2026-12-02): Revoked card-grant refusal across `get_task`, `cancel_task`, `send_message` follow-ups, `list_tasks`, and push-config ops (shipped `src/` changes on `main` awaiting next version bump/deploy).
+- [x] **PR #151** (`307949c`, 2026-12-02): Revoked card-grant refusal across `get_task`, `cancel_task`, `send_message` follow-ups, `list_tasks`, and push-config ops (shipped with the 0.2.11 deploy).
 - [x] **PR #149** (`3c08189`, 2026-12-02): Keeps oversized data-part tasks in the 64 KiB frame, propagates `truncated: true` across all part kinds, and adds `cap_notice()` warnings.
-- [ ] Issue #144 Option B clarify decisions & spec drafted at `~/.agents/custom/plans/144-multiframe-paging-spec.md` (implementation paused to preserve >=40% weekly quota).
+- [x] **PR #153** (`68bcb08`, 2026-12-05, plugin `0.2.11`): a2a-wake zero idle burn (see the S1 list above).
+- [x] **PR #154** (`7839ea6`, 2026-12-05, plugin `0.2.12`): issue #144 closed. An oversized result is served in pages under the 64 KiB cap instead of cut; the MCP tools `a2a_inbox`, `a2a_get`, `a2a_wait` and `a2a_cancel` take `cursor` and return `nextCursor` (signed, bound to the session and the tool, readable but not secret); the pages a reviewer saw are recorded in `Task.metadata.coord` and `review release` is refused (server and CLI) until every page of the current hold was served; a RE-HELD follow-up or a release wipes the record; one call examines at most 4 MiB and 1024 parts, anything beyond is named in the frame and blocks the release of a held task (`deny` still works); JSON nested deeper than 16 levels, or keys that collide after cleaning, count as unviewable. Opus security review: MERGE after three rounds (7 minors and 8 nits, then 2 minors and 2 nits, all fixed). "Viewed" means served over the admin socket, not seen by a human. Open nit (unreachable today): the re-size path samples the cursor expiry with fewer digits than a real one. Deployed 2026-12-05 (dump, image rebuilt, only the coordination container recreated, server and plugin 0.2.12).
 - (a) Revoked card-grant policy: refuse `a2a_get`/`a2a_cancel`, re-request, and if denied remove.
 - (b) Issue #144 handling: refuse and split if size over 64 KiB cap (`/clarify` round if needed).
 - (c) Old test Claude background jobs (`65c0cdf3`, `7911ed87`, `95067a86`, `ce5c7ce4`, `a2b1e9c0`, `e63b3ffe`) cleaned up.

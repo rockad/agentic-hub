@@ -24,6 +24,15 @@ def clean_block(value: object) -> str:
     return strip_controls(str(value))
 
 
+def _body(out: TextIO, text: str) -> None:
+    """Print peer-derived text with `| ` in front of EVERY line. A line that starts any other way was written by the
+    CLI, so a peer cannot make its text look like the footer (`--- end of untrusted data ---`, `page 3 of 3`,
+    `Every page was viewed.`): whatever it writes, the line starts with `| `. (Cleaning strips every control
+    character but the line feed, so a line feed is the only way to start a new line.)"""
+    for line in text.split("\n"):
+        print(f"| {line}", file=out)
+
+
 def ts(value: str | None) -> str:
     """`2026-11-16T09:30:00+00:00` as `2026-11-16 09:30Z`; `-` for none."""
     if not value:
@@ -206,7 +215,6 @@ def review_show(out: TextIO, result: dict[str, Any]) -> None:
     page = max(1, _count(result.get("page")))
     released = int(result.get("already_released") or 0)
     show_all = bool(result.get("all"))
-    released_ids = result.get("released_message_ids")  # a page of `--all` does not start at the first message
     decision_pages = max(1, _count(result.get("review_pages")))
     viewed = _viewed(result, decision_pages)
     if total > 1:
@@ -229,7 +237,10 @@ def review_show(out: TextIO, result: dict[str, Any]) -> None:
         print(f"  ({line})", file=out)
     for task in frame.get("tasks", []):
         for number, message in enumerate(task.get("messages", [])):
-            is_released = clean(message.get("message_id", "")) in released_ids if isinstance(released_ids, list) else number < released
+            # The server marks each message of an `--all` frame by its position in the history (`released_earlier`).
+            # Never by comparing the ids shown: they are cleaned, so two ids that differ only in characters the
+            # cleaning strips would look equal, and a peer could make a NEW message look released.
+            is_released = bool(message.get("released_earlier")) if "released_earlier" in message else number < released
             marker = " [released earlier]" if show_all and is_released else ""
             print("", file=out)
             print(f"--- message {clean(message.get('message_id', ''))} ({clean(message.get('role', ''))}){marker} ---", file=out)
@@ -237,16 +248,16 @@ def review_show(out: TextIO, result: dict[str, Any]) -> None:
                 kind = part.get("type")
                 if kind == "text" and "text" in part:
                     if "part_chunk" in part:  # a long text part, split over pages: keep the pieces apart
-                        print(f"[text piece {_count(part.get('part_chunk'))} of {_count(part.get('part_chunks'))}]", file=out)
-                    print(clean_block(part["text"]), file=out)
+                        _body(out, f"[text piece {_count(part.get('part_chunk'))} of {_count(part.get('part_chunks'))}]")
+                    _body(out, clean_block(part["text"]))
                 elif kind == "data" and "data" in part:
-                    print(f"[data part] {clean_block(part['data'])}", file=out)
+                    _body(out, f"[data part] {clean_block(part['data'])}")
                 elif part.get("omitted"):
-                    print(f"[{clean(kind)} part not shown: {clean(part.get('media_type', ''))}, {part.get('size', '?')} bytes]", file=out)
+                    _body(out, f"[{clean(kind)} part not shown: {clean(part.get('media_type', ''))}, {part.get('size', '?')} bytes]")
                 elif kind == "url":
-                    print(f"[url, not fetched] {clean(part.get('url', ''))}", file=out)
+                    _body(out, f"[url, not fetched] {clean(part.get('url', ''))}")
                 else:
-                    print(f"[{clean(kind)} part]", file=out)
+                    _body(out, f"[{clean(kind)} part]")
     print("", file=out)
     print("--- end of untrusted data ---", file=out)
     if total > 1:

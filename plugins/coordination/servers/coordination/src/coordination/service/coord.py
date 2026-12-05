@@ -14,6 +14,11 @@ Stored in the task (`Task.metadata.coord`):
 - `reason`: constant code once rejected (spec 5.3 table)
 - `createdAt`: ISO 8601 in UTC with a `Z` suffix (`iso_z`)
 - `unread`: unread follow-up messages for the recipient (spec 6.4)
+- `reviewed`: how many messages the last human release covered (set by `release_hold`)
+- `reviewView`: while a task is held, which pages of its unreviewed content a reviewer was shown (#144):
+  `{"historyLen", "totalPages", "pages": [...]}`. Written only by `record_review_page`, wiped by a release and by a
+  RE-HELD follow-up, never shown to a caller (`CoordinationService._view`). A `Struct` round trip turns its
+  integers into floats, so it is read back only through `review_view_pages`, which validates every number.
 
 Computed when a task is shown (`CoordinationService` views): `delivery`, `recipientListening`,
 `expiresAt`, `orphaned`. Keys are camelCase like the A2A protocol fields (decision Z16). They are never stored, so they cannot go stale.
@@ -95,3 +100,33 @@ def client_coord_to(*metadata_sources: Mapping[str, Any] | None) -> str | None:
         if isinstance(block, Mapping) and "to" in block:
             return block["to"]  # type: ignore[no-any-return]
     return None
+
+
+def _whole(value: Any) -> int | None:
+    """`value` as an int when it is a finite whole number (a `Struct` returns floats), else None. A bool is not one."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    try:
+        return int(value) if value == int(value) else None
+    except (ValueError, OverflowError):  # NaN or infinity
+        return None
+
+
+def review_view_pages(task: pb.Task, history_len: int, total_pages: int) -> frozenset[int]:
+    """The pages of the current hold that a reviewer was shown: the recorded set when it is a genuine record for
+    exactly `history_len` messages and `total_pages` pages, else EMPTY. Anything damaged or stale (a page outside
+    1..`total_pages`, a number that is not whole, another history length or page count, a metadata block that
+    does not serialise) is no view at all, so a damaged record can make a reviewer look again, never less."""
+    try:
+        block = coord_get(task).get("reviewView")
+    except (ValueError, OverflowError):
+        return frozenset()
+    if not isinstance(block, dict) or _whole(block.get("historyLen")) != history_len or _whole(block.get("totalPages")) != total_pages:
+        return frozenset()
+    raw = block.get("pages")
+    if not isinstance(raw, list):
+        return frozenset()
+    pages = [_whole(p) for p in raw]
+    if any(p is None or not 1 <= p <= total_pages for p in pages):
+        return frozenset()
+    return frozenset(p for p in pages if p is not None)

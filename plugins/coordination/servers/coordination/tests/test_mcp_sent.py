@@ -62,7 +62,7 @@ def test_the_tool_set_is_closed_and_inbox_gains_only_the_sent_argument(env):
         "a2a_send", "a2a_respond", "a2a_cancel",
     }  # fmt: skip
     props = tools["a2a_inbox"]["inputSchema"]["properties"]
-    assert set(props) == {"limit", "include_followups", "sent", "handle"}
+    assert set(props) == {"limit", "include_followups", "sent", "handle", "cursor"}  # + cursor (#144)
     assert props["sent"]["type"] == "boolean" and props["sent"]["default"] is False
     assert tools["a2a_inbox"]["annotations"]["readOnlyHint"] is True
     assert "sent=true" in tools["a2a_inbox"]["description"]

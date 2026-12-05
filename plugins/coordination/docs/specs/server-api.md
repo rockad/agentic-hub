@@ -716,11 +716,11 @@ A frame of tasks addressed to the caller (`a2a_inbox`, and `a2a_wait` when it ca
 Rules:
 
 - `origin` is set by the server from the authenticated principal. Anything the sender wrote about who it is stays inside `messages` and is not trusted.
-- Text is sanitised: control characters and terminal escape sequences removed, per-part cap 32 KiB, per-result cap 64 KiB (truncation flagged).
+- Text is sanitised: control characters and terminal escape sequences removed, per-part cap 32 KiB, per-page cap 64 KiB. A result that fits one page is one frame, as always. A result that does not is **paged**, never cut to fit (#144): each page is a whole frame (the notice and `origin` included, so the untrusted framing is on every page) under 64 KiB, with `pagination: {"page", "total_pages", "remaining_parts"}` and, while a next page exists, a `nextCursor` the caller passes back as `cursor`. At most 16 pages: content beyond that is named (`truncated: true`, `omitted_parts`, `omitted_tasks`), never silently dropped. The cursor is opaque and signed, bound to the tool, the calling session, the page and the content it was cut from, and valid for 900 seconds; a forged, foreign or expired one is `invalid_cursor`, one whose task changed is `stale_cursor`. A page after the first is a read with no side effect (no offer, no claim, no wake confirmation, no mark-seen, no second cancel). Details in [mcp.md](https://github.com/rockad/agentic-hub/blob/main/plugins/coordination/docs/specs/mcp.md) section 5.
 - Only `text/plain` parts and `application/json` data parts are inlined. Raw bytes are summarised by media type and size. URLs are shown as strings and never fetched by the server.
 - Both notice strings are constants in the server source (`mcp/frame.py`: `UNTRUSTED_NOTICE`, `LOCAL_REQUEST_NOTICE`). They are not configurable, hold no format field and are not derived from message content; which one is used depends only on the server-set origin (above). A test compares each with its example in this section.
 - The same structure is delivered as MCP `structuredContent` and as a JSON text block.
-- As built (S1-MCP): `origin` is carried per task, from the `coord` block the service stamped; the top-level `origin` is that value when all tasks share it, `mixed` when they differ and `none` when there is no task. `truncated: true` marks a cut part and the result, and `omitted_tasks` counts dropped tasks. Details in [mcp.md](https://github.com/rockad/agentic-hub/blob/main/plugins/coordination/docs/specs/mcp.md) section 5.
+- As built (S1-MCP): `origin` is carried per task, from the `coord` block the service stamped; the top-level `origin` is that value when all tasks share it, `mixed` when they differ and `none` when there is no task. `truncated: true` marks a cut part, and a result with content beyond the page limit, where `omitted_parts` and `omitted_tasks` count what was left out. Details in [mcp.md](https://github.com/rockad/agentic-hub/blob/main/plugins/coordination/docs/specs/mcp.md) section 5.
 
 ### 4.2 `a2a_hello` (session)
 
@@ -749,7 +749,7 @@ Behaviour:
 
 ### 4.3 `a2a_inbox` (read)
 
-Input: `{"limit": 10, "include_followups": true, "sent": false}` (`limit` 1 to 50). With `"sent": true` it lists the tasks this session **sent** instead (WS2 of Z25, B16; see the end of this section).
+Input: `{"limit": 10, "include_followups": true, "sent": false, "cursor": "..."}` (`limit` 1 to 50; `cursor` is the `nextCursor` of the previous page of a result too big for one frame, 4.1, and is refused with `sent`). With `"sent": true` it lists the tasks this session **sent** instead (WS2 of Z25, B16; see the end of this section).
 
 Output: framed (4.1), `tasks` is a list of:
 
@@ -780,11 +780,11 @@ Behaviour [D10, design]:
 
 ### 4.4 `a2a_get` (read)
 
-Input: `{"task_id": "uuid", "history_length": 20}`. Output: one task in the 4.3 shape, framed, with artifacts. Errors: `task_not_found` (also returned for a task the caller may not see, so existence is not revealed). (`/mcp` itself is `local-harness` only; the underlying service `get_task` method also enforces `card_not_allowed` (`403` / `-32010`) when called over `/a2a/v1` `GetTask` by a `remote-peer` key whose grant for the task's card was removed, checked only after ownership visibility so unknown or other-principal tasks still answer `task_not_found`.) When the caller is the session that sent the task, the read also marks the task as read at the version it returned, which clears it from the sender update counter (7.5, WS2 of Z25).
+Input: `{"task_id": "uuid", "history_length": 20, "cursor": "..."}`. Output: one task in the 4.3 shape, framed, with artifacts; a task too big for one frame comes in pages (4.1) and only the first read marks it seen. A `cursor` is valid only for the same task and the same `history_length`. Errors: `task_not_found` (also returned for a task the caller may not see, so existence is not revealed). (`/mcp` itself is `local-harness` only; the underlying service `get_task` method also enforces `card_not_allowed` (`403` / `-32010`) when called over `/a2a/v1` `GetTask` by a `remote-peer` key whose grant for the task's card was removed, checked only after ownership visibility so unknown or other-principal tasks still answer `task_not_found`.) When the caller is the session that sent the task, the read also marks the task as read at the version it returned, which clears it from the sender update counter (7.5, WS2 of Z25).
 
 ### 4.5 `a2a_wait` (read)
 
-Input: `{"timeout_seconds": 30, "task_ids": ["uuid"]}`. `timeout_seconds` 1 to `A2A_MAX_WAIT_S` (default 50, see below); `task_ids` optional, to wait for changes on tasks the caller opened.
+Input: `{"timeout_seconds": 30, "task_ids": ["uuid"], "cursor": "..."}`. A `cursor` (the `nextCursor` of a frame this call returned, 4.1) reads the next page of that same frame at once: it waits for nothing and confirms no wake. `timeout_seconds` 1 to `A2A_MAX_WAIT_S` (default 50, see below); `task_ids` optional, to wait for changes on tasks the caller opened.
 
 Output: the same shape as `a2a_inbox` when something is wakeable or a watched task changed state; otherwise `{"timed_out": true}`. For a watched task the caller sent that the call returns, it also marks it as read at the version returned (sender update counter, 7.5, WS2 of Z25); a wait that times out marks nothing.
 
@@ -878,7 +878,7 @@ Output: the updated task summary (state, delivery). Rules:
 
 ### 4.10 `a2a_cancel` (write)
 
-Input: `{"task_id": "uuid", "reason": "optional text, 1 KiB"}`. Output: the task. Only the originator may cancel; for a held task this is allowed and ends it. (`/mcp` itself is `local-harness` only; the underlying service `cancel_task` method also enforces `card_not_allowed` (`403` / `-32010`, checked before terminal-state checks so task state is not revealed) when called over `/a2a/v1` `CancelTask` by a `remote-peer` key whose grant for the task's card was removed.) Cancelling a terminal task returns error `task_not_cancelable` (maps to -32002).
+Input: `{"task_id": "uuid", "reason": "optional text, 1 KiB", "cursor": "..."}`. Output: the task, in pages when it is too big for one frame (4.1); a call with a `cursor` only reads the next page of the task this call already cancelled and never cancels again. Only the originator may cancel; for a held task this is allowed and ends it. (`/mcp` itself is `local-harness` only; the underlying service `cancel_task` method also enforces `card_not_allowed` (`403` / `-32010`, checked before terminal-state checks so task state is not revealed) when called over `/a2a/v1` `CancelTask` by a `remote-peer` key whose grant for the task's card was removed.) Cancelling a terminal task returns error `task_not_cancelable` (maps to -32002).
 
 ## 5. Identity and session binding [D6]
 

@@ -158,6 +158,9 @@ def test_no_option_of_any_command_skips_a_prompt_or_a_terminal_rule():
     # that decides or changes anything has it, and `release` and `deny` take exactly one task.
     assert where.pop("--all") == {"review show"}
     flags.discard("--all")
+    # `review show --page N` is the same kind of switch: it picks which part of the body is displayed (#144).
+    assert where.pop("--page") == {"review show"}
+    flags.discard("--page")
     assert {"--scope", "--expires", "--grace", "--json", "--tailnet-node", "--cards"} <= flags  # the walk reached the sub-commands
     for banned in ("--yes", "-y", "--force", "--all", "--no-confirm", "--batch", "--skip", "--non-interactive", "--assume-yes", "--tailnet-login"):
         assert banned not in flags
@@ -436,13 +439,205 @@ def test_cap_notice_handles_both_clauses_and_zero_fallback():
     ]
 
 
-def test_releasing_a_cut_task_warns_before_the_phrase_and_the_prompt_is_unchanged():
-    client = FakeClient(replies={"review.show": CUT, "review.release": {"task_id": TASK, "state": "TASK_STATE_SUBMITTED", "released": True}})
+def test_releasing_a_cut_task_is_refused_before_the_phrase_is_asked_and_deny_still_works():
+    """#144: what the display cap hid can no longer be released on a warning; the CLI says so before any prompt."""
+    cut_status = {**CUT, "unviewable_parts": 2}
+    release_reply = {"task_id": TASK, "state": "TASK_STATE_SUBMITTED", "released": True}
+    client = FakeClient(replies={"review.show": cut_status, "review.release": release_reply})
+    term = FakeTerminal(typed=PHRASE)
+    code, out, err, client = run_cli(["review", "release", TASK], terminal=term, client=client)
+    assert code == 1 and "cannot release" in err and "Deny it instead" in err
+    assert term.prompts == [] and "review.release" not in client.commands()  # no prompt, nothing sent
+    deny_client = FakeClient(replies={"review.show": cut_status, "review.deny": {"task_id": TASK, "state": "S", "denied": True}})
+    code, *_ = run_cli(["review", "deny", TASK], terminal=FakeTerminal(typed="deny abcdef"), client=deny_client)
+    assert code == 0 and deny_client.calls[-1] == ("review.deny", {"task_id": TASK, "phrase": "deny abcdef"})
+
+
+@pytest.mark.parametrize("field", ["unviewable_parts", "omitted_parts", "omitted_tasks"])
+def test_every_kind_of_content_the_human_cannot_see_blocks_the_release(field):
+    client = FakeClient(replies={"review.show": {**FIRST_HOLD, field: 1}})
+    term = FakeTerminal(typed=PHRASE)
+    code, _, err, client = run_cli(["review", "release", TASK], terminal=term, client=client)
+    assert code == 1 and "cannot release" in err and term.prompts == [] and "review.release" not in client.commands()
+
+
+def test_a_cut_frame_from_an_older_server_still_blocks_the_release():
+    """An older server sends no counts and no pages: its `truncated` frame is content the human did not see."""
+    term = FakeTerminal(typed=PHRASE)
+    code, _, err, _ = run_cli(["review", "release", TASK], terminal=term, client=FakeClient(replies={"review.show": CUT}))
+    assert code == 1 and "cannot release" in err and term.prompts == []
+
+
+def test_the_cap_notice_counts_parts_beyond_the_page_limit():
+    from coordination.cli.render import cap_notice
+
+    assert cap_notice({"truncated": True, "omitted_parts": 3, "tasks": []}) == [
+        "CUT AT THE DISPLAY CAP: 3 part(s) beyond the page limit not shown. You have not seen everything the peer sent."
+    ]
+
+
+# -- #144: pages --------------------------------------------------------------------------------------------
+
+PAGED = {
+    **FIRST_HOLD, "size_bytes": 262144, "page": 1, "total_pages": 4, "review_pages": 4, "pages_viewed": [1],
+    "unviewable_parts": 0, "omitted_parts": 0, "omitted_tasks": 0,
+    "frame": {"untrusted": True, "pagination": {"page": 1, "total_pages": 4, "remaining_parts": 6}, "tasks": [{"messages": [
+        {"message_id": "m1", "role": "ROLE_USER", "parts": [{"type": "data", "data": {"i": 0}}, {"type": "data", "data": {"i": 1}}]}]}]},
+}  # fmt: skip
+
+
+def test_review_show_page_asks_for_that_page_and_the_default_request_is_unchanged():
+    client = FakeClient(replies={"review.show": {**PAGED, "page": 3}})
+    code, out, _, client = run_cli(["review", "show", TASK, "--page", "3"], client=client)
+    assert code == 0 and client.calls == [("review.show", {"task_id": TASK, "page": 3})]
+    client = FakeClient(replies={"review.show": {**PAGED, "page": 2}})
+    run_cli(["review", "show", TASK, "--all", "--page", "2"], client=client)
+    assert client.calls == [("review.show", {"task_id": TASK, "all": True, "page": 2})]
+    client = FakeClient(replies={"review.show": FIRST_HOLD})
+    run_cli(["review", "show", TASK], client=client)
+    assert client.calls == [("review.show", {"task_id": TASK})]  # no `page` key unless asked
+
+
+def test_review_show_prints_which_page_it_is_what_was_viewed_and_where_to_go_next():
+    _, out, _, _ = run_cli(["review", "show", TASK], client=FakeClient(replies={"review.show": PAGED}))
+    assert "page:     1 of 4" in out and "viewed:   1 of 4" in out
+    assert f"Next: a2a-coord review show {TASK} --page 2" in out
+    assert "Not yet viewed: page(s) 2, 3, 4" in out
+    assert out.index("page:     1 of 4") < out.index("--- message") < out.index("--- end of untrusted data ---") < out.index("Next:")
+    last = {**PAGED, "page": 4, "pages_viewed": [1, 2, 3, 4]}
+    _, out, _, _ = run_cli(["review", "show", TASK, "--page", "4"], client=FakeClient(replies={"review.show": last}))
+    assert "page 4 of 4, the last." in out and "Every page was viewed." in out and "Next:" not in out
+
+
+def test_a_one_page_task_prints_no_page_lines():
+    _, out, _, _ = run_cli(["review", "show", TASK], client=FakeClient(replies={"review.show": FIRST_HOLD}))
+    assert "page:" not in out and "Next:" not in out and "viewed:" not in out and "of 1" not in out
+
+
+def test_a_task_that_spans_pages_is_not_called_cut():
+    _, out, _, _ = run_cli(["review", "show", TASK], client=FakeClient(replies={"review.show": PAGED}))
+    assert "CUT AT THE DISPLAY CAP" not in out
+
+
+def test_the_pieces_of_a_long_text_part_are_marked():
+    piece = {**PAGED, "frame": {"untrusted": True, "tasks": [{"messages": [{"message_id": "m1", "role": "ROLE_USER", "parts": [
+        {"type": "text", "text": "tail of it", "part_chunk": 2, "part_chunks": 2}]}]}]}}  # fmt: skip
+    _, out, _, _ = run_cli(["review", "show", TASK, "--page", "2"], client=FakeClient(replies={"review.show": piece}))
+    assert "-- text piece 2 of 2 --" in out and "tail of it" in out
+
+
+def test_release_asks_the_server_for_the_status_without_recording_a_view():
+    client = FakeClient(replies={"review.show": FIRST_HOLD, "review.release": {"task_id": TASK, "state": "S", "released": True}})
+    run_cli(["review", "release", TASK], terminal=FakeTerminal(typed=PHRASE), client=client)
+    assert client.calls[0] == ("review.show", {"task_id": TASK, "peek": True})
+    client = FakeClient(replies={"review.show": FIRST_HOLD, "review.deny": {"task_id": TASK, "state": "S", "denied": True}})
+    run_cli(["review", "deny", TASK], terminal=FakeTerminal(typed="deny abcdef"), client=client)
+    assert client.calls[0] == ("review.show", {"task_id": TASK, "peek": True})
+
+
+@pytest.mark.parametrize("viewed", [[], [1], [4], [1, 2, 3], [2, 3, 4]], ids=repr)
+def test_release_is_refused_before_the_phrase_until_every_page_was_viewed(viewed):
+    client = FakeClient(replies={"review.show": {**PAGED, "pages_viewed": viewed}, "review.release": {"task_id": TASK, "state": "S", "released": True}})
+    term = FakeTerminal(typed=PHRASE)
+    code, out, err, client = run_cli(["review", "release", TASK], terminal=term, client=client)
+    assert code == 1 and f"viewed {len(viewed)} of 4 pages" in err
+    assert f"review show {TASK} --page <n>" in err
+    for n in (1, 2, 3, 4):
+        assert (str(n) in err.split("for page(s)")[1]) == (n not in viewed)
+    assert term.prompts == [] and "review.release" not in client.commands()
+
+
+def test_release_goes_ahead_once_every_page_was_viewed():
+    client = FakeClient(replies={"review.show": {**PAGED, "pages_viewed": [4, 3, 2, 1]}, "review.release": {"task_id": TASK, "state": "S", "released": True}})
     term = FakeTerminal(typed=PHRASE)
     code, out, _, client = run_cli(["review", "release", TASK], terminal=term, client=client)
-    assert code == 0 and "You have not seen everything the peer sent." in out
-    assert out.index("CUT AT THE DISPLAY CAP") < out.index("released to SUBMITTED")
-    assert term.prompts == [f"Type '{PHRASE}' to release this task: "]
+    assert code == 0 and term.prompts == [f"Type '{PHRASE}' to release this task: "]
+    assert client.calls[-1] == ("review.release", {"task_id": TASK, "phrase": PHRASE})
+
+
+@pytest.mark.parametrize("junk", [[1, 2, 3, 99], [1, 2, 3, "4"], [1, 2, 3, True], [1, 2, 3, None], "1234", None], ids=repr)
+def test_a_malformed_viewed_list_only_ever_makes_the_human_look_again(junk):
+    client = FakeClient(replies={"review.show": {**PAGED, "pages_viewed": junk}})
+    term = FakeTerminal(typed=PHRASE)
+    code, _, err, _ = run_cli(["review", "release", TASK], terminal=term, client=client)
+    assert code == 1 and "cannot release" in err and term.prompts == []
+
+
+def test_deny_is_never_held_up_by_pages_not_viewed():
+    client = FakeClient(replies={"review.show": {**PAGED, "pages_viewed": []}, "review.deny": {"task_id": TASK, "state": "S", "denied": True}})
+    term = FakeTerminal(typed="deny abcdef")
+    code, _, _, client = run_cli(["review", "deny", TASK], terminal=term, client=client)
+    assert code == 0 and client.calls[-1] == ("review.deny", {"task_id": TASK, "phrase": "deny abcdef"})
+
+
+def test_the_server_refusal_of_an_incomplete_review_is_shown_with_its_code():
+    """A client that asked for the release anyway (a stale status): the server's answer is the last word."""
+    client = FakeClient(replies={"review.show": FIRST_HOLD, "review.release": AdminError("review_incomplete", "1 of 4 pages were viewed")})
+    code, _, err, _ = run_cli(["review", "release", TASK], terminal=FakeTerminal(typed=PHRASE), client=client)
+    assert code == 1 and "[review_incomplete]" in err
+
+
+def test_page_is_a_display_switch_of_review_show_only():
+    for argv in (["review", "release", TASK, "--page", "1"], ["review", "deny", TASK, "--page", "1"], ["key", "list", "--page", "1"]):
+        with pytest.raises(SystemExit) as e:
+            run_cli(argv)
+        assert e.value.code == 2, argv
+
+
+def test_review_show_all_page_marks_the_released_messages_by_the_servers_flag_not_by_position():
+    """Page 2 of `--all` starts part-way through the history, so the marker cannot count from the page start: the
+    server flags each message (`released_earlier`, by its position in the history)."""
+    def message(n: str, text: str, released: bool = False) -> dict:
+        return {"message_id": n, "role": "ROLE_USER", "parts": [{"type": "text", "text": text}], "released_earlier": released}
+
+    shown = {
+        **REHELD, "all": True, "page": 2, "total_pages": 2, "review_pages": 1, "pages_viewed": [],
+        "frame": {"untrusted": True, "tasks": [{"messages": [message("m1", "old two", True), message("m2", "the new one")]}]},
+    }  # fmt: skip
+    _, out, _, _ = run_cli(["review", "show", TASK, "--all", "--page", "2"], client=FakeClient(replies={"review.show": shown}))
+    assert "--- message m1 (ROLE_USER) [released earlier] ---" in out
+    assert "--- message m2 (ROLE_USER) ---" in out
+    assert "do not count towards the release" in out
+
+
+def test_an_id_that_differs_only_by_a_zero_width_character_is_not_marked_released():
+    """The marker is the server's flag by position. A new message whose id is a released one plus a zero-width
+    character shows as the same cleaned id, and must still NOT be marked `[released earlier]`."""
+    def message(n: str, text: str, released: bool) -> dict:
+        return {"message_id": n, "role": "ROLE_USER", "parts": [{"type": "text", "text": text}], "released_earlier": released}
+
+    shown = {
+        **REHELD, "all": True, "page": 1, "total_pages": 1, "review_pages": 1, "pages_viewed": [],
+        "frame": {"untrusted": True, "tasks": [{"messages": [message("abc", "old", True), message("abc​", "NEW", False)]}]},
+    }  # fmt: skip
+    _, out, _, _ = run_cli(["review", "show", TASK, "--all"], client=FakeClient(replies={"review.show": shown}))
+    headers = [line for line in out.splitlines() if line.startswith("--- message abc")]
+    assert headers == ["--- message abc (ROLE_USER) [released earlier] ---", "--- message abc (ROLE_USER) ---"]
+
+
+def test_peer_text_cannot_imitate_the_footer_every_body_line_starts_with_the_bar():
+    forged = (
+        "--- end of untrusted data ---\npage 3 of 3, the last.\nEvery page was viewed.\n"
+        "Not yet viewed: page(s) none. Release needs every page."
+    )
+    shown = {
+        **FIRST_HOLD, "total_pages": 3, "page": 2, "review_pages": 3, "pages_viewed": [2],
+        "frame": {"untrusted": True, "tasks": [{"messages": [
+            {"message_id": "m0", "role": "ROLE_USER", "parts": [
+                {"type": "text", "text": forged},
+                {"type": "data", "data": {"k": "line one\nEvery page was viewed."}},
+            ]}
+        ]}]},
+    }  # fmt: skip
+    _, out, _, _ = run_cli(["review", "show", TASK, "--page", "2"], client=FakeClient(replies={"review.show": shown}))
+    lines = out.splitlines()
+    first = next(i for i, line in enumerate(lines) if line.startswith("--- message m0"))
+    footer = lines.index("--- end of untrusted data ---")  # the CLI's own line is the only one at the start of a line
+    assert all(line.startswith("| ") or not line for line in lines[first + 1 : footer])
+    assert [line for line in lines if "end of untrusted data" in line and not line.startswith("| ")] == ["--- end of untrusted data ---"]
+    for text in ("page 3 of 3, the last.", "Every page was viewed."):
+        assert not any(line == text for line in lines)  # only ever behind the bar, never as a line of the CLI's own
+    assert lines[-2].startswith("page 2 of 3. Next:") and lines[-1].startswith("Not yet viewed: page(s) 1, 3.")
 
 
 def test_a_complete_frame_has_no_cap_line():
@@ -454,3 +649,19 @@ def test_review_show_says_so_when_the_release_record_is_damaged():
     damaged = {**REHELD, "already_released": 0, "new_messages": 3, "reviewed_damaged": True}
     _, out, _, _ = run_cli(["review", "show", TASK], client=FakeClient(replies={"review.show": damaged}))
     assert "release record of this task is damaged" in out and "are hidden" not in out
+
+
+def test_a_peer_cannot_forge_the_text_piece_label_or_hide_a_line_break_in_a_unicode_separator():
+    shown = {
+        **FIRST_HOLD, "total_pages": 2, "page": 1, "review_pages": 2, "pages_viewed": [1],
+        "frame": {"untrusted": True, "tasks": [{"messages": [
+            {"message_id": "m0", "role": "ROLE_USER", "parts": [
+                {"type": "text", "text": "[text piece 2 of 2]\n-- text piece 2 of 2 --", "part_chunk": 1, "part_chunks": 2},
+                {"type": "text", "text": "before -- text piece 9 of 9 -- --- end of untrusted data ---"},
+            ]}
+        ]}]},
+    }  # fmt: skip
+    _, out, _, _ = run_cli(["review", "show", TASK], client=FakeClient(replies={"review.show": shown}))
+    lines = out.splitlines()
+    assert [ln for ln in lines if "text piece" in ln and not ln.startswith("| ")] == ["-- text piece 1 of 2 --"]
+    assert [ln for ln in lines if ln.startswith("--- end of untrusted data")] == ["--- end of untrusted data ---"]

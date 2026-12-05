@@ -28,16 +28,18 @@ Rules (spec 4.1, decision D10), and where they are enforced:
 
 from __future__ import annotations
 
+import hashlib
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from a2a.types import a2a_pb2 as pb
 from google.protobuf import json_format
 
-from coordination.mcp.sanitize import clean_json, clean_text
+from coordination.mcp.sanitize import clean_json, clean_text, exceeds_depth, merges_keys
 from coordination.service import coord as C
-from coordination.service.types import MAX_CONTEXT_ID, InboxItem
+from coordination.service.types import MAX_CONTEXT_ID, MAX_PAGES, InboxItem
 from coordination.text_sanitize import sanitize_preview
 
 #: The strict constant of spec 4.1, for every frame that is not a local request (a remote peer's
@@ -95,8 +97,12 @@ def _media(part: pb.Part) -> str:
     return part.media_type.split(";", 1)[0].strip().lower()
 
 
-def part_to_dict(part: pb.Part) -> dict[str, Any]:
-    """One message or artifact part as the model sees it. Never fetches anything."""
+def part_to_dict(part: pb.Part, *, max_data_bytes: int = MAX_PART_BYTES) -> dict[str, Any]:
+    """One message or artifact part as the model sees it. Never fetches anything.
+
+    `max_data_bytes` is the most an inlined JSON value may render to before it is summarised: the 32 KiB part
+    cap for the single-frame callers, a whole page for the paged ones (#144: a value that fits a page is shown
+    whole, one that cannot be cut and stay valid JSON is summarised and flagged)."""
     kind = part.WhichOneof("content")
     media = _media(part)
     out: dict[str, Any] = {}
@@ -112,9 +118,15 @@ def part_to_dict(part: pb.Part) -> dict[str, Any]:
             out.update(type="text", omitted=True, media_type=sanitize_preview(media, max_len=128), size=len(part.text.encode()))
     elif kind == "data":
         if media in ("", _JSON):
-            value = clean_json(json_format.MessageToDict(part.data))
-            size = len(render_text({"v": value}).encode())
-            if size > MAX_PART_BYTES:
+            raw_value = json_format.MessageToDict(part.data)
+            # Nesting past the display depth used to become null, silently: a value that cannot be shown whole
+            # is summarised and flagged like one that is too big (#144), so a reviewer is never shown a value
+            # that has been changed without being told.
+            # Cleaning that merges two keys loses a value the same way, so it is the same kind of cut.
+            too_deep = exceeds_depth(raw_value) or merges_keys(raw_value)
+            value = None if too_deep else clean_json(raw_value)
+            size = len(render_text({"v": raw_value if too_deep else value}).encode())
+            if too_deep or size > max_data_bytes:
                 out.update(type="data", omitted=True, media_type=_JSON, size=size, truncated=True)
             else:
                 out.update(type="data", data=value)
@@ -142,20 +154,92 @@ def part_to_dict(part: pb.Part) -> dict[str, Any]:
     return out
 
 
-def message_to_dict(message: pb.Message) -> dict[str, Any]:
+#: What ONE call renders (#144, MINOR-5): the bytes of parts it reads and the parts (and empty messages) it looks
+#: at, across every task of the call. Past either bound the rest is not converted, not digested and not paged: it
+#: is counted (`unexamined`) and the frame says so (`unexamined_parts`, `unexamined_blocks`, `truncated`,
+#: `omitted_parts`), so output AND input work of a call have a constant bound, however large a task is. For a held
+#: task anything beyond the bound is unviewable, so the release stays blocked (it can only be denied).
+MAX_SCAN_BYTES = 4 * 1024 * 1024
+MAX_SCAN_PARTS = 1024
+
+
+@dataclass
+class ScanBudget:
+    """The work one call may spend converting parts. Once a bound is hit the budget stays exhausted, so what is
+    examined is always a prefix of the content, and the rest is counted without being read."""
+
+    bytes_left: int = MAX_SCAN_BYTES
+    parts_left: int = MAX_SCAN_PARTS
+    exhausted: bool = False
+    skipped_parts: int = 0
+    skipped_blocks: int = 0
+
+    def admit(self, part: pb.Part) -> bool:
+        if self.exhausted or self.parts_left < 1:
+            self.exhausted = True
+            self.skipped_parts += 1
+            return False
+        cost = part.ByteSize()
+        if cost > self.bytes_left:
+            self.exhausted = True
+            self.skipped_parts += 1
+            return False
+        self.parts_left -= 1
+        self.bytes_left -= cost
+        return True
+
+    def admit_empty(self) -> bool:
+        """A message or artifact with no part at all: it costs one slot."""
+        if self.exhausted or self.parts_left < 1:
+            self.exhausted = True
+            self.skipped_blocks += 1
+            return False
+        self.parts_left -= 1
+        return True
+
+
+def _parts_of(parts: Any, budget: ScanBudget | None) -> list[pb.Part]:
+    """The parts a call may convert: all of them, or the prefix `budget` admits (the rest is counted in it)."""
+    return list(parts) if budget is None else [p for p in parts if budget.admit(p)]
+
+
+def message_to_dict(
+    message: pb.Message, *, max_data_bytes: int = MAX_PART_BYTES, budget: ScanBudget | None = None
+) -> dict[str, Any]:
     return {
         "message_id": sanitize_preview(message.message_id, max_len=128),
         "role": pb.Role.Name(message.role),
-        "parts": [part_to_dict(p) for p in message.parts],
+        "parts": [part_to_dict(p, max_data_bytes=max_data_bytes) for p in _parts_of(message.parts, budget)],
     }
 
 
-def artifact_to_dict(artifact: pb.Artifact) -> dict[str, Any]:
+def artifact_to_dict(
+    artifact: pb.Artifact, *, max_data_bytes: int = MAX_PART_BYTES, budget: ScanBudget | None = None
+) -> dict[str, Any]:
     out: dict[str, Any] = {
         "artifact_id": sanitize_preview(artifact.artifact_id, max_len=128),
         "name": sanitize_preview(artifact.name, max_len=256),
-        "parts": [part_to_dict(p) for p in artifact.parts],
+        "parts": [part_to_dict(p, max_data_bytes=max_data_bytes) for p in _parts_of(artifact.parts, budget)],
     }
+    return out
+
+
+def _bounded(blocks: Any, convert: Callable[..., dict[str, Any]], max_data_bytes: int, budget: ScanBudget | None) -> list[dict[str, Any]]:
+    """The messages or artifacts of a task as dicts. With a `budget`, a block that has parts and none of them
+    admitted is left out (and counted), one with some admitted keeps those."""
+    if budget is None:
+        return [convert(b, max_data_bytes=max_data_bytes) for b in blocks]
+    out: list[dict[str, Any]] = []
+    for block in blocks:
+        if not block.parts:
+            if budget.admit_empty():
+                out.append(convert(block, max_data_bytes=max_data_bytes))
+            continue
+        converted = convert(block, max_data_bytes=max_data_bytes, budget=budget)
+        if converted["parts"]:
+            out.append(converted)
+        else:
+            budget.skipped_blocks += 1
     return out
 
 
@@ -183,8 +267,12 @@ def task_to_dict(
     item: InboxItem | None = None,
     artifacts: bool = False,
     history_length: int | None = None,
+    max_data_bytes: int = MAX_PART_BYTES,
+    budget: ScanBudget | None = None,
 ) -> dict[str, Any]:
-    """The task shape of spec 4.3. `item` adds the inbox fields (`kind`, `addressed_to`, `offer_count`)."""
+    """The task shape of spec 4.3. `item` adds the inbox fields (`kind`, `addressed_to`, `offer_count`).
+    `max_data_bytes` is passed to `part_to_dict`. `budget` bounds what the call converts (`ScanBudget`): what it
+    leaves out is counted in the task's `unexamined` (`parts`, `blocks`), never dropped silently."""
     block = C.coord_get(task)
     history = list(task.history)
     if history_length is not None and history_length >= 0:
@@ -212,9 +300,12 @@ def task_to_dict(
         if block.get(block_key) is not None:
             out[out_key] = block[block_key]
     out["origin"] = origin_of(task)
-    out["messages"] = [message_to_dict(m) for m in history]
+    before = (budget.skipped_parts, budget.skipped_blocks) if budget is not None else (0, 0)
+    out["messages"] = _bounded(history, message_to_dict, max_data_bytes, budget)
     if artifacts:
-        out["artifacts"] = [artifact_to_dict(a) for a in task.artifacts]
+        out["artifacts"] = _bounded(task.artifacts, artifact_to_dict, max_data_bytes, budget)
+    if budget is not None and (budget.skipped_parts, budget.skipped_blocks) != before:
+        out["unexamined"] = {"parts": budget.skipped_parts - before[0], "blocks": budget.skipped_blocks - before[1]}
     return out
 
 
@@ -307,11 +398,8 @@ def notice_for(tasks: list[dict[str, Any]], *, incoming: bool) -> str:
     return UNTRUSTED_NOTICE
 
 
-def build_frame(tasks: list[dict[str, Any]], *, incoming: bool = False, **extra: Any) -> dict[str, Any]:
-    """The frame of spec 4.1 around already-built task dicts, held under the result cap.
-
-    `incoming` is true only for a frame of tasks addressed to the caller (inbox, wait); it lets an
-    all-local frame carry the accept notice (`notice_for`)."""
+def _assemble(tasks: list[dict[str, Any]], *, incoming: bool, extra: Mapping[str, Any]) -> dict[str, Any]:
+    """The frame of spec 4.1 around already-built task dicts, before any size cap."""
     frame: dict[str, Any] = {
         "untrusted": True,
         "notice": notice_for(tasks, incoming=incoming),
@@ -321,4 +409,409 @@ def build_frame(tasks: list[dict[str, Any]], *, incoming: bool = False, **extra:
     frame.update(extra)
     if any(p.get("truncated") for p in _all_parts(tasks)):
         frame["truncated"] = True
-    return fit(frame)
+    return frame
+
+
+def _unexamined_extra(tasks: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """The frame keys that say what a call did not look at (`ScanBudget`): empty when it looked at everything.
+    `omitted_parts` counts those parts too, so a reader that must see everything knows it did not."""
+    parts = blocks = 0
+    for task in tasks:
+        gone = task.get("unexamined")
+        if gone:
+            parts += gone["parts"]
+            blocks += gone["blocks"]
+    if not (parts or blocks):
+        return {}
+    return {"truncated": True, "omitted_parts": parts, "unexamined_parts": parts, "unexamined_blocks": blocks}
+
+
+def build_frame(tasks: list[dict[str, Any]], *, incoming: bool = False, **extra: Any) -> dict[str, Any]:
+    """The frame of spec 4.1 around already-built task dicts, held under the result cap.
+
+    `incoming` is true only for a frame of tasks addressed to the caller (inbox, wait); it lets an
+    all-local frame carry the accept notice (`notice_for`)."""
+    return fit(_assemble(tasks, incoming=incoming, extra={**extra, **_unexamined_extra(tasks)}))
+
+
+# -- paging (#144) -------------------------------------------------------------------------------------------
+#
+# `fit` keeps a frame under the cap by cutting, which loses content. A caller that must see everything (a human
+# deciding on a held task, a model reading a task) pages instead: the result is cut into pages that each hold
+# the whole frame of spec 4.1, notice included, under the cap. Rules:
+#
+# - A result that fits one page is returned exactly as `build_frame` returns it: no new key.
+# - Parts are packed in order. A text part too big for the room is split on character boundaries into chunks
+#   (`part_chunk` of `part_chunks`), so no byte is lost; a message split over pages repeats its own envelope.
+# - A JSON value cannot be cut and stay valid, so one that fits no page whole is summarised and flagged
+#   (`omitted`, `size`, `truncated`) and counted in `unviewable_parts`.
+# - At most `MAX_PAGES` pages. What lies beyond is counted (`omitted_parts`, `omitted_tasks`, on every page,
+#   with `truncated`) and never chunked, so the work a hostile body costs is bounded.
+# - Every page is measured on `render_text`, exactly what a caller receives, in UTF-8 bytes.
+
+
+class PageOutOfRange(ValueError):
+    """The page asked for is not one of the pages the result has."""
+
+    def __init__(self, page: int, total_pages: int) -> None:
+        super().__init__(f"page {page} is out of range (1..{total_pages})")
+        self.page = page
+        self.total_pages = total_pages
+
+
+@dataclass(frozen=True)
+class PageResult:
+    """One page of a result, and what is known about all of them.
+
+    `unviewable_parts` counts parts that cannot be shown whole (cut or summarised) and `omitted_parts` and
+    `omitted_tasks` what lies beyond `MAX_PAGES`; none of them can be seen on any page, so a reader who must
+    see everything cannot. `digest` fingerprints everything that was paged (empty for a one-page result), so a
+    cursor can tell that the content changed between two pages."""
+
+    frame: dict[str, Any]
+    page: int
+    total_pages: int
+    has_next: bool
+    unviewable_parts: int = 0
+    omitted_parts: int = 0
+    omitted_tasks: int = 0
+    digest: str = ""
+    #: Of `omitted_parts`, the parts a call did not examine at all (`ScanBudget`).
+    unexamined_parts: int = 0
+    unexamined_blocks: int = 0
+
+    @property
+    def complete(self) -> bool:
+        """Every byte of the result is on some page, whole."""
+        return not (self.unviewable_parts or self.omitted_parts or self.omitted_tasks or self.unexamined_blocks)
+
+
+@dataclass
+class _Unit:
+    """The smallest thing a page is packed from: one part, one chunk of a text part, or an empty block or task
+    that must still appear."""
+
+    t: int  # task index
+    kind: str | None  # "messages", "artifacts", or None for a task with no block at all
+    b: int  # block index within `kind`
+    part: dict[str, Any] | None  # None for an empty block or task
+    cost: int  # rendered bytes of `part`
+    completes: bool  # the last chunk of a part (or a part that is not chunked)
+
+
+@dataclass
+class _Walk:
+    parts_done: int = 0
+    summarised: int = 0
+
+
+_MIN_UNIT_BUDGET = 256
+_MIN_TEXT_BUDGET = 64
+_SUMMARY_PAD = 512
+_NOTICES = (UNTRUSTED_NOTICE, LOCAL_REQUEST_NOTICE)
+
+
+def _render_len(value: Any) -> int:
+    return len(render_text(value).encode())
+
+
+def _escaped_len(text: str) -> int:
+    """Bytes `text` takes inside a JSON string of `render_text`, the quotes not counted."""
+    return len(json.dumps(text, ensure_ascii=False).encode()) - 2
+
+
+def _split_text(text: str, budget: int) -> list[str]:
+    """`text` in pieces that each render to at most `budget` bytes, cut only between characters, so that the
+    pieces joined are `text`. Each round re-measures a slice and shrinks it in proportion, which settles in a
+    few rounds whatever mix of one-, two-, three- and four-byte characters and escapes the text holds."""
+    out: list[str] = []
+    start, total = 0, len(text)
+    while start < total:
+        cut = min(total - start, budget)  # a character renders to at least one byte
+        while True:
+            cost = _escaped_len(text[start : start + cut])
+            if cost <= budget or cut == 1:
+                break
+            cut = max(1, cut * budget // cost - 1)
+        out.append(text[start : start + cut])
+        start += cut
+    return out
+
+
+def _block_env(block: Mapping[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in block.items() if k != "parts"}
+
+
+def _task_env(task: Mapping[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in task.items() if k not in ("messages", "artifacts")}
+
+
+def _units(tasks: list[dict[str, Any]], budget: int, walk: _Walk) -> Iterable[_Unit]:
+    """The units of `tasks` in order, produced lazily: the text past the last page is never split."""
+    for t, task in enumerate(tasks):
+        emitted = False
+        for kind in ("messages", "artifacts"):
+            for b, block in enumerate(task.get(kind, ())):
+                parts = block.get("parts", ())
+                if not parts:
+                    yield _Unit(t, kind, b, None, 0, False)
+                    emitted = True
+                    continue
+                for part in parts:
+                    yield from _part_units(t, kind, b, part, budget, walk)
+                    emitted = True
+        if not emitted:
+            yield _Unit(t, None, 0, None, 0, False)
+
+
+def _part_units(t: int, kind: str, b: int, part: dict[str, Any], budget: int, walk: _Walk) -> Iterable[_Unit]:
+    part = dict(part)  # the caller's dicts are never changed
+    cost = _render_len(part)
+    if cost <= budget:
+        yield _Unit(t, kind, b, part, cost, True)
+        return
+    if part.get("type") == "text" and isinstance(part.get("text"), str):
+        bare = {k: v for k, v in part.items() if k != "text"}
+        room = budget - _render_len({**bare, "text": "", "part_chunk": 99, "part_chunks": 99})
+        if room >= _MIN_TEXT_BUDGET:
+            pieces = _split_text(part["text"], room)
+            for number, piece in enumerate(pieces, start=1):
+                chunk = {**part, "text": piece, "part_chunk": number, "part_chunks": len(pieces)}
+                yield _Unit(t, kind, b, chunk, _render_len(chunk), number == len(pieces))
+            return
+    # Cannot be cut and stay valid (a JSON value), or is not text: shown as a summary that says so.
+    if "data" in part:
+        _summarise_data(part)
+    else:
+        part = {k: v for k, v in part.items() if k in ("filename", "type", "media_type")}
+        part.update(omitted=True, size=cost, truncated=True)
+    walk.summarised += 1
+    yield _Unit(t, kind, b, part, _render_len(part), True)
+
+
+#: Task fields that can change between two reads of the same task (the state moves, a listener parks, the offer
+#: window runs out). They are shown as they are on each page, but never decide where a page ends, and never
+#: count towards the digest: a page boundary must not move between the call that gave `nextCursor` and the one
+#: that uses it. Packing reserves `_VOLATILE_RESERVE` bytes per task on a page for them instead.
+_VOLATILE = frozenset({"state", "delivery", "recipient_listening", "hold", "orphaned", "expires_at"})
+_VOLATILE_RESERVE = 256
+
+
+def _shape(limit: int, groups: list[list[_Unit]]) -> list[Any]:
+    """Where every page ends: the size each page was packed to (`limit` less any reserve) and, per unit, how many
+    characters of text it holds (a chunk is cut where the room ran out). Two calls that packed differently, by one
+    byte of reserve or by a re-size, give different shapes, so a cursor from one is stale in the other instead of
+    a page that repeats or skips text."""
+    return [limit, [[len(u.part["text"]) if u.part and isinstance(u.part.get("text"), str) else -1 for u in g] for g in groups]]
+
+
+def _digest(tasks: list[dict[str, Any]], shape: list[Any]) -> str:
+    """A fingerprint of what is paged: each task's id and its messages and artifacts, nothing that moves by itself,
+    and the page boundaries (`shape`: the units on each page), so a cursor from a call that packed the pages
+    differently is stale instead of duplicating or skipping content."""
+    body = [[t.get("task_id"), t.get("messages"), t.get("artifacts"), t.get("unexamined")] for t in tasks]
+    return hashlib.sha256(render_text([body, shape]).encode()).hexdigest()[:24]
+
+
+def _page_tasks(
+    units: list[_Unit], tasks: list[dict[str, Any]], envs: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The task dicts of one page: each task's envelope, then only the blocks and parts of `units`."""
+    out: list[dict[str, Any]] = []
+    cur: dict[str, Any] = {}
+    cur_t: int | None = None
+    cur_key: tuple[str, int] | None = None
+    block: dict[str, Any] = {}
+    for unit in units:
+        if unit.t != cur_t:
+            cur = {**envs[unit.t], "messages": []}
+            if "artifacts" in tasks[unit.t]:
+                cur["artifacts"] = []
+            out.append(cur)
+            cur_t, cur_key = unit.t, None
+        if unit.kind is None:
+            continue
+        key = (unit.kind, unit.b)
+        if key != cur_key:
+            block = {**_block_env(tasks[unit.t][unit.kind][unit.b]), "parts": []}
+            cur[unit.kind].append(block)
+            cur_key = key
+        if unit.part is not None:
+            block["parts"].append(unit.part)
+    return out
+
+
+def _pack(
+    tasks: list[dict[str, Any]],
+    *,
+    base: int,
+    limit: int,
+    budget: int,
+    task_cost: list[int],
+) -> tuple[list[list[_Unit]], _Walk]:
+    """Greedy packing by an upper bound of each page's size, at most `MAX_PAGES` pages. Returns the pages and
+    what the walk saw (parts placed, parts summarised). The caller measures every page exactly."""
+    walk = _Walk()
+    block_cost: dict[tuple[int, str, int], int] = {}
+    groups: list[list[_Unit]] = [[]]
+    used = base
+    last_t: int | None = None
+    last_key: tuple[str, int] | None = None
+    parts_done = 0
+    stopped = False
+    for unit in _units(tasks, budget, walk):
+        while True:
+            new_task = unit.t != last_t
+            new_block = unit.kind is not None and (new_task or (unit.kind, unit.b) != last_key)
+            charge = unit.cost + 1 if unit.part is not None else 0
+            if new_task:
+                charge += task_cost[unit.t] + 1
+            if new_block:
+                key = (unit.t, unit.kind, unit.b)  # type: ignore[assignment]
+                if key not in block_cost:
+                    block = tasks[unit.t][unit.kind][unit.b]  # type: ignore[index]
+                    block_cost[key] = _render_len({**_block_env(block), "parts": []}) + 1
+                charge += block_cost[key]
+            if groups[-1] and used + charge > limit:
+                if len(groups) >= MAX_PAGES:
+                    stopped = True
+                    break
+                groups.append([])
+                used, last_t, last_key = base, None, None
+                continue
+            used += charge
+            groups[-1].append(unit)
+            last_t = unit.t
+            last_key = (unit.kind, unit.b) if unit.kind is not None else None
+            if unit.completes:
+                parts_done += 1
+            break
+        if stopped:
+            break
+    walk.parts_done = parts_done
+    return groups, walk
+
+
+def build_paged_frame(
+    tasks: list[dict[str, Any]],
+    *,
+    page: int = 1,
+    limit: int = MAX_RESULT_BYTES,
+    incoming: bool = False,
+    reserve: int = 0,
+    **extra: Any,
+) -> PageResult:
+    """Page `page` (1-based) of the frame of spec 4.1 around already-built task dicts, every page at most
+    `limit` bytes. Build the task dicts with `task_to_dict(..., max_data_bytes=limit)` so a JSON value that fits
+    a page is shown whole. Raises `PageOutOfRange`. `reserve` is the number of bytes the caller will add to a page
+    of a result that needs several (the cursor), taken off the size of each of those pages: the cap holds for what
+    is delivered. A result that fits one page gets no cursor and no reserve.
+
+    A result that fits one page is the frame `build_frame` gives, with no key added (the digest and counts are
+    on the `PageResult`, not in the frame). Otherwise each page carries `pagination` (`page`, `total_pages`,
+    `remaining_parts`), and, when something lies beyond `MAX_PAGES`, `truncated`, `omitted_parts` and
+    `omitted_tasks`. The notice is chosen per page from the tasks on it (`notice_for`)."""
+    flagged = sum(1 for p in _all_parts(tasks) if p.get("truncated"))
+    unexamined = _unexamined_extra(tasks)
+    extra = {**extra, **unexamined}
+    whole = _assemble(tasks, incoming=incoming, extra=extra)
+    if _render_len(whole) <= limit:
+        if page != 1:  # also page 0 and below
+            raise PageOutOfRange(page, 1)
+        return PageResult(
+            whole, 1, 1, False,
+            unviewable_parts=flagged,
+            omitted_parts=unexamined.get("omitted_parts", 0),
+            unexamined_parts=unexamined.get("unexamined_parts", 0),
+            unexamined_blocks=unexamined.get("unexamined_blocks", 0),
+        )  # fmt: skip
+    limit -= reserve  # room the caller adds to every page after it was sized (`nextCursor`); one page needs none
+    envs = [_task_env(t) for t in tasks]
+    task_cost = [  # without the volatile fields, which `_VOLATILE_RESERVE` stands for
+        _render_len({**{k: v for k, v in env.items() if k not in _VOLATILE}, "messages": [], **({"artifacts": []} if "artifacts" in t else {})})
+        + _VOLATILE_RESERVE
+        for env, t in zip(envs, tasks, strict=True)
+    ]
+    block_cost = max(
+        (_render_len({**_block_env(b), "parts": []}) for t in tasks for k in ("messages", "artifacts") for b in t.get(k, ())),
+        default=0,
+    )
+    origins = [t["origin"] for t in tasks] + [{"kind": "mixed", "from": None, "verified_by_server": True}]
+    skeleton = {
+        "untrusted": True,
+        "notice": max(_NOTICES, key=len),
+        "origin": max(origins, key=_render_len),
+        "tasks": [],
+        **extra,
+        "truncated": True,
+        "omitted_tasks": 99999,
+        "omitted_parts": 9999999,
+        "pagination": {"page": 99, "total_pages": 99, "remaining_parts": 9999999},
+    }
+    base = _render_len(skeleton)
+    budget = limit - base - max(task_cost, default=0) - block_cost - 8
+    if budget < _MIN_UNIT_BUDGET:
+        raise ValueError(f"a limit of {limit} bytes leaves no room for a page")
+
+    margin = 0
+    for _ in range(6):
+        groups, walk = _pack(tasks, base=base, limit=limit - margin, budget=budget - margin, task_cost=task_cost)
+        pages = [_page_tasks(g, tasks, envs) for g in groups]
+        probes = [_page_frame(p, incoming, extra, 99, 99, 9999999, 99999, 9999999, True) for p in pages]
+        if all(_render_len(p) <= limit for p in probes):
+            break
+        margin = margin * 2 + 64
+    else:
+        raise ValueError("a page could not be fitted under the limit")
+
+    total_parts = sum(len(b.get("parts", ())) for t in tasks for k in ("messages", "artifacts") for b in t.get(k, ()))
+    omitted_parts = total_parts - walk.parts_done + unexamined.get("omitted_parts", 0)
+    # a task that was reached is shown even where only some of its parts are: the tasks wholly beyond are the rest
+    omitted_tasks = len(tasks) - len({u.t for g in groups for u in g})
+    unviewable = flagged + walk.summarised
+    if not 1 <= page <= len(groups):
+        raise PageOutOfRange(page, len(groups))
+    done = 0
+    frames: list[dict[str, Any]] = []
+    for number, (group, page_tasks) in enumerate(zip(groups, pages, strict=True), start=1):
+        done += sum(1 for u in group if u.completes)
+        frames.append(
+            _page_frame(
+                page_tasks, incoming, extra, number, len(groups), walk.parts_done - done,
+                omitted_tasks, omitted_parts, bool(omitted_parts or omitted_tasks),
+            )
+        )  # fmt: skip
+    return PageResult(
+        frames[page - 1],
+        page,
+        len(groups),
+        page < len(groups),
+        unviewable_parts=unviewable,
+        omitted_parts=omitted_parts,
+        omitted_tasks=omitted_tasks,
+        unexamined_parts=unexamined.get("unexamined_parts", 0),
+        unexamined_blocks=unexamined.get("unexamined_blocks", 0),
+        digest=_digest(tasks, _shape(limit, groups)),
+    )
+
+
+def _page_frame(
+    page_tasks: list[dict[str, Any]],
+    incoming: bool,
+    extra: Mapping[str, Any],
+    number: int,
+    total: int,
+    remaining: int,
+    omitted_tasks: int,
+    omitted_parts: int,
+    cut: bool,
+) -> dict[str, Any]:
+    frame = _assemble(page_tasks, incoming=incoming, extra=extra)
+    if cut:
+        frame["truncated"] = True
+        if omitted_tasks:
+            frame["omitted_tasks"] = omitted_tasks
+        if omitted_parts:
+            frame["omitted_parts"] = omitted_parts
+    frame["pagination"] = {"page": number, "total_pages": total, "remaining_parts": remaining}
+    return frame

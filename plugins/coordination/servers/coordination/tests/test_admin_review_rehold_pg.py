@@ -3,6 +3,8 @@ service re-held a released task. The database-free cases are in `test_admin_revi
 
 from __future__ import annotations
 
+from release_helpers import release_for_test
+
 from conftest import run
 from coordination.admin.review import ReviewAdmin
 from service_helpers import CARD_A, H_A1, msg, remote, service_env, to_meta
@@ -28,7 +30,7 @@ def test_review_after_a_re_hold_reports_when_the_hold_began_and_show_all_gives_t
             review = ReviewAdmin(env.service, env.store)
             first = await env.service.send_message(peer, CARD_A, msg("first body"), metadata=to_meta(H_A1))
             first_held = (await review.list_held())["held"][0]
-            await env.service.release_hold(first.id, actor="aleksandr")
+            await release_for_test(env.service, first.id, "aleksandr")
             env.clock.advance(hours=3)
             at = env.clock.now()
             await env.service.send_message(peer, CARD_A, with_task(msg("second body"), first.id))

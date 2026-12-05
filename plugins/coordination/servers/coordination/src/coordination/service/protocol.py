@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Protocol, runtime_checkable
 
 from a2a.types import a2a_pb2 as pb
-from coordination.service.types import Caller, InboxResult, SentCounter, SentResult, SweepResult, WakeSnapshot
+from coordination.service.types import Caller, InboxResult, ReleaseGate, SentCounter, SentResult, SweepResult, WakeSnapshot
 
 
 @runtime_checkable
@@ -61,7 +61,9 @@ class TaskService(Protocol):
 
     async def held_count(self, card_id: str) -> int: ...
 
-    async def release_hold(self, task_id: str, *, actor: str) -> pb.Task: ...
+    async def release_hold(self, task_id: str, *, actor: str, gate: ReleaseGate) -> pb.Task: ...
+
+    async def record_review_page(self, task_id: str, *, history_len: int, page: int, total_pages: int) -> None: ...
 
     async def deny_hold(self, task_id: str, *, actor: str) -> pb.Task: ...
 

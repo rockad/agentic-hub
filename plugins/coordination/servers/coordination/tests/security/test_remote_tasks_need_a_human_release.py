@@ -18,6 +18,8 @@ what changed:
 
 from __future__ import annotations
 
+from release_helpers import release_for_test
+
 import json
 import time
 from datetime import timedelta
@@ -86,7 +88,7 @@ def test_a_held_task_reaches_no_session_by_any_surface_until_a_human_releases_it
 
             # -- release: the same service call the admin command makes ----------------------------
             before = await wk.audit_events("state_transition")
-            await wk.app.state.service.release_hold(tid, actor="admin:alice")
+            await release_for_test(wk.app.state.service, tid, "admin:alice")
             after = await wk.audit_events("state_transition")
             assert len(after) == len(before) + 1
             added = after[-1]

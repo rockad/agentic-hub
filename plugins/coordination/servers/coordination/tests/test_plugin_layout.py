@@ -310,6 +310,13 @@ def test_the_wake_skill_arms_only_the_listener_and_no_timer():
     # a silent end of the listener is a normal end, not a refusal: no re-arm, no doctor
     assert "`safety cap`" in text and "`owner is pid 1`" in text
     assert "do not run `a2a-doctor`" in text
+    # the log is shared by every listener on the machine: the model looks at "one of the last lines" of ITS OWN
+    # conversation, found by the `conv=` tag every line carries (n8, #144), never at another listener's line
+    assert "one of your own last lines says `safety cap`" in text and "the last log line" not in text
+    assert "`conv=` followed by YOUR conversation id" in text and "another conversation's refusal is not yours" in text
+    # an owner of pid 1 refuses the same way on every re-arm: ignore later re-arm lines, tell the user (n9, #144)
+    assert "one of your own last lines says `owner is pid 1`" in text
+    assert "Ignore any later re-arm line of your own conversation" in text and "the listener cannot run here" in text
     assert "[unverified: needs a live check]" in text  # a silent finish may still resume the session
 
 

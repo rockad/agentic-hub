@@ -20,6 +20,8 @@ The scenario is a module-scoped fixture of the tests that use it (`canary_run`),
 
 from __future__ import annotations
 
+from release_helpers import release_for_test
+
 import contextlib
 import io
 import json
@@ -178,7 +180,7 @@ async def _scenario(wk: WakeEnv, run: CanaryRun) -> None:
             content=json.dumps({"jsonrpc": "2.0", "id": 2, "method": "ListTasks", "params": {"tenant": CARD_CLAUDE}}),
         )).text)  # fmt: skip
         await tool(m2, "a2a_inbox", {})  # held: counted, never shown
-        await wk.app.state.service.release_hold(run.task_ids["peer"], actor="admin:canary-run")
+        await release_for_test(wk.app.state.service, run.task_ids["peer"], "admin:canary-run")
         await tool(m2, "a2a_inbox", {})  # released: offered, framed, origin remote (to whichever session the card routes it to)
         await tool(m1, "a2a_inbox", {})
 
@@ -196,7 +198,7 @@ async def _scenario(wk: WakeEnv, run: CanaryRun) -> None:
         )  # fmt: skip
         run.a2a_answers.append(spoof.text)
         run.task_ids["spoof"] = spoof.json()["result"]["task"]["id"]
-        await wk.app.state.service.release_hold(run.task_ids["spoof"], actor="admin:canary-run")
+        await release_for_test(wk.app.state.service, run.task_ids["spoof"], "admin:canary-run")
         await tool(m2, "a2a_inbox", {})
         await tool(m1, "a2a_inbox", {})
 

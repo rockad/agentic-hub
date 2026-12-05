@@ -24,6 +24,15 @@ def clean_block(value: object) -> str:
     return strip_controls(str(value))
 
 
+def _body(out: TextIO, text: str) -> None:
+    """Print peer-derived text with `| ` in front of EVERY line. A line that starts any other way was written by the
+    CLI, so a peer cannot make its text look like the footer (`--- end of untrusted data ---`, `page 3 of 3`,
+    `Every page was viewed.`): whatever it writes, the line starts with `| `. (`splitlines` is used so that
+    even a separator the cleaning leaves, such as U+2028, starts a bar line of its own.)"""
+    for line in text.splitlines() or [""]:  # splitlines also breaks at U+2028, U+2029, which `clean` leaves
+        print(f"| {line}", file=out)
+
+
 def ts(value: str | None) -> str:
     """`2026-11-16T09:30:00+00:00` as `2026-11-16 09:30Z`; `-` for none."""
     if not value:
@@ -117,8 +126,9 @@ def rehold_notice(held: dict[str, Any]) -> list[str]:
 
 
 def cap_notice(frame: dict[str, Any]) -> list[str]:
-    """What the display cap hid from a human about to decide (#144): parts shortened or summarised, and
-    tasks dropped whole. Empty when the frame is complete."""
+    """What the display cap hid from a human about to decide (#144): parts shortened or summarised, parts and
+    tasks beyond the page bound. Empty when the frame is complete. A body that merely spans several pages is
+    not cut and gets no notice: the page header says which page it is."""
     if not frame.get("truncated"):
         return []
     cut = sum(
@@ -128,14 +138,66 @@ def cap_notice(frame: dict[str, Any]) -> list[str]:
         for part in block.get("parts", [])
         if part.get("truncated")
     )
+    beyond = int(frame.get("omitted_parts") or 0)
     dropped = int(frame.get("omitted_tasks") or 0)
     clauses = []
     if cut:
         clauses.append(f"{cut} part(s) cut or not shown")
+    if beyond:
+        clauses.append(f"{beyond} part(s) beyond the page limit not shown")
     if dropped:
         clauses.append(f"{dropped} task(s) not shown at all")
     hidden = ", ".join(clauses) if clauses else "content cut or not shown"
     return [f"CUT AT THE DISPLAY CAP: {hidden}. You have not seen everything the peer sent."]
+
+
+def _count(value: object) -> int:
+    try:
+        return max(0, int(value))  # type: ignore[call-overload]
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def _viewed(result: dict[str, Any], total: int) -> list[int]:
+    """The pages of the decision scope the server says were viewed, as sorted ints within 1..total. Anything else
+    in the reply is ignored, so a malformed answer can only make the human look again."""
+    out = set()
+    for raw in result.get("pages_viewed") or []:
+        if isinstance(raw, int) and not isinstance(raw, bool) and 1 <= raw <= total:
+            out.add(raw)
+    return sorted(out)
+
+
+def release_blocker(held: dict[str, Any], task_id: str) -> str | None:
+    """Why `review release` must not ask for the phrase (#144), or None. `held` is the `review.show` status of the
+    decision scope. Two reasons, both said before any prompt:
+
+    - part of the body cannot be shown whole (a JSON value no page can hold, text cut at a cap, content past the
+      page bound): the human cannot have seen it, so it can only be denied;
+    - the body spans several pages and not every one was viewed.
+
+    A reply with none of the new fields (an older server) blocks nothing, except that a frame it marks `truncated`
+    still counts as content that was cut."""
+    frame = held.get("frame") or {}
+    if (
+        _count(held.get("unviewable_parts"))
+        or _count(held.get("omitted_parts"))
+        or _count(held.get("omitted_tasks"))
+        or (frame.get("truncated") and not held.get("total_pages"))
+    ):
+        return (
+            "cannot release: part of this task cannot be shown whole within the page limit, so you cannot have seen "
+            "it. Deny it instead and ask the peer to resend it smaller."
+        )
+    total = max(1, _count(held.get("total_pages")))
+    viewed = _viewed(held, total)
+    if total > 1 and len(viewed) != total:
+        missing = ", ".join(str(n) for n in range(1, total + 1) if n not in viewed)
+        return (
+            f"cannot release: you have viewed {len(viewed)} of {total} pages. "
+            f"Run 'a2a-coord review show {clean(task_id)} --page <n>' for page(s) {missing} first."
+        )
+    return None
 
 
 def review_show(out: TextIO, result: dict[str, Any]) -> None:
@@ -149,8 +211,18 @@ def review_show(out: TextIO, result: dict[str, Any]) -> None:
         file=out,
     )
     print(f"  size:     {result['size_bytes']} bytes", file=out)
+    total = max(1, _count(result.get("total_pages")))
+    page = max(1, _count(result.get("page")))
     released = int(result.get("already_released") or 0)
     show_all = bool(result.get("all"))
+    decision_pages = max(1, _count(result.get("review_pages")))
+    viewed = _viewed(result, decision_pages)
+    if total > 1:
+        print(f"  page:     {page} of {total}", file=out)
+    if show_all and total > 1:
+        print("  (context: pages of --all do not count towards the release)", file=out)
+    elif total > 1:
+        print(f"  viewed:   {', '.join(str(n) for n in viewed) or 'none'} of {total} (a release needs every page)", file=out)
     if result.get("reviewed_damaged"):
         print("  (the release record of this task is damaged: the whole history is shown and counts as new)", file=out)
     elif released and show_all:
@@ -165,23 +237,43 @@ def review_show(out: TextIO, result: dict[str, Any]) -> None:
         print(f"  ({line})", file=out)
     for task in frame.get("tasks", []):
         for number, message in enumerate(task.get("messages", [])):
-            marker = " [released earlier]" if show_all and number < released else ""
+            # The server marks each message of an `--all` frame by its position in the history (`released_earlier`).
+            # Never by comparing the ids shown: they are cleaned, so two ids that differ only in characters the
+            # cleaning strips would look equal, and a peer could make a NEW message look released.
+            is_released = bool(message.get("released_earlier")) if "released_earlier" in message else number < released
+            marker = " [released earlier]" if show_all and is_released else ""
             print("", file=out)
             print(f"--- message {clean(message.get('message_id', ''))} ({clean(message.get('role', ''))}){marker} ---", file=out)
             for part in message.get("parts", []):
                 kind = part.get("type")
                 if kind == "text" and "text" in part:
-                    print(clean_block(part["text"]), file=out)
+                    if "part_chunk" in part:  # a long text part, split over pages: keep the pieces apart
+                        # the CLI's own label, with no bar: every line of peer text starts with `| `, so none can look like it
+                        print(f"-- text piece {_count(part.get('part_chunk'))} of {_count(part.get('part_chunks'))} --", file=out)
+                    _body(out, clean_block(part["text"]))
                 elif kind == "data" and "data" in part:
-                    print(f"[data part] {clean_block(part['data'])}", file=out)
+                    _body(out, f"[data part] {clean_block(part['data'])}")
                 elif part.get("omitted"):
-                    print(f"[{clean(kind)} part not shown: {clean(part.get('media_type', ''))}, {part.get('size', '?')} bytes]", file=out)
+                    _body(out, f"[{clean(kind)} part not shown: {clean(part.get('media_type', ''))}, {part.get('size', '?')} bytes]")
                 elif kind == "url":
-                    print(f"[url, not fetched] {clean(part.get('url', ''))}", file=out)
+                    _body(out, f"[url, not fetched] {clean(part.get('url', ''))}")
                 else:
-                    print(f"[{clean(kind)} part]", file=out)
+                    _body(out, f"[{clean(kind)} part]")
     print("", file=out)
     print("--- end of untrusted data ---", file=out)
+    if total > 1:
+        tail = " --all" if show_all else ""
+        task_id = clean(result["task_id"])
+        if page < total:
+            print(f"page {page} of {total}. Next: a2a-coord review show {task_id}{tail} --page {page + 1}", file=out)
+        else:
+            print(f"page {page} of {total}, the last.", file=out)
+        if not show_all:
+            missing = [n for n in range(1, total + 1) if n not in viewed]
+            if missing:
+                print(f"Not yet viewed: page(s) {', '.join(str(n) for n in missing)}. Release needs every page.", file=out)
+            else:
+                print("Every page was viewed.", file=out)
 
 
 def status(out: TextIO, r: dict[str, Any]) -> None:

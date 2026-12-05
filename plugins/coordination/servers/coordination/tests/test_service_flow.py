@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from release_helpers import release_for_test
+
 import asyncio
 from datetime import timedelta
 
@@ -450,12 +452,12 @@ def test_release_is_the_only_way_out_of_a_hold_and_it_is_audited_with_the_human(
             held = await env.service.send_message(peer, CARD_A, msg("held body"))
             with pytest.raises(TaskNotFound):
                 await env.service.get_task(me, held.id)
-            released = await env.service.release_hold(held.id, actor="aleksandr")
+            released = await release_for_test(env.service, held.id, "aleksandr")
             seen = await env.service.get_task(me, held.id)
             index = await env.store.get_index(held.id)
             inbox = await env.service.inbox(me)
             with pytest.raises(InvalidTransition):  # nothing left to release
-                await env.service.release_hold(held.id, actor="aleksandr")
+                await release_for_test(env.service, held.id, "aleksandr")
             return released, seen, index, inbox, await env.transitions_of(held.id), await env.audit_rows("hold_released")
 
     released, seen, index, inbox, rows, hold_rows = run(go())
@@ -474,7 +476,7 @@ def test_release_routes_a_card_task_afresh_and_deny_keeps_it_hidden(config):
             held = await env.service.send_message(peer, CARD_A, msg("one"))
             env.clock.advance(hours=2)
             await env.add_session(H_A1)  # registered AFTER the send, before the release
-            await env.service.release_hold(held.id, actor="aleksandr")
+            await release_for_test(env.service, held.id, "aleksandr")
             routed = await env.store.get_index(held.id)
             denied_src = await env.service.send_message(peer, CARD_A, msg("two"))
             env.clock.advance(seconds=61)
@@ -482,7 +484,7 @@ def test_release_routes_a_card_task_afresh_and_deny_keeps_it_hidden(config):
             with pytest.raises(TaskNotFound):
                 await env.service.get_task(local(CARD_A, H_A1), denied.id)
             with pytest.raises(InvalidTransition):  # a denied task cannot then be released
-                await env.service.release_hold(denied.id, actor="aleksandr")
+                await release_for_test(env.service, denied.id, "aleksandr")
             return routed, denied, await env.store.get_index(denied.id), await env.audit_rows("hold_denied")
 
     routed, denied, index, deny_rows = run(go())
@@ -498,10 +500,10 @@ def test_release_and_deny_of_something_that_is_not_held_or_does_not_exist(config
             plain = await env.service.send_message(local(CARD_B, H_B1), CARD_A, msg("plain"))
             out = []
             for call in (
-                env.service.release_hold(plain.id, actor="a"),
+                release_for_test(env.service, plain.id, "a"),
                 env.service.deny_hold(plain.id, actor="a"),
-                env.service.release_hold("99999999-9999-9999-9999-999999999999", actor="a"),
-                env.service.release_hold(plain.id, actor=" "),
+                release_for_test(env.service, "99999999-9999-9999-9999-999999999999", "a"),
+                release_for_test(env.service, plain.id, " "),
             ):
                 with pytest.raises((InvalidTransition, TaskNotFound, InvalidParams)) as exc:
                     await call

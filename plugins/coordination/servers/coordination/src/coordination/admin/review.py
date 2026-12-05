@@ -12,20 +12,34 @@ right phrase (a hand-written one on the socket, a stale client) does nothing. Th
 call: no list argument, no `all`, no skip flag.
 
 `show` returns the held body inside the untrusted frame of spec 4.1 (the S1-MCP frame, reused, so a
-terminal escape sequence in a body is stripped and the size is capped before it is printed).
+terminal escape sequence in a body is stripped and the size is capped before it is printed). A body that
+does not fit one 64 KiB frame is split into pages, never cut (#144): `show --page N` serves page N and
+records it as viewed (`coord.reviewView`, by `CoordinationService.record_review_page`), and `release` is
+refused here, and again inside the release itself, until every page of the current hold was viewed. A body
+with a part that cannot be shown whole (a JSON value larger than a page) can only be denied. Both refusals
+leave `deny` untouched: a human can always say no.
 """
 
 from __future__ import annotations
 
-from datetime import UTC
 from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import UTC
 from typing import Any
 
 from a2a.types import a2a_pb2 as pb
 from coordination.admin.protocol import PHRASE_CHARS, AdminError, phrase_for
-from coordination.mcp.frame import build_frame, task_to_dict
-from coordination.service import CoordinationService
+from coordination.mcp.frame import (
+    MAX_RESULT_BYTES,
+    PageOutOfRange,
+    PageResult,
+    ScanBudget,
+    build_paged_frame,
+    task_to_dict,
+)
+from coordination.service import CoordinationService, ReleaseGate
 from coordination.service import coord as C
+from coordination.service.states import State, logical_state
 from coordination.store.task_store import CoordTaskStore, IndexRow
 from coordination.text_sanitize import sanitize_preview
 
@@ -118,6 +132,57 @@ def _summary(task: pb.Task, index: IndexRow) -> dict[str, Any]:
     }
 
 
+@dataclass(frozen=True)
+class _Review:
+    """What a human deciding on a held task has to see, and how much of it they have seen (#144): the pages of the
+    unreviewed content, which of them the server recorded as viewed, and whether any of it cannot be shown whole."""
+
+    pages: PageResult
+    viewed: frozenset[int]
+
+    @property
+    def total_pages(self) -> int:
+        return self.pages.total_pages
+
+    @property
+    def shown_whole(self) -> bool:
+        """Every byte the peer sent is on some page, whole: nothing was cut, summarised or left beyond the bound."""
+        return self.pages.complete
+
+    @property
+    def all_viewed(self) -> bool:
+        return self.total_pages == 1 or len(self.viewed) == self.total_pages
+
+
+def _page_arg(args: Mapping[str, Any]) -> int:
+    page = args.get("page", 1)
+    if isinstance(page, bool) or not isinstance(page, int) or page < 1:
+        raise AdminError("invalid_args", "page is a whole number from 1")
+    return page
+
+
+def _frames_of(task: pb.Task, shown: int, page: int, *, released: int | None = None) -> PageResult:
+    """Page `page` of the first `shown`-from-the-end messages of `task`. `released` (the `--all` view only) marks
+    each message `released_earlier` by its POSITION in the history, so a screen never has to compare ids. The call
+    converts at most one `ScanBudget`; what it leaves out makes the body unviewable and blocks the release."""
+    try:
+        shown_task = task_to_dict(task, history_length=shown, max_data_bytes=MAX_RESULT_BYTES, budget=ScanBudget())
+        if released is not None:  # `--all` shows the whole history, so message i of the dict is message i of it
+            for number, message in enumerate(shown_task["messages"]):
+                message["released_earlier"] = number < released
+        return build_paged_frame([shown_task], page=page)
+    except (ValueError, OverflowError) as exc:  # the metadata does not serialise (see `_coord`), or a page out of range
+        if isinstance(exc, PageOutOfRange):
+            raise AdminError("invalid_args", f"page {exc.page} is out of range (1..{exc.total_pages})") from None
+        raise AdminError("damaged", "the stored task metadata does not serialise; the task cannot be shown") from None
+
+
+def _review_of(task: pb.Task) -> _Review:
+    """The decision scope of `task`: its unreviewed messages, as the pages `review show` serves."""
+    pages = _frames_of(task, len(_unreviewed(task)), 1)
+    return _Review(pages, C.review_view_pages(task, len(task.history), pages.total_pages))
+
+
 class ReviewAdmin:
     def __init__(self, service: CoordinationService, tasks: CoordTaskStore) -> None:
         self._service = service
@@ -137,28 +202,85 @@ class ReviewAdmin:
         return {"held": [_summary(t, i) for t, i in await self._held()]}
 
     async def show(self, args: Mapping[str, Any]) -> dict[str, Any]:
+        """One page of a held task's body inside the untrusted frame. An oversized body is split into pages
+        (`page`, from 1; the default is page 1) and nothing is cut inside the page bound (#144).
+
+        Each page of the DECISION scope (the unreviewed messages, not `all`) is recorded as viewed, after it was
+        built and before it is returned, so the release can be refused until every page was served. `all` is
+        context and is never recorded. `peek` answers with the status (pages, viewed, what cannot be shown) and
+        no body, and records nothing: the CLI asks it before the release prompt, which is not a view."""
         task_id = self._task_id(args)
+        every, peek = args.get("all"), args.get("peek")
+        for flag in (every, peek):
+            if flag is not None and not isinstance(flag, bool):
+                raise AdminError("invalid_args", "all and peek are true or false")
+        page = _page_arg(args)
         for task, index in await self._held():
-            if task.id == task_id:
-                every = args.get("all")
-                if every is not None and not isinstance(every, bool):
-                    raise AdminError("invalid_args", "all is true or false")
-                # `all`: the full history, so a follow-up is read in the context of what was released before.
-                shown = len(task.history) if every else len(_unreviewed(task))
-                try:
-                    frame = build_frame([task_to_dict(task, history_length=shown)])
-                except (ValueError, OverflowError):  # the metadata does not serialise (see `_coord`)
-                    raise AdminError("damaged", "the stored task metadata does not serialise; the task cannot be shown") from None
-                return {**_summary(task, index), "all": bool(every), "frame": frame}
+            if task.id != task_id:
+                continue
+            # `all`: the full history, so a follow-up is read in the context of what was released before.
+            shown = len(task.history) if every else len(_unreviewed(task))
+            paged = _frames_of(task, shown, 1 if peek else page, released=_released(task)[0] if every else None)
+            decision = paged if not every else _frames_of(task, len(_unreviewed(task)), 1)
+            viewed = C.review_view_pages(task, len(task.history), decision.total_pages)
+            if not every and not peek and paged.total_pages > 1:
+                await self._service.record_review_page(
+                    task.id, history_len=len(task.history), page=page, total_pages=paged.total_pages
+                )
+                viewed = viewed | {page}
+            out = {
+                **_summary(task, index),
+                "all": bool(every),
+                "page": paged.page,
+                "total_pages": paged.total_pages,
+                "review_pages": decision.total_pages,
+                "pages_viewed": sorted(viewed),
+                "unviewable_parts": decision.unviewable_parts,
+                "omitted_parts": decision.omitted_parts,
+                "omitted_tasks": decision.omitted_tasks,
+                "unexamined_parts": decision.unexamined_parts,
+                "unexamined_blocks": decision.unexamined_blocks,
+            }
+            if not peek:
+                out["frame"] = paged.frame
+            return out
         raise AdminError("not_found", f"no held task {task_id}")
 
     async def release(self, args: Mapping[str, Any], actor: str) -> dict[str, Any]:
-        """`QUARANTINED` to `SUBMITTED`. The one call to `release_hold` in the server."""
+        """`QUARANTINED` to `SUBMITTED`. The one call to `release_hold` in the server.
+
+        Refused (#144) when the human has not been shown everything: content that cannot be shown whole within
+        the page bound (`refused`, the task can only be denied), or a body of several pages that were not all
+        viewed (`review_incomplete`). The same check runs again inside the release's own compare-and-swap
+        (`ReleaseGate`), so a follow-up that re-holds the task in between cannot be released unseen."""
         task_id = self._task_id(args)
         if args.get("phrase") != phrase_for("release", task_id):
             raise AdminError("phrase_mismatch", "the typed phrase does not match; nothing was released")
-        task = await self._service.release_hold(task_id, actor=actor)
-        return {"task_id": task.id, "state": pb.TaskState.Name(task.status.state), "released": True}
+        stored = await self._tasks.get(task_id)
+        if stored is not None and logical_state(stored.task) is State.QUARANTINED:
+            task = stored.task
+            review = _review_of(task)
+            if not review.shown_whole:
+                raise AdminError(
+                    "refused",
+                    "part of this task cannot be shown whole within the page limit; it cannot be released, "
+                    "deny it and ask the peer to resend it smaller",
+                )
+            if not review.all_viewed:
+                raise AdminError(
+                    "review_incomplete",
+                    f"{len(review.viewed)} of {review.total_pages} pages were viewed; view every page with "
+                    f"'a2a-coord review show {task_id} --page <n>' before releasing",
+                )
+            gate = ReleaseGate(history_len=len(task.history), total_pages=review.total_pages)
+        else:
+            # Not held, or not there: the service refuses as before (invalid_transition for a task that was
+            # released, denied or expired; not found for none). The release has no ungated form, so a gate is
+            # given anyway: it matches the history as read here, and a follow-up that holds the task in between
+            # adds a message, which it does not match.
+            gate = ReleaseGate(history_len=len(stored.task.history) if stored is not None else 0, total_pages=1)
+        released = await self._service.release_hold(task_id, actor=actor, gate=gate)
+        return {"task_id": released.id, "state": pb.TaskState.Name(released.status.state), "released": True}
 
     async def deny(self, args: Mapping[str, Any], actor: str) -> dict[str, Any]:
         """`QUARANTINED` to `REJECTED` with reason `denied_by_human`."""

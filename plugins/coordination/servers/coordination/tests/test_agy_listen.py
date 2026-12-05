@@ -360,6 +360,16 @@ def test_an_owner_of_pid_1_without_a_positive_lifetime_refuses_to_start(listen, 
     assert "owner is pid 1" in log_text(hook_env)
 
 
+def test_every_log_line_carries_the_conversation_tag_so_a_model_can_tell_its_own_lines(listen, stub, hook_env):
+    """The log is shared by every listener on the machine; the skill tells the model to read only lines tagged
+    with its own conversation id, so the refusal of another conversation's listener never reads as its own."""
+    run_script(listen, [CONV], env=env_for(hook_env, stub.url, A2A_OWNER_PID="1"))
+    lines = [line for line in log_text(hook_env).splitlines() if line]
+    assert lines and all(f" conv={CONV} " in line for line in lines)
+    refusal = [line for line in lines if "owner is pid 1" in line]
+    assert len(refusal) == 1 and f"conv={CONV} owner is pid 1" in refusal[0]
+
+
 def test_an_immediate_408_does_not_spin_hot_regression_guard(listen, stub, hook_env):
     """A regression guard, not a proof of the pause: a proxy that ignores X-Coord-Wait answers 408 at once, and
     the owner-watch `sleep` of the parked loop already paces the rounds. The one-second pause after a 408 that

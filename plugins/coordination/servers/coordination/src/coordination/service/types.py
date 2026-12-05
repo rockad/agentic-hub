@@ -26,6 +26,12 @@ MAX_CONTEXT_ID = 36
 #: with `fullmatch`; a `$` anchor would let a trailing newline through.
 CONTEXT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,%d}$" % (MAX_CONTEXT_ID - 1))
 
+#: The most pages one task body (or one result) is split into (#144). A page is at most 64 KiB, so this bounds
+#: the work and the memory one read can cost to about 1 MiB of rendered text, whatever a peer sent. Content
+#: beyond it is named as omitted, never silently dropped, and a held task that needs more pages than this
+#: cannot be released (it can only be denied).
+MAX_PAGES = 16
+
 #: Namespace of the task ids derived for idempotency (see `CoordinationService.send_message`).
 _TASK_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "urn:agentic-hub:coordination:v1:task")
 
@@ -200,3 +206,13 @@ class SweepResult:
         return (
             self.sessions_ended + self.submitted_expired + self.quarantine_expired + self.working_failed + self.requeued
         )
+
+
+@dataclass(frozen=True)
+class ReleaseGate:
+    """What `release_hold` must find, inside its own compare-and-swap, for a release to go through (#144): the
+    held task still has `history_len` messages (else `ReviewStale`), and when its unreviewed content spans
+    `total_pages` pages, every one of them is recorded as viewed (else `ReviewIncomplete`)."""
+
+    history_len: int
+    total_pages: int

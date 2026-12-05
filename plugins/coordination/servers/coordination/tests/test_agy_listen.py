@@ -9,8 +9,9 @@ What is pinned here:
 - the status table of api 7.1 as Z23 decision 5 maps it: `200` prints one constant line with one
   validated integer and exits 0; `408` loops; `409`, `401`, `403`, and `410` after the 15 s race window
   exit 0 silently; `429`/`5xx` back off; an unlisted status exits 0;
-- `A2A_LISTEN_MAX_S`: after it, the line `[a2a] listener expired; re-arm.` and exit 0, also while a
-  round is parked;
+- `A2A_LISTEN_MAX_S`: unset or `0` means no lifetime (the listener ends only on a wake, a supersede or when
+  its owner is gone, so an idle session is never woken to re-arm); an explicit positive value ends it with
+  the line `[a2a] listener expired; re-arm.` and exit 0, also while a round is parked;
 - the owner (parent) process watch: a parent killed with `kill -9` ends the listener silently;
 - the key reaches curl on stdin only (argv and environment of the script and of curl);
 - stderr is never written and the exit status is 0 on every path.
@@ -263,12 +264,30 @@ def test_the_lifetime_also_ends_a_round_that_is_parked(listen, stub, hook_env):
     assert time.monotonic() - t0 < 10, "the round of 60 s must not outlive the lifetime"
 
 
-def test_the_default_lifetime_is_12_hours_and_a_bad_value_keeps_it(listen, stub, hook_env):
+def test_the_default_lifetime_is_unlimited_and_the_script_says_so(listen):
     text = listen.read_text()
-    assert "A2A_LISTEN_MAX_S:-}\" 43200" in text
-    stub.script("/wake/listen", listen_reply(200, "1"))
-    r = quiet(run_script(listen, [CONV], env=env_for(hook_env, stub.url, A2A_LISTEN_MAX_S="0")))
-    assert r.stdout == wake_text(1), "0 is not a lifetime: the default stays"
+    assert 'A2A_LISTEN_MAX_S:-}" 0 0 604800' in text
+    assert "43200" not in text, "no 12 hour lifetime is left in the script"
+
+
+@pytest.mark.parametrize("value", [None, "0", "abc", "08"], ids=["default", "zero", "not-a-number", "leading-zero"])
+def test_without_a_positive_lifetime_the_listener_never_expires(listen, stub, hook_env, value):
+    """0, unset and an unusable value all mean unlimited: an idle session is never woken to re-arm."""
+    stub.script("/wake/listen", listen_reply(408))
+    extra = {} if value is None else {"A2A_LISTEN_MAX_S": value}
+    proc = start_script(listen, [CONV], env=env_for(hook_env, stub.url, **extra))
+    try:
+        wait_for(lambda: len(stub.requests("/wake/listen")) >= 4, 20, "several empty rounds")
+        time.sleep(2.5)  # a lifetime of 2 s (the explicit-lifetime tests above) would have ended it by now
+        assert proc.poll() is None, "the listener ended on its own with nothing pending"
+    finally:
+        kill_quietly(proc)
+
+
+def test_an_unlimited_listener_still_wakes_on_a_pending_task(listen, stub, hook_env):
+    stub.script("/wake/listen", listen_reply(408), listen_reply(408), listen_reply(200, "2"))
+    r = quiet(run_script(listen, [CONV], env=env_for(hook_env, stub.url, A2A_LISTEN_MAX_S="0"), timeout=30))
+    assert r.stdout == wake_text(2)
 
 
 # ---- input: the conversation id, the key, the URL -----------------------------------------------
@@ -339,9 +358,11 @@ def test_the_key_reaches_curl_on_stdin_only(listen, stub, hook_env):
 # ---- the owner process --------------------------------------------------------------------------
 
 
-def test_the_listener_ends_silently_when_its_parent_is_killed(listen, stub, hook_env):
+@pytest.mark.parametrize("max_s", ["0", "3600"], ids=["unlimited", "long-bound"])
+def test_the_listener_ends_silently_when_its_parent_is_killed(listen, stub, hook_env, max_s):
+    """The owner watch is what ends an unlimited listener: with `A2A_LISTEN_MAX_S=0` it is the only exit."""
     stub.script("/wake/listen", Reply(408, delay=25))
-    env = env_for(hook_env, stub.url, A2A_ROUND_S="60")
+    env = env_for(hook_env, stub.url, A2A_ROUND_S="60", A2A_LISTEN_MAX_S=max_s)
     parent = subprocess.Popen(
         ["sh", "-c", f'"$0" "$1" "$2" & wait', DASH, str(listen), CONV],
         stdin=subprocess.DEVNULL,

@@ -24,8 +24,10 @@
 #   429, 5xx, no answer  back off; the backoff resets when the call lasted at least 10 s
 #   any other status  silent exit 0 (waiting does not fix a client error)
 # It also ends, silently with exit 0, when the process that owned it at start (its parent, polled
-# every A2A_POLL_S) is gone. After A2A_LISTEN_MAX_S seconds (default 43200, 12 h) it prints
-# "[a2a] listener expired; re-arm." and exits 0.
+# every A2A_POLL_S) is gone. By default it has no lifetime of its own (A2A_LISTEN_MAX_S=0): it waits at no
+# model cost for as long as that process lives, so an idle session is never woken just to re-arm. Only an
+# explicit positive A2A_LISTEN_MAX_S bounds it: after that many seconds it prints "[a2a] listener expired;
+# re-arm." and exits 0.
 #
 # Usage: a2a-agy-listen <conversation-id>
 #   The conversation id is the session's own id, the one agy gives its hooks as conversationId. It
@@ -44,7 +46,7 @@
 #                       or the a2a-coord entry's Authorization header in mcp_config.json)
 #   A2A_STATE_DIR       scratch files and agy-listen.log; default ${XDG_STATE_HOME:-~/.local/state}/a2a-coord
 #   A2A_ROUND_S         round length in seconds, 1 to 900, default 900
-#   A2A_LISTEN_MAX_S    lifetime in seconds, 1 to 604800, default 43200
+#   A2A_LISTEN_MAX_S    lifetime in seconds: 0 (the default) is unlimited while the owner lives, else 1 to 604800
 #   A2A_OWNER_PID       pid whose death ends the listener; default the parent pid
 #   A2A_POLL_S          owner-watch tick in whole seconds, default 1
 #   A2A_BACKOFF_MAX_S   default 60
@@ -87,7 +89,7 @@ URL=${URL%/}
 # The URL is checked once the log exists (below, a2a-lib.sh a2a_url_check): plain http URL characters
 # only, and plain http only to a loopback host, so the bearer key is never sent in cleartext elsewhere.
 ROUND=$(num "${A2A_ROUND_S:-}" 900 1 900)
-MAXS=$(num "${A2A_LISTEN_MAX_S:-}" 43200 1 604800)
+MAXS=$(num "${A2A_LISTEN_MAX_S:-}" 0 0 604800) # 0: unlimited while the owner lives
 POLL=$(num "${A2A_POLL_S:-}" 1 1 60)
 BMAX=$(num "${A2A_BACKOFF_MAX_S:-}" 60 1 3600)
 RESET=$(num "${A2A_BACKOFF_RESET_S:-}" 10 1 3600)
@@ -178,6 +180,10 @@ trap 'cleanup; exit 0' EXIT
 find "$STATE" -maxdepth 1 -type f -name 'agy-run.*' -mtime +1 -exec rm -f {} + 2> /dev/null # left by a killed run (before the run directories)
 find "$STATE" -maxdepth 1 -type d -name 'agy-run.*' -mtime +1 -exec rm -rf {} + 2> /dev/null # a run directory left by a killed run
 
+lifetime_over() { # true only for a positive A2A_LISTEN_MAX_S that has run out; 0 never ends the listener
+  [ "$MAXS" -gt 0 ] && [ $(( $(date +%s) - t_start )) -ge "$MAXS" ]
+}
+
 expire() { # the lifetime is over: the one line that tells the session to re-arm
   log "lifetime of ${MAXS}s reached, exit 0"
   printf '[a2a] listener expired; re-arm.\n'
@@ -188,14 +194,14 @@ nap() { # $1 seconds, in POLL steps, ending the listener early if the owner dies
   left=$1
   while [ "$left" -gt 0 ]; do
     owner_alive || { log "owner $OWNER gone during a wait, exit 0"; exit 0; }
-    [ $(( $(date +%s) - t_start )) -lt "$MAXS" ] || expire
+    lifetime_over && expire
     sleep "$POLL"
     left=$((left - POLL))
   done
 }
 
 owner_alive || { log "owner $OWNER is not alive at start, exit 0"; exit 0; }
-log "start owner=$OWNER round=${ROUND}s max=${MAXS}s"
+log "start owner=$OWNER round=${ROUND}s max=${MAXS}s (0 is unlimited)"
 
 cr=$(printf '\r')
 n=0
@@ -207,7 +213,7 @@ t_start=$(date +%s)
 
 while :; do
   owner_alive || { log "owner $OWNER gone, exit 0"; exit 0; }
-  [ $(( $(date +%s) - t_start )) -lt "$MAXS" ] || expire
+  lifetime_over && expire
   n=$((n + 1))
   t0=$(date +%s)
   rm -f "$TMP.body" "$TMP.hdr" "$TMP.code" "$TMP.err"
@@ -229,7 +235,7 @@ EOF
       kill "$CURL_PID" 2> /dev/null; wait "$CURL_PID" 2> /dev/null; CURL_PID=''
       exit 0
     fi
-    if [ $(( $(date +%s) - t_start )) -ge "$MAXS" ]; then
+    if lifetime_over; then
       kill "$CURL_PID" 2> /dev/null; wait "$CURL_PID" 2> /dev/null; CURL_PID=''
       expire
     fi

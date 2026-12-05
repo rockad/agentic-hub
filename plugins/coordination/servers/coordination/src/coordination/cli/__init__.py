@@ -89,6 +89,9 @@ def build_parser() -> argparse.ArgumentParser:
             review_cmd.add_argument(
                 "--all", action="store_true", help="show the whole history, the messages released earlier marked as such"
             )
+            review_cmd.add_argument(
+                "--page", type=int, metavar="N", help="page N of a task too big for one screen (default 1); release needs every page viewed"
+            )
 
     # -- status, card check, stubs ----------------------------------------------------------
     as_json(add("status", help="sessions, listeners, pending, wake budgets, stale offers, schema"))
@@ -225,20 +228,29 @@ class _Cli:
 
     def _review_show(self, a: argparse.Namespace) -> int:
         require_real_terminal(self.terminal, self.environ, "review show")
-        args = {"task_id": a.task_id, **({"all": True} if a.all else {})}
+        args: dict[str, Any] = {"task_id": a.task_id}
+        if a.all:
+            args["all"] = True
+        if a.page is not None:
+            args["page"] = a.page
         result = self.client.call("review.show", args)
         render.review_show(self.out, result)
         return 0
 
     def _decide(self, a: argparse.Namespace, action: str, cmd: str, done: str) -> int:
         require_real_terminal(self.terminal, self.environ, f"review {action}")
-        # What the human is about to decide on: peer, card and size, never the body.
-        held = self.client.call("review.show", {"task_id": a.task_id})
+        # What the human is about to decide on: peer, card and size, never the body. `peek` asks for the status
+        # only and records nothing: this look is not a view of any page.
+        held = self.client.call("review.show", {"task_id": a.task_id, "peek": True})
         print(f"task {render.clean(held['task_id'])} from {render.clean(held['peer'])} to {render.clean(held.get('card') or '-')}, {held['size_bytes']} bytes", file=self.out)
         if action == "release":
-            # #144: a warning, not a refusal (D19 has no skip flag; whether a cut task may be released at all is open).
-            for line in (*render.rehold_notice(held), *render.cap_notice(held.get("frame") or {})):
+            for line in render.rehold_notice(held):
                 print(line, file=self.out)
+            # #144: never ask for the phrase of a release the server would refuse. The server checks the same
+            # again; `deny` is never held up by any of this.
+            blocker = render.release_blocker(held, a.task_id)
+            if blocker:
+                return self.fail(blocker)
         phrase = phrase_for(action, a.task_id)
         if not confirm(self.terminal, f"Type '{phrase}' to {action} this task: ", phrase):
             return self.fail(f"the phrase did not match; nothing was {done}")

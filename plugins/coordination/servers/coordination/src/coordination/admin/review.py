@@ -225,6 +225,11 @@ class ReviewAdmin:
                 "omitted_parts": decision.omitted_parts,
                 "omitted_tasks": decision.omitted_tasks,
             }
+            if every and not peek:
+                released_count, _ = _released(task)
+                out["released_message_ids"] = [
+                    sanitize_preview(m.message_id, max_len=128) for m in list(task.history)[:released_count]
+                ]
             if not peek:
                 out["frame"] = paged.frame
             return out

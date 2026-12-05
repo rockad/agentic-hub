@@ -74,6 +74,12 @@ class Plane:
         writer.close()
         return decode_reply(data)
 
+    async def raw_error(self, cmd: str, args: dict[str, Any] | None = None) -> tuple[str, None, None]:
+        """The error code of a raw request that must be refused."""
+        with pytest.raises(AdminError) as e:
+            await self.raw(cmd, args)
+        return e.value.code, None, None
+
     async def state_of(self, task_id: str) -> tuple[int, str | None]:
         stored = await self.env.store.get(task_id)
         index = await self.env.store.get_index(task_id)
@@ -464,3 +470,38 @@ def test_build_server_app_opens_the_socket_with_its_lifespan_and_serves_no_admin
             assert client.get(path).status_code == 404
         assert client.get("/mcp", headers={}).status_code == 401
     assert not sock.exists()
+
+
+# -- #144: an oversized held task, over the real socket and the real CLI ---------------------------------
+
+
+def test_an_oversized_held_task_is_read_page_by_page_with_the_cli_and_released_only_after_the_last(config, sock_dir):
+    from google.protobuf import json_format
+
+    async def go():
+        async with plane(config, sock_dir) as p:
+            await p.env.add_session(H_A1)
+            big = msg("x")
+            big.ClearField("parts")
+            for i in range(8):
+                json_format.ParseDict({"i": i, "blob": "z" * (31 * 1024)}, big.parts.add(media_type="application/json").data)
+            task = await p.env.service.send_message(remote("p", (CARD_A,)), CARD_A, big, metadata={"coord": {"to": H_A1}})
+            phrase = f"release {task.id[-6:]}"
+            code, out, _ = await p.cli("review", "show", task.id)  # page 1
+            assert code == 0 and "page:     1 of " in out and f"Next: a2a-coord review show {task.id} --page 2" in out
+            total = int(out.split("page:     1 of ")[1].split()[0])
+            term_typed = phrase  # typed, but the CLI must refuse before it asks
+            code, out, err = await p.cli("review", "release", task.id, typed=term_typed)
+            assert code == 1 and f"viewed 1 of {total} pages" in err and "released" not in out
+            assert await p.state_of(task.id) == (S.TASK_STATE_INPUT_REQUIRED, "quarantine")
+            code, _, err = await p.raw_error("review.release", {"task_id": task.id, "phrase": phrase})  # past the CLI
+            assert code == "review_incomplete"
+            for n in range(2, total + 1):
+                code, out, err = await p.cli("review", "show", task.id, "--page", str(n))
+                assert code == 0, err
+            assert "Every page was viewed." in out and f"page {total} of {total}, the last." in out
+            code, out, err = await p.cli("review", "release", task.id, typed=phrase)
+            assert code == 0 and "released to SUBMITTED" in out, err
+            return await p.state_of(task.id)
+
+    assert run(go()) == (S.TASK_STATE_SUBMITTED, None)

@@ -129,7 +129,7 @@ TMP=
 
 log() { # one line, no server body, ever; the log is capped at 256 KiB
   if [ -f "$LOG" ] && [ "$(wc -c < "$LOG" 2> /dev/null || echo 0)" -gt 262144 ]; then ( : > "$LOG" ) 2> /dev/null; fi
-  printf '%s pid=%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$$" "$*" >> "$LOG" 2> /dev/null
+  printf '%s pid=%s conv=%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$$" "$conv" "$*" >> "$LOG" 2> /dev/null
 }
 
 # One constant line when the settings file was not trusted (a2a-lib.sh, S3-SEC m3): never a path or a value.

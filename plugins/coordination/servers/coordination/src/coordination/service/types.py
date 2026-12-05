@@ -206,3 +206,13 @@ class SweepResult:
         return (
             self.sessions_ended + self.submitted_expired + self.quarantine_expired + self.working_failed + self.requeued
         )
+
+
+@dataclass(frozen=True)
+class ReleaseGate:
+    """What `release_hold` must find, inside its own compare-and-swap, for a release to go through (#144): the
+    held task still has `history_len` messages (else `ReviewStale`), and when its unreviewed content spans
+    `total_pages` pages, every one of them is recorded as viewed (else `ReviewIncomplete`)."""
+
+    history_len: int
+    total_pages: int

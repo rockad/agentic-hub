@@ -96,6 +96,22 @@ class QuotaExceeded(ServiceError):
         self.retry_after_s = retry_after_s
 
 
+class ReviewIncomplete(ServiceError):
+    """A held task whose body spans several pages was not shown in full: the release is refused until every page
+    of the current hold has been viewed (#144). Its text is a constant and counts."""
+
+    code = "review_incomplete"
+    http_status = 409
+
+
+class ReviewStale(ServiceError):
+    """What a reviewer was shown, or asked to release, is not the held task any more (it was released and held
+    again with more messages in between): show it again."""
+
+    code = "review_stale"
+    http_status = 409
+
+
 class SessionNotLive(ServiceError):
     """The calling handle is unknown or ended, so it cannot take or answer tasks."""
 

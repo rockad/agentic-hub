@@ -463,6 +463,7 @@ class CoordTaskStore:
         index_expect: Mapping[str, Any] | None = None,
         audit: AuditBuilder | None = None,
         held_cap: HeldCap | None = None,
+        stamp: bool = True,
     ) -> TransitionResult:
         """Move a task on, by compare-and-swap. The only way a stored task changes.
 
@@ -487,6 +488,10 @@ class CoordTaskStore:
         is refused with `HeldCapReached` (nothing written) when the principal is at the limit. It is
         for a transition that puts a task on hold: the task is not held when it is counted.
 
+        `stamp=False` leaves the status timestamp as it was: for a write that is not a state change of the task
+        (the page views of a held task, #144), so the time the current hold began and the order of the held list
+        do not move. The version still moves, so the compare-and-swap protects it like any other write.
+
         Raises `TaskNotFound`, `TransitionRefused` (carries the current state), `IndexConflict`,
         `HeldCapReached` or `TransitionContention`; whatever `mutate` or `audit` raises passes through untouched.
         """
@@ -504,7 +509,8 @@ class CoordTaskStore:
             before = pb.Task()
             before.CopyFrom(task)
             mutate(task)
-            task.status.timestamp.FromDatetime(self._clock.now())
+            if stamp:
+                task.status.timestamp.FromDatetime(self._clock.now())
             rows = tuple(audit(before, task)) if audit is not None else ()
             index_values = index_update(before, task) if callable(index_update) else index_update
             if callable(index_update) and index_values:

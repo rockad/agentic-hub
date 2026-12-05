@@ -62,6 +62,8 @@ from coordination.service.errors import (
     InvalidParams,
     InvalidTransition,
     QuotaExceeded,
+    ReviewIncomplete,
+    ReviewStale,
     ServiceError,
     SessionNotLive,
     TaskNotCancelable,
@@ -85,10 +87,12 @@ from coordination.service.types import (
     CARD_RE,
     CONTEXT_ID_RE,
     HANDLE_RE,
+    MAX_PAGES,
     REMOTE_PEER,
     Caller,
     InboxItem,
     InboxResult,
+    ReleaseGate,
     SentCounter,
     SentItem,
     SentResult,
@@ -477,7 +481,8 @@ class CoordinationService:
                     raise InvalidTransition(f"{cur.value} to QUARANTINED by originator")
                 t.status.state = RAW[State.QUARANTINED]
                 t.status.message.CopyFrom(_agent_text(t.id, t.context_id, C.HOLD_STATUS_TEXT))
-                C.coord_set(t, hold=HOLD_QUARANTINE, unread=None)
+                # the views of the hold that ended belong to messages that are now only part of what is held
+                C.coord_set(t, hold=HOLD_QUARANTINE, unread=None, reviewView=None)
             elif cur is State.WORKING:
                 C.coord_set(t, unread=C.coord_unread(t) + 1)
             elif cur is State.INPUT_REQUIRED:
@@ -966,10 +971,48 @@ class CoordinationService:
     # Admin: the only release of a hold (D10, D19)
     # ======================================================================================
 
-    async def release_hold(self, task_id: str, *, actor: str) -> pb.Task:
+    async def record_review_page(self, task_id: str, *, history_len: int, page: int, total_pages: int) -> None:
+        """Record that a reviewer was shown page `page` of `total_pages` of the unreviewed content of the held task
+        `task_id`, which has `history_len` messages (#144). Called by `ReviewAdmin.show` only, after it built the
+        page it returns, so a page that was not served cannot be recorded.
+
+        It is a write of the task's metadata and nothing else (`stamp=False`: the time the hold began, the state,
+        the index and the audit are untouched), made by the same compare-and-swap as every other write, so a
+        concurrent view of another page is merged and not lost, and a concurrent release or follow-up is seen
+        by the check inside it: a task that is no longer held is `UnsupportedOperation`, and one whose message
+        count is not `history_len` (released and held again, with more in it) is `ReviewStale`. A view recorded
+        for other dimensions replaces the record instead of adding to it."""
+        if (
+            any(isinstance(n, bool) or not isinstance(n, int) for n in (history_len, page, total_pages))
+            or history_len < 1
+            or not 1 <= total_pages <= MAX_PAGES
+            or not 1 <= page <= total_pages
+        ):
+            raise InvalidParams("not a page of this task")
+
+        def mutate(t: pb.Task) -> None:
+            if logical_state(t) is not State.QUARANTINED:
+                raise UnsupportedOperation("the task is not held")
+            if len(t.history) != history_len:
+                raise ReviewStale("the task changed since it was shown")
+            pages = set(C.review_view_pages(t, history_len, total_pages))
+            pages.add(page)
+            C.coord_set(t, reviewView={"historyLen": history_len, "totalPages": total_pages, "pages": sorted(pages)})
+
+        await self._guarded_transition(
+            task_id, allowed_from={S.TASK_STATE_INPUT_REQUIRED}, mutate=mutate, stamp=False
+        )
+
+    async def release_hold(self, task_id: str, *, actor: str, gate: ReleaseGate | None = None) -> pb.Task:
         """`a2a-coord review release`: `QUARANTINED` to `SUBMITTED`. This is the ONLY way a held
         task becomes `SUBMITTED`. The caller is the admin socket after a typed human decision on a
-        real TTY; this layer cannot check that and takes `actor` (the human) only for the audit."""
+        real TTY; this layer cannot check that and takes `actor` (the human) only for the audit.
+
+        `gate` (#144, from `ReviewAdmin.release`, which computed it from the task the human was shown) is checked
+        inside the release's own compare-and-swap, so nothing can slip in between the check and the write: the
+        held task must still have `gate.history_len` messages (`ReviewStale` if it was released and held again
+        with more in between), and when its unreviewed content spans several pages every one must be recorded
+        as viewed (`ReviewIncomplete`). Nothing is changed when either refuses."""
         _require_actor(actor)
         stored = await self._store.get(task_id)
         index = await self._store.get_index(task_id)
@@ -995,13 +1038,23 @@ class CoordinationService:
             who=actor,
             # `reviewed`: how many messages this release covered, so `review show` of a later re-hold
             # (a remote follow-up, M1) shows only what was added since.
-            mutate=lambda t, _was: C.coord_set(t, reviewed=len(t.history)),
+            mutate=lambda t, _was: self._release_mutate(t, gate),
             index_update=lambda _b, _a: values,
             extra_rows=lambda: [self._audit.hold_released_row(actor=actor, task_id=task_id)],
         )
         fresh = await self._store.get_index(task_id)
         await self._notify(fresh, result.task)
         return await self._view(result.task, fresh)
+
+    @staticmethod
+    def _release_mutate(t: pb.Task, gate: ReleaseGate | None) -> None:
+        if gate is not None:
+            if len(t.history) != gate.history_len:
+                raise ReviewStale("the task changed since it was shown")
+            seen = C.review_view_pages(t, gate.history_len, gate.total_pages)
+            if gate.total_pages > 1 and len(seen) != gate.total_pages:
+                raise ReviewIncomplete(f"the reviewer has viewed {len(seen)} of {gate.total_pages} pages")
+        C.coord_set(t, reviewed=len(t.history), reviewView=None)
 
     async def deny_hold(self, task_id: str, *, actor: str) -> pb.Task:
         """`a2a-coord review deny`: `QUARANTINED` to `REJECTED`, reason `denied_by_human`. The index
@@ -1014,7 +1067,7 @@ class CoordinationService:
             to=State.REJECTED,
             actor=Actor.ADMIN,
             who=actor,
-            mutate=lambda t, _was: C.coord_set(t, reason=C.REASON_DENIED),
+            mutate=lambda t, _was: C.coord_set(t, reason=C.REASON_DENIED, reviewView=None),
             index_update=lambda _b, _a: {"expires_at": None},
             extra_rows=lambda: [self._audit.hold_denied_row(actor=actor, task_id=task_id)],
         )
@@ -1216,7 +1269,7 @@ class CoordinationService:
         counter is removed. An import task has no index row and is shown as stored."""
         out = pb.Task()
         out.CopyFrom(task)
-        C.coord_set(out, unread=None, reviewed=None)
+        C.coord_set(out, unread=None, reviewed=None, reviewView=None)
         if index is None:
             return out
         state = logical_state(out)

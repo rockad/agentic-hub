@@ -22,7 +22,7 @@ An idle Antigravity session is not woken by an a2a message by itself. This skill
 
 - **Listener:** a background `run_command` that long-polls the coordination server and finishes only when a task arrives. Antigravity resumes an idle session when a background command finishes. While nothing is pending the listener is plain shell and `curl` and costs no model tokens.
 
-There is deliberately no timer, no cron job and no heartbeat: a timer would wake the idle model with an empty inbox, and an idle session with a long history is re-read uncached on every such wake, which burns a large share of the weekly quota for nothing. The listener adds no timer wake either: with `A2A_LISTEN_MAX_S` unset or 0 it never ends to ask for a re-arm, and as a safety cap it ends silently after 7 days at most (a log line only, nothing printed, so the model is not woken; the pre-invocation hook line below asks for the re-arm when the conversation is used again). A listener whose owner process is pid 1 (a detached run) refuses to start unless `A2A_LISTEN_MAX_S` is a positive number. The only backstop is the pre-invocation hook line below. It costs nothing because it rides on a model call the session makes anyway and adds no call of its own.
+There is deliberately no timer, no cron job and no heartbeat: a timer would wake the idle model with an empty inbox, and an idle session with a long history is re-read uncached on every such wake, which burns a large share of the weekly quota for nothing. The listener adds no timer wake either: with `A2A_LISTEN_MAX_S` unset or 0 it never ends to ask for a re-arm, and as a safety cap it ends silently after 7 days at most (a log line only, nothing printed; agy may still resume the session once when the command ends, at most once per 7 days [unverified: needs a live check]; the pre-invocation hook line below asks for the re-arm when the conversation is used again). A listener whose owner process is pid 1 (a detached run) refuses to start unless `A2A_LISTEN_MAX_S` is a positive number. The only backstop is the pre-invocation hook line below. It costs nothing because it rides on a model call the session makes anyway and adds no call of its own.
 
 ## Rules (hard)
 
@@ -62,7 +62,8 @@ The listener exits 0 and prints one constant line. Act on it:
 - `[a2a] listener expired; re-arm.` Re-arm once (step 4). It appears only when the user set a positive `A2A_LISTEN_MAX_S`; with the default there is no such line, the listener ends silently after 7 days at most.
 - No output and exit 0: do not loop and do not re-arm by yourself. The listener cannot say why, so first `manage_task` `list`, then read the last lines of `agy-listen.log` in the state directory (`${A2A_STATE_DIR:-${XDG_STATE_HOME:-~/.local/state}/a2a-coord}`): beside one line per round it names the end reason (409 superseded, 401, 403, 410, owner gone), and never a key.
   - If another `a2a-agy-listen` of this conversation is now running, this one was superseded (409) by it. That is normal: say nothing and leave it.
-  - If none runs, the server or key refused it (401, 403, 410) or its parent process is gone. Tell the user one line and check `a2a-doctor`.
+  - If the last log line says `safety cap` and `reached`, or `owner is pid 1`: that is a normal end. Do not re-arm, do not run `a2a-doctor`, say at most one short line; the pre-invocation hook line asks for a re-arm when the user next prompts this conversation.
+  - If none runs and the log shows neither, the server or key refused it (401, 403, 410) or its parent process is gone. Tell the user one line and check `a2a-doctor`.
 
 ## Hook line
 

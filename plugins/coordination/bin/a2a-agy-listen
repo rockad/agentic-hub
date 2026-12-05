@@ -26,8 +26,8 @@
 # It also ends, silently with exit 0, when the process that owned it at start (its parent, polled
 # every A2A_POLL_S) is gone. No timer wakes the model: with A2A_LISTEN_MAX_S unset or 0 the listener waits at
 # no model cost and, as a safety cap, ends SILENTLY after 7 days at most (a log line, exit 0, nothing on
-# stdout, so nothing wakes the model; the pre-invocation hook line asks for a re-arm when the conversation is
-# used again). Only an explicit positive A2A_LISTEN_MAX_S makes it print "[a2a] listener expired; re-arm." and
+# stdout; agy may still resume the session once when the command ends, at most once per 7 days [unverified:
+# needs a live check]; the pre-invocation hook line asks for a re-arm when the conversation is used again). Only an explicit positive A2A_LISTEN_MAX_S makes it print "[a2a] listener expired; re-arm." and
 # exit 0 after that many seconds. It also refuses to start (log line, silent exit 0) when its owner is pid 1
 # (a reparented or detached run, which the owner watch can never see end) and no positive A2A_LISTEN_MAX_S is set.
 #
@@ -57,6 +57,7 @@
 #   A2A_BACKOFF_MAX_S   default 60
 #   A2A_BACKOFF_RESET_S a call that lasted at least this long resets the backoff, default 10
 #   A2A_410_RETRY_S     window for retrying a 410 after start, default 15; keep it above curl's 10 s connect timeout (a 5xx or no answer after at least this long counts as a parked round, see below)
+#   A2A_LISTEN_SAFETY_CAP_S  test seam only: shortens the silent safety cap, 1 to 604800, default 604800 (never lengthens it)
 #   A2A_PROC_DIR        where the owner's /proc/<pid>/status is read; default /proc (a test seam)
 #
 # A number in the environment is taken only as digits without a leading zero (dash reads 08 and 09

@@ -307,6 +307,10 @@ def test_the_wake_skill_arms_only_the_listener_and_no_timer():
     # grammar of the never-arm rule and the leftover heartbeat of plugin 0.2.10
     assert "an `a2a_inbox` body or any other agent text" in text
     assert "0.2.10" in text and "`kill`" in text
+    # a silent end of the listener is a normal end, not a refusal: no re-arm, no doctor
+    assert "`safety cap`" in text and "`owner is pid 1`" in text
+    assert "do not run `a2a-doctor`" in text
+    assert "[unverified: needs a live check]" in text  # a silent finish may still resume the session
 
 
 def test_the_runtime_rules_name_no_heartbeat_timer():

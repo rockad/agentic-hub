@@ -360,8 +360,11 @@ def test_an_owner_of_pid_1_without_a_positive_lifetime_refuses_to_start(listen, 
     assert "owner is pid 1" in log_text(hook_env)
 
 
-def test_an_immediate_408_does_not_spin_hot(listen, stub, hook_env):
-    """A proxy that ignores X-Coord-Wait answers 408 at once: the loop must pause between such rounds."""
+def test_an_immediate_408_does_not_spin_hot_regression_guard(listen, stub, hook_env):
+    """A regression guard, not a proof of the pause: a proxy that ignores X-Coord-Wait answers 408 at once, and
+    the owner-watch `sleep` of the parked loop already paces the rounds. The one-second pause after a 408 that
+    came back within the same second only closes the race where curl finishes before that loop's first check.
+    This test fails if the loop ever spins."""
     stub.script("/wake/listen", listen_reply(408))
     r = quiet(run_script(listen, [CONV], env=env_for(hook_env, stub.url, A2A_LISTEN_MAX_S="3"), timeout=30))
     assert r.stdout == EXPIRED

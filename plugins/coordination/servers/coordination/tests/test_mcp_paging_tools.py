@@ -11,7 +11,15 @@ import pytest
 from a2a.types import a2a_pb2 as pb
 from conftest import run
 from google.protobuf import json_format
-from mcp_helpers import CARD_AGY, CARD_CLAUDE, H_AGY, H_CLAUDE, H_CLAUDE2, local_caller, make_env
+from mcp_helpers import (
+    CARD_AGY,
+    CARD_CLAUDE,
+    H_AGY,
+    H_CLAUDE,
+    H_CLAUDE2,
+    local_caller,
+    make_env,
+)
 
 from coordination.mcp import frame as F
 from coordination.mcp.cursor import MAX_CURSOR_CHARS

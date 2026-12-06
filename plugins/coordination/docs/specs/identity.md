@@ -62,7 +62,7 @@ Request, strict (an unknown field is `400`; names are listed in the error, value
   - an agy `tools/call` whose conversation (or whose root, for a subagent) has an ended session: the call revives it and proceeds [verified]. S1-MCP refused this with `session_ended`; that is changed.
 - A concurrent revive happens once: the registry update succeeds for one caller only, and only that caller writes the `session_registered` row with `revived` true [verified with six concurrent registrations].
 - **[design]** Only those three routes revive. A call by an `Mcp-Session-Id` that is bound to a handle which has since ended (for example expired by the idle TTL) and the `handle` argument fallback of the other tools still answer `session_ended`; the model recovers by calling `a2a_hello(handle)`, which revives. Reviving on every authenticated call was not part of Z17.
-- This also closes the cost of the first build's default: a session expired by the idle TTL (`A2A_SESSION_IDLE_TTL_H`, default 12 h) and then resumed registers again under its old handle. The SessionEnd hook is not reliable (spec 3.5), so an expiry is the common way a session ends.
+- This also closes the cost of the first build's default: a session expired by the idle TTL (`server.session_idle_ttl_h`, default 12 h) and then resumed registers again under its old handle. The SessionEnd hook is not reliable (spec 3.5), so an expiry is the common way a session ends.
 - An agy `/clear` is a new conversation and a new handle; the old handle stays addressable until it ends, and revives if that conversation resumes [verified].
 
 ## 4. The Claude and agy paths
@@ -117,9 +117,9 @@ Request, strict (an unknown field is `400`; names are listed in the error, value
 
 ## 8. Liveness (spec 5.5)
 
-- `listening`: a parked listener exists (the `ListenerView`; `NoListeners` until WAKE). `active`: a call in the last 15 minutes. `registered`: known, not ended, no call for 15 minutes; it lasts until the idle expiry below (`A2A_SESSION_IDLE_TTL_H`, 12 h by default), so an idle session reads `registered` for hours by design (B6; a parked listener is `listening` and never expires while parked). `ended`: `ended_at` is set; it wins over everything [verified for all four, with a hand-moved clock; verified that a session idle just under the TTL stays `registered` and listed, and is ended just after it, `tests/test_identity.py`].
+- `listening`: a parked listener exists (the `ListenerView`; `NoListeners` until WAKE). `active`: a call in the last 15 minutes. `registered`: known, not ended, no call for 15 minutes; it lasts until the idle expiry below (`server.session_idle_ttl_h`, 12 h by default), so an idle session reads `registered` for hours by design (B6; a parked listener is `listening` and never expires while parked). `ended`: `ended_at` is set; it wins over everything [verified for all four, with a hand-moved clock; verified that a session idle just under the TTL stays `registered` and listed, and is ended just after it, `tests/test_identity.py`].
 - Any authenticated tool call refreshes `last_seen_at` (at most once per 30 s per handle, S1-MCP); a registration refresh is immediate [verified].
-- The idle expiry is the service layer's sweep (`A2A_SESSION_IDLE_TTL_H`, S1-STATE) [verified through `service.sweep()`], and `IdentityService.end_idle`, which also fires the end hooks and writes the audit row (section 6). The app lifespan runs the sweep loop, and the sweep calls `IdentityService.end_idle` (Z18).
+- The idle expiry is the service layer's sweep (`server.session_idle_ttl_h`, S1-STATE) [verified through `service.sweep()`], and `IdentityService.end_idle`, which also fires the end hooks and writes the audit row (section 6). The app lifespan runs the sweep loop, and the sweep calls `IdentityService.end_idle` (Z18).
 - `a2a/cards.py` (`SessionLister`) still computes the same states by itself; it could call `identity.liveness_state`. Not touched: it is S1-A2A's file.
 
 ## 9. Audit events and what is not built here

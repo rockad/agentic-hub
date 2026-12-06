@@ -40,9 +40,9 @@ Success bodies are ProtoJSON with `application/a2a+json`, as the SDK serves them
 ## 3. The cards (spec 3.2, 8.5; D31 to D33, D35, Z13)
 
 - Wire form is ProtoJSON camelCase (`MessageToDict`), no v0.3 compatibility fields, `streaming: false` and `pushNotifications: false` printed, not implied. All eight required fields are present for every card; a card without skills gets one default skill so `skills` is never empty.
-- Interface URLs are `A2A_PUBLIC_URL` plus `/a2a/v1`, never the listen address, one entry per binding (`JSONRPC`, `HTTP+JSON`), `protocolVersion` `1.0`. `tenant` equals the card id.
+- Interface URLs are `server.public_url` plus `/a2a/v1`, never the listen address, one entry per binding (`JSONRPC`, `HTTP+JSON`), `protocolVersion` `1.0`. `tenant` equals the card id.
 - `securitySchemes` has the bearer scheme, `securityRequirements` requires it. The extension URI is `urn:agentic-hub:coordination:v1`, `required: false`.
-- Every description carries the D22 deviation sentence with the configured cap (`A2A_SEND_BLOCK_MAX_S`, not a hard-coded 60).
+- Every description carries the D22 deviation sentence with the configured cap (`server.send_block_max_s`, not a hard-coded 60).
 - A card therefore cannot claim more than the server does: the interface, tenant, security, flags, modes and extension come from the server; the cards file contributes name, description, version and skills.
 - `cards.yaml` schema (S1-AUTH's start-up check enforces only `name`) [design]: `cards[].name` (the card id), optional `description`, `version`, `skills[]` (`id`, optional `name`, `description`, `tags`, `examples`).
 - Cache: `Cache-Control: max-age=60` on every card. Errors and API responses are `no-store`.
@@ -54,7 +54,7 @@ Success bodies are ProtoJSON with `application/a2a+json`, as the SDK serves them
 
 ## 4. Operations (spec 3.3.1)
 
-- All eleven are served. `SendMessage`, `GetTask`, `ListTasks`, `CancelTask` and `GetExtendedAgentCard` work; `SendStreamingMessage` and `SubscribeToTask` answer -32004; the four push operations answer -32003 while `A2A_PUSH_ENABLED=0`, before they look at the task (so they are no oracle for task ids).
+- All eleven are served. `SendMessage`, `GetTask`, `ListTasks`, `CancelTask` and `GetExtendedAgentCard` work; `SendStreamingMessage` and `SubscribeToTask` answer -32004; the four push operations answer -32003 while `server.push_enabled` false, before they look at the task (so they are no oracle for task ids).
 - The JSON-RPC method set is closed to the 11 names. There is no raw-RPC escape hatch and the SDK v0.3 compatibility layer is not used.
 - Order of checks on JSON-RPC: JSON body (-32700), a JSON-RPC 2.0 object, no batch (-32600), then the version (-32009), then the method (-32601), then the caller, then the params (-32602), then the operation. The version check is before the method lookup so a v0.3 client, whose method names differ, is told about the version. On REST the version is checked before the body is read.
 - `A2A-Version`: `1.0` and `1.0.<patch>` are served; a missing header, `0.3` and anything else is -32009 with a message that says to send `1.0` and `data.received` (first 32 characters), `data.supported`. [design] `1.0.x` is accepted because the card says `1.0` and a patch level is not a different protocol; `1.1` is not.
@@ -66,7 +66,7 @@ Success bodies are ProtoJSON with `application/a2a+json`, as the SDK serves them
 
 ### 4.1 Blocking `SendMessage` (D22)
 
-- Without `returnImmediately` the call waits for a terminal or interrupted state, at most `A2A_SEND_BLOCK_MAX_S` (default 60), then returns the current `SUBMITTED` or `WORKING` task. With `returnImmediately` it returns at once. A held task is already `INPUT_REQUIRED` on the wire, so it returns at once.
+- Without `returnImmediately` the call waits for a terminal or interrupted state, at most `server.send_block_max_s` (default 60), then returns the current `SUBMITTED` or `WORKING` task. With `returnImmediately` it returns at once. A held task is already `INPUT_REQUIRED` on the wire, so it returns at once.
 - [design] The wait polls `get_task` every 0.5 s: the service has no change notifier (service-layer.md section 4). A task that vanishes or stops being visible during the wait returns the last view.
 - [verified] by tests: with the cap at 2 s a blocking send on a parked task returns `SUBMITTED` after about 2 s of real time (`test_a_blocking_send_with_a_real_clock_returns_after_about_two_seconds`); the 60 s default is exact in virtual time; the wait ends early when the recipient finishes; `returnImmediately` does not wait.
 
@@ -84,10 +84,10 @@ JSON-RPC answers HTTP 200 for its errors except these 403 and 429, which 3.3 and
 
 ## 5. Push (code present, off; spec 3.3.4)
 
-- With `A2A_PUSH_ENABLED=0` no push store and no sender is built and the card says `pushNotifications: false`. With it on (and `A2A_PUSH_ENC_KEY` set, else building refuses) the card says `true`.
+- With `server.push_enabled` false no push store and no sender is built and the card says `pushNotifications: false`. With it on (and `A2A_PUSH_ENC_KEY` set, else building refuses) the card says `true`.
 - Store: the SDK's `DatabasePushNotificationConfigStore` over the table S1-STORE migrated (`create_table=False`), with the Fernet key. [verified] the URL, token and credentials are not in the table in clear.
 - Screen (`screen_push_url`), run at config time and again at send time: `https` only, no userinfo, port 443 unless an allow-list entry names another, every resolved address must be public (not loopback, link-local, private, unique-local, multicast, reserved, unspecified, the metadata address or `100.64.0.0/10`; an IPv4-mapped IPv6 address is judged as the IPv4 address), an unresolvable name fails closed, and the SDK's `validate_push_notification_url` is always asked.
-- [design] An exact name in `A2A_PUSH_ALLOW_HOSTS` skips the address rules and the SDK validator (and only those), because the SDK validator would refuse exactly the private and tailnet targets the allow-list exists to permit; the scheme, userinfo and port rules still apply.
+- [design] An exact name in `server.push_allow_hosts` skips the address rules and the SDK validator (and only those), because the SDK validator would refuse exactly the private and tailnet targets the allow-list exists to permit; the scheme, userinfo and port rules still apply.
 - Pin: the sender connects to the address the screen approved (the URL carries the address; `Host` and the TLS server name carry the name), follows no redirect (a 3xx is a recorded failure), ignores proxy environment variables, has 5 s connect and read timeouts and reads at most 4 KiB of the response. A name that was public at config time and private at send time is refused at send time because the screen runs again.
 - Originator only (a task the caller cannot see and one it did not originate are the same `TaskNotFound`), at most 3 configs per task (an existing id can still be updated), `url` at most 2048 bytes, `token` 256, `credentials` 1024 [design: the size caps].
 - The pushed payload is the Task without the internal `coord` metadata. A push failure never raises and never changes task state.

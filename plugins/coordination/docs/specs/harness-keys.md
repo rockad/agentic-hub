@@ -38,14 +38,14 @@ One key per card: one per harness per machine, shared by every session of that h
 
 ### 3.2 Overrides
 
-The settings file `~/.config/a2a-coord/settings` (see the README, Settings file) names another key file per harness:
+`config.json` (`~/.config/a2a-coord/config/config.json`, see [`config.md`](config.md)) names another key file per harness, in the key `harness.key_file`, stored as `harnesses.<harness>.key_file`:
 
-| Harness id | Settings name |
+| Harness id | Config key |
 | --- | --- |
-| `claude-code` | `A2A_KEY_FILE` |
-| `antigravity` | `A2A_AGY_KEY_FILE` |
+| `claude-code` | `harnesses.claude-code.key_file` |
+| `antigravity` | `harnesses.antigravity.key_file` |
 
-A set override replaces the canonical path. The environment variable of the same name wins over the settings file, as for every other setting. However, because Claude Code strips credential-named environment variables (including any containing `KEY`, such as `A2A_KEY_FILE`) when spawning plugin `headersHelper`, a `claude-code` key-file override **must be set in `~/.config/a2a-coord/settings`** rather than relying on the shell environment. `a2a-doctor` warns if `A2A_KEY_FILE` is set in the shell environment without matching the settings file. **`A2A_API_KEY` is not read by anything**: not by the hooks, not by the helper, not by the doctor [verified: `tests/test_mcp_headers.py::test_a2a_api_key_env_var_is_completely_ignored` and `tests/test_doctor.py::test_a2a_api_key_is_not_checked_or_warned_and_never_printed`]. A shell that still exports it does no harm and does no good.
+A set override replaces the canonical path. `key_file` is a path only, never a key, and it is a `security` key: `bin/a2a-config set` asks for a terminal and a typed phrase. **No environment variable overrides it** (it is not an `env override` key), so the old `A2A_KEY_FILE` and `A2A_AGY_KEY_FILE` are ignored and `a2a-doctor` says so. That also removes the old trap that Claude Code strips credential-named environment variables (any name containing `KEY`) when spawning `headersHelper`: the path is read from the file, which the helper can read. **`A2A_API_KEY` is not read by anything**: not by the hooks, not by the helper, not by the doctor [verified: `tests/test_mcp_headers.py::test_a2a_api_key_env_var_is_completely_ignored` and `tests/test_doctor.py::test_a2a_api_key_is_not_checked_or_warned_and_never_printed`]. A shell that still exports it does no harm and does no good.
 
 ### 3.3 Fallbacks for one release
 
@@ -145,7 +145,7 @@ All built and covered by `tests/test_doctor.py` [verified: the cases named in se
 
 A new harness is exactly:
 
-1. One row in the table of `bin/a2a-lib.sh` and the doctor (harness id, card prefix, key file, settings override name, old source if any).
+1. One row in the table of `bin/a2a-lib.sh` and the doctor (harness id, card prefix, key file, the `harness.key_file` entry in `config.json`, old source if any).
 2. One section of this file, headed by the harness id, ending with a line that starts exactly `Second copy:` followed by `none` or by where the second copy lives. If a harness's MCP client can read a file or run a helper, the answer is `none`.
 3. One test block that exercises the hook read, the doctor checks and, when there is a second copy, the hash comparison.
 

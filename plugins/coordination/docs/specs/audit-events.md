@@ -1,6 +1,6 @@
 # Audit events and observability (S1-OBS)
 
-Status 2026-11-15: merged to `main` (PR #62, `d09799f`). The acceptance split in section 2 was ratified by the user on 2026-11-15 (decision Z6). Source: [`server-api.md`](https://github.com/rockad/agentic-hub/blob/main/plugins/coordination/docs/specs/server-api.md) 1.3 (audit rules), 1.5 (`A2A_LOG_LEVEL`), 2.1, 3.6 (`dump_age_h`), 3.7 (`/healthz`); implementation plan section S1-OBS.
+Status 2026-11-15: merged to `main` (PR #62, `d09799f`). The acceptance split in section 2 was ratified by the user on 2026-11-15 (decision Z6). Source: [`server-api.md`](https://github.com/rockad/agentic-hub/blob/main/plugins/coordination/docs/specs/server-api.md) 1.3 (audit rules), 1.5 (`server.log_level`), 2.1, 3.6 (`dump_age_h`), 3.7 (`/healthz`); implementation plan section S1-OBS.
 
 Labels: **spec** is written in `server-api.md`. **[design]** is a choice S1-OBS made where the spec is silent; any of it can change without reopening a decision.
 
@@ -8,7 +8,7 @@ Labels: **spec** is written in `server-api.md`. **[design]** is a choice S1-OBS 
 
 - `coordination/audit/`: the event types, the writer, the storage interface it needs, an in-memory test double and (S1-STATE) `audit/sql.py`, the `audit` table writer with its transaction-joining variant (section 2).
 - `coordination/logging/`: JSON-lines logging, credential scrubbing, and the `Authorization` redaction middleware.
-- `coordination/app.py`: the middleware, `POST /status` (off unless `A2A_STATUS_ENABLED=1`) and `/healthz`.
+- `coordination/app.py`: the middleware, `POST /status` (off unless `server.status_enabled` true) and `/healthz`.
 - `coordination/backup_status.py`: `status_fields`, the `dump_age_h` field of the `/status` response.
 
 ## 2. The audit table, and how a row joins a transaction
@@ -94,7 +94,7 @@ Spec 2.1: "Auth failures are logged in `audit` as a sampled count, not one row p
 
 ## 6. Logging
 
-- `A2A_LOG_LEVEL`: `debug`, `info` (default), `warning`, `error`, `critical`. Case-insensitive, stored lower-case. Any other value (including `trace`, `warn`, empty) stops the server at start with a `ConfigError` that names the variable [design: the spec gives only the default].
+- `server.log_level`: `debug`, `info` (default), `warning`, `error`, `critical`. Case-insensitive, stored lower-case. Any other value (including `trace`, `warn`, empty) stops the server at start with a `ConfigError` that names the variable [design: the spec gives only the default].
 - `app.main` calls `configure_logging(level)` once and runs uvicorn with `log_config=None`, so uvicorn's own logs go through the same handler.
 - Output is one JSON object per line: `ts`, `level`, `logger`, `msg`, and optional `fields` (pass `extra={"fields": {...}}`) and `exc`.
 - Scrubbing (`coordination.logging.redact`): `a2ak_...` keys, `Bearer` and `Basic` values and the value after an `Authorization` name are replaced by `[REDACTED]` in the message, the fields and the traceback. The configured `A2A_KEY_PEPPER` and `A2A_PUSH_ENC_KEY` values are removed by exact match as well.
@@ -114,7 +114,7 @@ Spec 2.1: "Auth failures are logged in `audit` as a sampled count, not one row p
 
 ## 9. `dump_age_h` in `/status`
 
-Spec 3.6. `POST /status` is registered only when `A2A_STATUS_ENABLED=1` (default 0, so the route does not exist and answers 404).
+Spec 3.6. `POST /status` is registered only when `server.status_enabled` true (default 0, so the route does not exist and answers 404).
 
 - The response carries `dump_age_h`: hours since the last good dump, two decimals, from the `last_ok` file (`A2A_DUMP_LAST_OK_FILE`). `null` before the first successful dump, or when the file is empty, unparsable or has no UTC offset.
 - Stale means older than 36 h (`STALE_AFTER_H`). The spec's response has the one numeric field and "nothing else", so there is no separate stale flag in the body: a client compares the number with 36. The server also writes a `warning` log line (`database dump is stale`, with `dump_age_h`) on each `/status` call while the dump is stale. Exactly 36.0 is not stale; `null` is never stale.

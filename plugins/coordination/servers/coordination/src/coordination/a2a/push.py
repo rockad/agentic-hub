@@ -1,6 +1,6 @@
 """Push notification configuration and delivery: code present, off at S1 (spec 3.3.4, 10).
 
-Nothing here is reachable while `A2A_PUSH_ENABLED=0`: the four push operations answer -32003 before
+Nothing here is reachable while `server.push_enabled` is false: the four push operations answer -32003 before
 they look at anything (`operations.py`), and no sender is built. With the flag on:
 
 - Store: the SDK's `DatabasePushNotificationConfigStore` over the `push_notification_configs` table
@@ -8,17 +8,17 @@ they look at anything (`operations.py`), and no sender is built. With the flag o
   the whole config, token and credentials included, is encrypted at rest.
 - Screen: `screen_push_url`, run at config time and again at send time. The SDK's
   `validate_push_notification_url` is always passed, with one documented exception [design]: a
-  hostname in `A2A_PUSH_ALLOW_HOSTS` is the one way to permit a private or tailnet target, and the
+  hostname in `server.push_allow_hosts` is the one way to permit a private or tailnet target, and the
   SDK's validator would refuse exactly those, so an allow-listed name skips it (and only it).
   The rules of spec 3.3.4: `https` only, no userinfo, every resolved address public (not loopback,
   link-local, private, unique-local, multicast, reserved, the metadata address or `100.64.0.0/10`),
   port 443 unless an allow-list entry names another.
 - Pin: the sender connects to the address the screen approved, not to a second resolution of the
   name (the URL carries the address, `Host` and the TLS server name carry the hostname), does not
-  follow redirects, reads no proxy settings from the environment, has 5 s connect and read
-  timeouts and ignores the response body beyond a small cap. A name that was public at config time
+  follow redirects, reads no proxy settings from the environment, has connect and read
+  timeouts (`server.push_timeout_s`, 5 s by default) and ignores the response body beyond a small cap. A name that was public at config time
   and private at send time is refused at send time because the screen runs again.
-- Originator only, at most 3 configs per task (`PushConfigs`; the originator check itself is in
+- Originator only, at most `server.push_max_configs_per_task` (3) configs per task (`PushConfigs`; the originator check itself is in
   `operations.py`, which has the task index).
 - The pushed payload is the Task with the internal `coord.*` metadata removed. A push failure
   never changes task state and never raises.
@@ -48,15 +48,14 @@ from a2a.utils.push_url_validator import validate_push_notification_url
 from google.protobuf import json_format
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from coordination import tunables
 from coordination.a2a import errors as E
 
 log = logging.getLogger("coordination.a2a.push")
 
-MAX_CONFIGS_PER_TASK = 3  # spec 3.3.4
 MAX_URL_BYTES = 2048
 MAX_TOKEN_BYTES = 256
 MAX_CREDENTIALS_BYTES = 1024
-TIMEOUT_S = 5.0  # connect and read (spec 3.3.4)
 MAX_RESPONSE_BYTES = 4096  # the response body is ignored beyond this
 
 Resolver = Callable[[str, int], Awaitable[list[str]]]
@@ -208,7 +207,7 @@ class PushConfigs:
         *,
         resolve: Resolver = system_resolver,
         validator: UrlValidator = validate_push_notification_url,
-        max_per_task: int = MAX_CONFIGS_PER_TASK,
+        max_per_task: int | None = None,
     ) -> None:
         if not encryption_key:
             raise ValueError("push configs are stored encrypted: A2A_PUSH_ENC_KEY is required")
@@ -217,7 +216,7 @@ class PushConfigs:
         self._allow = tuple(allow_hosts)
         self._resolve = resolve
         self._validator = validator
-        self._max = max_per_task
+        self._max = tunables.get().push_max_configs_per_task if max_per_task is None else max_per_task
 
     async def create(self, principal: str, task_id: str, config: pb.TaskPushNotificationConfig) -> pb.TaskPushNotificationConfig:
         if not config.url:
@@ -289,14 +288,14 @@ class PushSender:
         resolve: Resolver = system_resolver,
         validator: UrlValidator = validate_push_notification_url,
         transport: httpx.AsyncBaseTransport | None = None,
-        timeout_s: float = TIMEOUT_S,
+        timeout_s: float | None = None,
     ) -> None:
         self._store = store
         self._allow = tuple(allow_hosts)
         self._resolve = resolve
         self._validator = validator
         self._transport = transport
-        self._timeout = timeout_s
+        self._timeout = float(tunables.get().push_timeout_s) if timeout_s is None else timeout_s
 
     async def send(self, task: pb.Task) -> list[Delivery]:
         try:

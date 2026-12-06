@@ -965,7 +965,7 @@ class CoordTaskStore:
 
     async def working_of_ended_sessions(self, ended_before: datetime, limit: int) -> list[str]:
         """Ids of `WORKING` tasks whose session ended before `ended_before` (spec 6.2: a WORKING
-        task of an ended session becomes FAILED after `A2A_WORKING_TTL_H`)."""
+        task of an ended session becomes FAILED after `server.working_ttl_h`)."""
         ix, tm = task_index, self._tm
         stmt = (
             sa.select(ix.c.task_id)

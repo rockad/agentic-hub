@@ -2,7 +2,7 @@
 
 A key is `a2ak_<env>_<keyid>_<secret>`:
 
-- `<env>` is `dev` or `live` and must equal `A2A_ENV`, so a dev key never works on production;
+- `<env>` is `dev` or `live` and must equal `server.env`, so a dev key never works on production;
 - `<keyid>` is 8 hex characters, stored in clear and indexed (`api_keys.key_id`);
 - `<secret>` is 43 characters of base64url, 256 bits from `secrets.token_bytes`.
 

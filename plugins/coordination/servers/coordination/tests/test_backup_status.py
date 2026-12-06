@@ -2,7 +2,9 @@ from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
-from coordination.backup_status import STALE_AFTER_H, dump_age_h, is_stale, read_last_ok
+from coordination import tunables
+from coordination.backup_status import dump_age_h, is_stale, read_last_ok
+from coordination.config import Config
 
 NOW = datetime(2026, 11, 12, 14, 0, 0, tzinfo=UTC)
 
@@ -69,7 +71,7 @@ def test_now_must_be_aware(tmp_path):
 
 
 def test_stale_boundary_is_strictly_over_36_hours():
-    assert STALE_AFTER_H == 36.0
+    assert tunables.get().stale_dump_after_h == 36.0
     assert is_stale(36.0) is False
     assert is_stale(36.01) is True
     assert is_stale(0.0) is False
@@ -87,3 +89,11 @@ def test_end_to_end_stale_after_36h(tmp_path):
     assert age == 40.0 and is_stale(age)
     p = last_ok(tmp_path, "2026-11-11T02:00:00Z\n")  # 36 h exactly
     assert dump_age_h(p, NOW) == 36.0 and not is_stale(dump_age_h(p, NOW))
+
+
+def test_the_stale_limit_is_the_config_key_and_an_explicit_limit_wins():
+    tunables.install(Config.from_data({"server": {"stale_dump_after_h": 2}}))
+    assert is_stale(2.0) is False and is_stale(2.01) is True
+    assert is_stale(2.01, 3.0) is False  # a limit given by the caller wins over the installed config
+    tunables.install(Config.from_data({"server": {"stale_dump_after_h": 100}}))
+    assert is_stale(40.0) is False and is_stale(100.01) is True

@@ -19,13 +19,18 @@ from coordination.wake.outcomes import (
     GONE,
     KEY_REVOKED,
     ROUND_END,
-    SHUTDOWN,
     SUPERSEDED,
     Release,
+    shutdown,
     woken,
 )
 from coordination.wake.routes import response_for
-from coordination.wake.rules import Announcer, ParkLimiter, anti_loop_blocked, fingerprint
+from coordination.wake.rules import (
+    Announcer,
+    ParkLimiter,
+    anti_loop_blocked,
+    fingerprint,
+)
 from coordination.wake.store import WakeRow
 from coordination.wake.table import ListenerTable
 
@@ -64,21 +69,21 @@ def test_status_table_of_the_release_constants():
     assert (SUPERSEDED.status, SUPERSEDED.reason) == (409, "superseded")
     assert (KEY_REVOKED.status, KEY_REVOKED.reason) == (403, None)
     assert (ENDED.status, ENDED.reason) == (410, "ended")
-    assert (SHUTDOWN.status, SHUTDOWN.retry_after) == (503, 5)
+    assert (shutdown().status, shutdown().retry_after) == (503, 5)  # server.wake_shutdown_retry_after_s
     assert GONE.status == 499 and not GONE.body
 
 
 def test_response_for_never_writes_a_body_except_the_200_count():
     ok = response_for(woken(7))
     assert ok.status_code == 200 and ok.body == b"7" and ok.media_type == "text/plain"
-    for release in (ROUND_END, SUPERSEDED, KEY_REVOKED, ENDED, SHUTDOWN, GONE):
+    for release in (ROUND_END, SUPERSEDED, KEY_REVOKED, ENDED, shutdown(), GONE):
         r = response_for(release)
         assert r.body == b""
         assert r.headers["cache-control"] == "no-store"
     assert response_for(SUPERSEDED).headers["x-coord-reason"] == "superseded"
     assert response_for(ENDED).headers["x-coord-reason"] == "ended"
-    shutdown = response_for(SHUTDOWN)
-    assert shutdown.status_code == 503 and shutdown.headers["retry-after"] == "5"
+    shut = response_for(shutdown())
+    assert shut.status_code == 503 and shut.headers["retry-after"] == "5"
     assert response_for(GONE).status_code == 408  # the client is gone; nobody reads it
 
 
@@ -171,7 +176,7 @@ def test_shutdown_answers_everyone_503_and_refuses_new_listeners():
         b = table.park(H3, "claude-code@mac", "k2")
         assert not table.closing
         assert table.begin_shutdown() == 2
-        assert a.future.result() == SHUTDOWN and b.future.result() == SHUTDOWN
+        assert a.future.result() == shutdown() and b.future.result() == shutdown()
         assert table.closing and table.count() == 0
         assert table.begin_shutdown() == 0  # idempotent
 
@@ -392,3 +397,47 @@ def test_announcer_token_makes_a_different_set_fresh_but_a_repeat_is_not():
     assert ann.check("h", 0, now, record=True, token="b") is False and ann.check("h", 1, now, record=True, token="b") is True
     plain = Announcer()  # no token: the count-only rule of spec 7.5 is unchanged
     assert plain.check("h", 2, now, record=True) is True and plain.check("h", 2, now, record=True) is False
+
+
+def test_shutdown_retry_after_is_the_config_key():
+    from coordination import tunables
+    from coordination.config import Config
+
+    tunables.install(Config.from_data({"server": {"wake_shutdown_retry_after_s": 17}}))
+    assert shutdown().retry_after == 17
+    assert response_for(shutdown()).headers["retry-after"] == "17"
+    assert shutdown(3).retry_after == 3  # an explicit value wins
+
+
+def test_the_wake_rules_read_their_values_from_the_installed_config():
+    from coordination import tunables
+    from coordination.config import Config
+
+    tunables.install(
+        Config.from_data(
+            {
+                "server": {
+                    "wake_antiloop_streak": 2,
+                    "wake_antiloop_hold_h": 0.5,
+                    "wake_announce_repeat_s": 30,
+                    "wake_park_limit": 4,
+                    "wake_park_window_s": 10,
+                }
+            }
+        )
+    )
+    now = T0
+    rows = newest_first(wake_row(1, T0 - timedelta(minutes=2)), wake_row(2, T0 - timedelta(minutes=1)))
+    assert anti_loop_blocked(rows, KEY, now) is True  # two unconfirmed wakes inside half an hour
+    assert anti_loop_blocked(rows[:1], KEY, now) is False  # the streak is 2, not 3
+    assert anti_loop_blocked(rows, KEY, now + timedelta(minutes=31)) is False  # the hold is half an hour
+
+    announcer = Announcer()
+    assert announcer.check("h", 3, now, record=True) is True
+    assert announcer.check("h", 3, now + timedelta(seconds=29), record=True) is False
+    assert announcer.check("h", 3, now + timedelta(seconds=31), record=True) is True
+
+    parks = ParkLimiter()
+    assert [parks.check("h", float(i) * 0.1) for i in range(4)] == [None] * 4
+    assert parks.check("h", 0.5) is not None  # the fifth park inside the window is refused
+    assert parks.check("h", 11.0) is None  # the window (10 s) has passed

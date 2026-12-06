@@ -5,7 +5,7 @@
 - `jsonrpc`, `rest`: the two bindings, which parse, call one operation and render.
 - `context`: the `A2A-Version` check (D33) and the caller built from the API key.
 - `errors`: `A2AProblem` and how service errors map to the wire.
-- `push`: push configuration and delivery, present and off (`A2A_PUSH_ENABLED=0`).
+- `push`: push configuration and delivery, present and off (`server.push_enabled` is false).
 
 `build_a2a` wires them into one `A2AEndpoint`; `coordination.app.create_app` adds its routes behind
 the shared access-control middleware. Spec: docs/specs/a2a.md.
@@ -136,10 +136,20 @@ def build_a2a(
     if config.push_enabled:
         extra = {"validator": push_validator} if push_validator is not None else {}
         push = PushConfigs(
-            engine, config.push_enc_key or "", config.push_allow_hosts, resolve=push_resolve, **extra
+            engine,
+            config.push_enc_key or "",
+            config.push_allow_hosts,
+            resolve=push_resolve,
+            max_per_task=config.push_max_configs_per_task,
+            **extra,
         )
         sender = PushSender(
-            push.store, config.push_allow_hosts, resolve=push_resolve, transport=push_transport, **extra
+            push.store,
+            config.push_allow_hosts,
+            resolve=push_resolve,
+            transport=push_transport,
+            timeout_s=float(config.push_timeout_s),
+            **extra,
         )
     ops = A2AOperations(
         config, service, store, registry, builder, sessions,

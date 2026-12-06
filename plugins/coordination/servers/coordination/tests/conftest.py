@@ -29,7 +29,20 @@ from pathlib import Path
 import pytest
 import yaml
 
+from coordination import tunables
 from coordination.config import Config
+
+
+@pytest.fixture(autouse=True)
+def _reset_tunables() -> Iterator[None]:
+    """The installed `Config` (`coordination.tunables`) is process-wide: back to the schema defaults before
+    and after every test, so a test that installs one (or builds an app that does) never leaks it."""
+    tunables.reset()
+    try:
+        yield
+    finally:
+        tunables.reset()
+
 
 # Inside the image build stage the tests live at /src/tests, which has no plugin root above it;
 # start_postgres() skips there (no docker) before it reads the compose file.
@@ -77,7 +90,7 @@ class PgServer:
             "db_password_file": str(self.password_file),
         }
         values.update(overrides)
-        return dataclasses.replace(Config.from_env({}), **values)
+        return dataclasses.replace(Config.from_data({}), **values)
 
     def psql(self, database: str, sql: str) -> str:
         """Run SQL as the superuser inside the container over stdin (no password in argv)."""

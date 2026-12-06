@@ -4,7 +4,8 @@ Reads, plus the one write the TTL sweep owns: marking an idle session ended. Reg
 and loading the cards file belong to S1-ID and S1-AUTH; this module never inserts either.
 
 Liveness (spec 5.5): `ended` when `ended_at` is set; `active` when not ended and `last_seen_at` is
-within 15 minutes; `listening` is the in-memory `ListenerView`, not stored.
+within `server.active_window_min` minutes (15 by default); `listening` is the in-memory `ListenerView`,
+not stored.
 """
 
 from __future__ import annotations
@@ -15,10 +16,14 @@ from datetime import datetime, timedelta
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from coordination import tunables
 from coordination.store.tables import cards, sessions
 
-#: A session with an authenticated call inside this window is `active` (spec 5.5) [design].
-ACTIVE_WINDOW = timedelta(minutes=15)
+
+def active_window() -> timedelta:
+    """A session with an authenticated call inside this window is `active` (spec 5.5) [design]:
+    `server.active_window_min` minutes (15 by default)."""
+    return timedelta(minutes=tunables.get().active_window_min)
 
 
 @dataclass(frozen=True)
@@ -36,7 +41,7 @@ class Session:
         return self.ended_at is not None
 
     def active(self, now: datetime) -> bool:
-        return self.ended_at is None and now - self.last_seen_at <= ACTIVE_WINDOW
+        return self.ended_at is None and now - self.last_seen_at <= active_window()
 
 
 class Directory:
@@ -60,7 +65,7 @@ class Directory:
             .where(
                 sessions.c.card_id == card_id,
                 sessions.c.ended_at.is_(None),
-                sessions.c.last_seen_at >= now - ACTIVE_WINDOW,
+                sessions.c.last_seen_at >= now - active_window(),
             )
             .order_by(sessions.c.registered_at.desc(), sessions.c.handle)
             .limit(1)
@@ -72,7 +77,7 @@ class Directory:
         return _session(row) if row is not None else None
 
     async def end_idle(self, last_seen_before: datetime, now: datetime) -> int:
-        """Mark sessions with no call since `last_seen_before` as ended (`A2A_SESSION_IDLE_TTL_H`)."""
+        """Mark sessions with no call since `last_seen_before` as ended (`server.session_idle_ttl_h`)."""
         stmt = (
             sa.update(sessions)
             .where(sessions.c.ended_at.is_(None), sessions.c.last_seen_at < last_seen_before)

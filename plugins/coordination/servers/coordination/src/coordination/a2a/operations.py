@@ -9,12 +9,12 @@ visibility, trust by origin, the state machine, `message_id` idempotency and the
 What this module adds on top of the service:
 
 - the closed method set, with the two stream operations answering -32004 and the four push
-  operations answering -32003 while `A2A_PUSH_ENABLED=0`;
+  operations answering -32003 while `server.push_enabled` is false;
 - the tenant rules (spec 3.3): empty tenant is the front desk, a message to it is refused with a
   pointer to the member card path (Z13); a remote-peer key's tenant outside `cards_allowed`, or one
   that is not a defined card, is `CardNotAllowed`, the same answer for both (X3);
 - the blocking wait of `SendMessage` (D22): a request without `returnImmediately` waits at most
-  `A2A_SEND_BLOCK_MAX_S` for a terminal or interrupted state, then returns the current task. The
+  `server.send_block_max_s` for a terminal or interrupted state, then returns the current task. The
   wait polls `get_task`: the service has no change notifier (service-layer.md section 4);
 - history trimming (`historyLength`), artifact omission, and the extended card.
 """
@@ -142,7 +142,7 @@ class A2AOperations:
         return pb.SendMessageResponse(task=task)
 
     async def _wait(self, caller: Caller, task: pb.Task) -> pb.Task:
-        """D22: wait at most `A2A_SEND_BLOCK_MAX_S` for a terminal or interrupted state, then
+        """D22: wait at most `server.send_block_max_s` for a terminal or interrupted state, then
         return the current task. A held task is already `INPUT_REQUIRED`, so it returns at once."""
         cap = max(0, self._config.send_block_max_s)
         if cap == 0 or task.status.state not in WAITING:

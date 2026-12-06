@@ -3,8 +3,6 @@ release waits for every page, a RE-HELD follow-up starts the reading again, and 
 
 from __future__ import annotations
 
-from release_helpers import release_for_test
-
 import asyncio
 from datetime import UTC
 
@@ -12,12 +10,14 @@ import pytest
 from a2a.types import a2a_pb2 as pb
 from conftest import run
 from google.protobuf import json_format
+from release_helpers import release_for_test
+from service_helpers import CARD_A, H_A1, local, msg, remote, service_env, to_meta
+from tdefaults import D
 
 from coordination.admin.protocol import AdminError
 from coordination.admin.review import ReviewAdmin
-from coordination.mcp.frame import MAX_RESULT_BYTES, render_text
+from coordination.mcp.frame import render_text
 from coordination.service import coord as C
-from service_helpers import CARD_A, H_A1, local, msg, remote, service_env, to_meta
 
 S = pb.TaskState
 ACTOR = "admin:uid1000"
@@ -183,7 +183,7 @@ def test_every_page_the_server_serves_is_under_the_cap(config):
             return [await show(review, task.id, page=n) for n in range(1, total + 1)]
 
     for shown in run(go()):
-        assert len(render_text(shown["frame"]).encode()) <= MAX_RESULT_BYTES
+        assert len(render_text(shown["frame"]).encode()) <= D.max_result_bytes
         assert shown["frame"]["untrusted"] is True
 
 

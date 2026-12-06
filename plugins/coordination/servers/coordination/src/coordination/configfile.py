@@ -60,6 +60,7 @@ class Key:
     nullable: bool = False
     fmt: str | None = None
     harnesses: tuple[str, ...] = ()  # only for `harness.*` keys: the harnesses that have it
+    reserved: str | None = None  # work stream that will read the key; None: read today
 
     @property
     def section(self) -> str:
@@ -112,6 +113,7 @@ class Schema:
                 nullable=bool(entry.get("nullable", False)),
                 fmt=entry.get("format"),
                 harnesses=tuple(entry.get("harnesses", ())),
+                reserved=entry.get("reserved"),
             )
             self.keys[key.key] = key
         self.constraints: list[Mapping[str, str]] = list(raw.get("constraints", []))
@@ -289,12 +291,26 @@ def _constraint_problems(data: Mapping[str, Any], sch: Schema) -> list[str]:
     for rule in sch.constraints:
         if rule.get("rule") != "le":
             continue
-        a, b = rule["a"], rule["b"]
-        va = _section_value(data, sch.keys[a])
-        vb = _section_value(data, sch.keys[b])
+        ka, kb = sch.keys[rule["a"]], sch.keys[rule["b"]]
+        if ka.section == "harness" or kb.section == "harness":
+            # A pair of per-harness keys is compared inside each harness that has both.
+            for harness in sch.harnesses:
+                if harness in ka.harnesses and harness in kb.harnesses:
+                    va, vb = _harness_value(data, ka, harness), _harness_value(data, kb, harness)
+                    if va is not None and vb is not None and va > vb:
+                        out.append(f"harnesses.{harness}: {rule['message']}")
+            continue
+        va = _section_value(data, ka)
+        vb = _section_value(data, kb)
         if va is not None and vb is not None and va > vb:
             out.append(rule["message"])
     return out
+
+
+def _harness_value(data: Mapping[str, Any], key: Key, harness: str) -> Any:
+    harnesses = data.get("harnesses", {})
+    body = harnesses.get(harness, {}) if isinstance(harnesses, dict) else {}
+    return body.get(key.name, key.default) if isinstance(body, dict) else key.default
 
 
 def _section_value(data: Mapping[str, Any], key: Key) -> Any:
@@ -427,7 +443,10 @@ def effective(
         if key.cls == "env-override" and key.env:
             raw = environ.get(key.env)
             if raw is not None and raw != "":
-                parsed = parse_text(key, raw)
+                try:
+                    parsed = parse_text(key, raw)
+                except ConfigFileError as exc:
+                    raise ConfigFileError(f"{key.env}: {exc}") from None
                 reason = check_value(key, parsed)
                 if reason:
                     raise ConfigFileError(f"{key.env}: {reason}")
@@ -446,7 +465,7 @@ def ignored_env(environ: Mapping[str, str], sch: Schema | None = None) -> list[t
     old_to_key: dict[str, str] = {}
     for key in sch.keys.values():
         for token in re.findall(r"\bA2A_[A-Z0-9_]+\b", key.old):
-            old_to_key.setdefault(token, key.key)
+            old_to_key.setdefault(token, key.key if key.section != "harness" else f"harnesses.<harness>.{key.name}")
     out: list[tuple[str, str]] = []
     for name in sorted(environ):
         if not name.startswith("A2A_") or name in allowed or name.startswith(("A2A_TEST_", "A2A_TCK_")):

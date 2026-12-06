@@ -9,13 +9,13 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
-
 from a2a.types import a2a_pb2 as pb
 from google.protobuf import json_format
+from tdefaults import D
+
 from coordination.admin.protocol import AdminError
 from coordination.admin.review import ReviewAdmin, _released
-from coordination.mcp.frame import MAX_RESULT_BYTES, render_text
-from coordination.service.types import MAX_PAGES
+from coordination.mcp.frame import render_text
 from coordination.service import ReleaseGate
 from coordination.service import coord as C
 from coordination.store.task_store import IndexRow
@@ -170,7 +170,7 @@ def test_show_splits_a_task_of_oversized_data_parts_into_pages_and_counts_their_
     assert first["size_bytes"] > 8 * 31 * 1024 and first["page"] == 1
     seen = []
     for p in pages[:total]:
-        assert len(render_text(p["frame"]).encode()) <= MAX_RESULT_BYTES
+        assert len(render_text(p["frame"]).encode()) <= D.max_result_bytes
         assert "truncated" not in p["frame"] and "omitted_tasks" not in p["frame"]
         seen += [part["data"]["i"] for t in p["frame"]["tasks"] for m in t["messages"] for part in m["parts"]]
     assert seen == list(range(8))
@@ -198,11 +198,11 @@ def test_show_all_must_be_a_boolean(bad):
 
 
 def test_show_all_keeps_the_display_cap():
-    big = "x" * (MAX_RESULT_BYTES * 2)
+    big = "x" * (D.max_result_bytes * 2)
     task = make_task([big, "new follow-up"], reviewed=1)
     shown = show(task, all=True)
     assert shown["frame"]["truncated"] is True
-    assert len(render_text(shown["frame"]).encode()) <= MAX_RESULT_BYTES
+    assert len(render_text(shown["frame"]).encode()) <= D.max_result_bytes
     assert texts(shown["frame"])[1] == "new follow-up"  # the longest text is cut first, the new message survives
 
 
@@ -380,7 +380,7 @@ def test_a_body_beyond_the_page_bound_refuses_the_release():
     service = FakeService(task)
     review = ReviewAdmin(service, FakeTasks(task))  # type: ignore[arg-type]
     shown = run_show(review, task)
-    assert shown["total_pages"] == MAX_PAGES and shown["omitted_parts"] > 0
+    assert shown["total_pages"] == D.max_pages and shown["omitted_parts"] > 0
     assert shown["frame"]["truncated"] is True and shown["frame"]["omitted_parts"] == shown["omitted_parts"]
     with pytest.raises(AdminError) as e:
         run_release(review, task)

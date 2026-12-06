@@ -20,10 +20,10 @@ from mcp_helpers import (
     local_caller,
     make_env,
 )
+from tdefaults import D
 
 from coordination.mcp import frame as F
 from coordination.mcp.cursor import MAX_CURSOR_CHARS
-from coordination.mcp.tools import CURSOR_TTL_S
 from coordination.service import CoordinationService
 from coordination.service.errors import CardNotAllowed
 
@@ -136,7 +136,7 @@ def test_get_pages_a_big_task_losslessly_and_page_one_is_the_only_read_that_mark
     assert "nextCursor" not in frames[-1]
     # every page is inside the cap and keeps the untrusted framing
     for f in frames:
-        assert len(F.render_text(f).encode()) <= F.MAX_RESULT_BYTES
+        assert len(F.render_text(f).encode()) <= D.max_result_bytes
         assert f["untrusted"] is True and f["notice"] == F.UNTRUSTED_NOTICE and f["origin"]
     assert [bool(g["kwargs"].get("mark_seen")) for g in gets] == [True] + [False] * (len(frames) - 1)
 
@@ -188,7 +188,7 @@ def test_a_cursor_is_refused_for_another_tool_task_history_length_session_proces
     fresh.call(env.keys.claude, "a2a_hello", {"handle": H_CLAUDE})
     refused(fresh, env.keys.claude, "a2a_get", {"task_id": tid, "cursor": cursor})
     assert not c.call(env.keys.claude, "a2a_get", {"task_id": tid, "cursor": cursor}).is_error  # the original still works
-    env.clock.advance(seconds=CURSOR_TTL_S + 1)
+    env.clock.advance(seconds=D.cursor_ttl_s + 1)
     refused(c, env.keys.claude, "a2a_get", {"task_id": tid, "cursor": cursor})  # expired
 
 
@@ -248,7 +248,7 @@ def test_a_revoked_card_grant_refusal_reaches_the_paged_read_and_leaks_no_body(e
 def test_a_hostile_many_part_task_is_bounded_by_the_page_limit_and_says_what_is_left_out(env):
     c = bound(env)
     tid = agy_sends_big(env, count=8)
-    for _ in range(40):  # 40 more messages of 8 big parts: far more than MAX_PAGES pages can hold
+    for _ in range(40):  # 40 more messages of 8 big parts: far more than server.max_pages pages can hold
         message = big_message(8, task_id=tid)
         run(env.service.send_message(local_caller(CARD_AGY, handle=H_AGY), CARD_CLAUDE, message, metadata={"coord": {"to": H_CLAUDE}}))
     first = c.call(env.keys.claude, "a2a_get", {"task_id": tid, "history_length": 50})
@@ -375,7 +375,7 @@ def agy_sends_text(env, text_parts: list[str], to: str = H_CLAUDE) -> str:
 
 def assert_every_page_under_the_cap(frames: list[dict]) -> None:
     for f in frames:
-        assert len(F.render_text(f).encode()) <= F.MAX_RESULT_BYTES, len(F.render_text(f).encode())
+        assert len(F.render_text(f).encode()) <= D.max_result_bytes, len(F.render_text(f).encode())
 
 
 def test_a_page_of_a_fifty_item_inbox_stays_under_the_cap_with_its_real_cursor(env):

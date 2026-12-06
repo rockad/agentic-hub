@@ -7,14 +7,15 @@ RE-HELD follow-up wipes the record, and no view recorded for an earlier hold can
 
 from __future__ import annotations
 
-from release_helpers import release_for_test
-
 import asyncio
 
 import pytest
 from a2a.types import a2a_pb2 as pb
 from conftest import run
 from google.protobuf import json_format
+from release_helpers import release_for_test
+from service_helpers import CARD_A, H_A1, local, msg, remote, service_env, to_meta
+from tdefaults import D
 
 from coordination.service import coord as C
 from coordination.service.errors import (
@@ -24,8 +25,7 @@ from coordination.service.errors import (
     TaskNotFound,
     UnsupportedOperation,
 )
-from coordination.service.types import MAX_PAGES, ReleaseGate
-from service_helpers import CARD_A, H_A1, local, msg, remote, service_env, to_meta
+from coordination.service.types import ReleaseGate
 
 S = pb.TaskState
 
@@ -94,7 +94,7 @@ def test_a_view_of_other_dimensions_starts_the_record_again_never_adds_to_it(con
         ({"page": 0, "total_pages": 3}, InvalidParams),
         ({"page": 4, "total_pages": 3}, InvalidParams),
         ({"page": 1, "total_pages": 0}, InvalidParams),
-        ({"page": 1, "total_pages": MAX_PAGES + 1}, InvalidParams),
+        ({"page": 1, "total_pages": D.max_pages + 1}, InvalidParams),
         ({"page": True, "total_pages": 3}, InvalidParams),
         ({"page": 1, "total_pages": 3, "history_len": 0}, InvalidParams),
         ({"page": 1, "total_pages": 3, "history_len": 2}, ReviewStale),  # the task has one message

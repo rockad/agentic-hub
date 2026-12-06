@@ -28,9 +28,9 @@ from datetime import UTC
 from typing import Any
 
 from a2a.types import a2a_pb2 as pb
+from coordination import tunables
 from coordination.admin.protocol import PHRASE_CHARS, AdminError, phrase_for
 from coordination.mcp.frame import (
-    MAX_RESULT_BYTES,
     PageOutOfRange,
     PageResult,
     ScanBudget,
@@ -166,7 +166,7 @@ def _frames_of(task: pb.Task, shown: int, page: int, *, released: int | None = N
     each message `released_earlier` by its POSITION in the history, so a screen never has to compare ids. The call
     converts at most one `ScanBudget`; what it leaves out makes the body unviewable and blocks the release."""
     try:
-        shown_task = task_to_dict(task, history_length=shown, max_data_bytes=MAX_RESULT_BYTES, budget=ScanBudget())
+        shown_task = task_to_dict(task, history_length=shown, max_data_bytes=tunables.get().max_result_bytes, budget=ScanBudget())
         if released is not None:  # `--all` shows the whole history, so message i of the dict is message i of it
             for number, message in enumerate(shown_task["messages"]):
                 message["released_earlier"] = number < released

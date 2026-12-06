@@ -3,9 +3,9 @@
 Order, for every request except `/healthz` (which is exempt) and the public root card (which
 skips the key steps):
 
-1. size limits: a body over `A2A_MAX_BODY_BYTES`, or headers over `MAX_HEADER_BYTES`, is `413`;
-2. `Host` must be in `A2A_ALLOWED_HOSTS`, else `421`;
-3. `Origin`, if present, must be in `A2A_ALLOWED_ORIGINS` (empty list: any `Origin` is refused),
+1. size limits: a body over `server.max_body_bytes`, or headers over `MAX_HEADER_BYTES`, is `413`;
+2. `Host` must be in `server.allowed_hosts`, else `421`;
+3. `Origin`, if present, must be in `server.allowed_origins` (empty list: any `Origin` is refused),
    else `403`. CORS is off: no `Access-Control-*` header is ever sent. A path that is not one of
    our endpoints then gets `404` with no body (default deny, spec 2);
 4. bearer: missing, malformed, unknown, revoked, expired or wrong-env keys are all one `401` with
@@ -13,7 +13,7 @@ skips the key steps):
 5. scope: a valid key of the wrong scope is `403` with no detail;
 6. per-key rate limit (a `RateLimiter`; none is installed yet, S3-LIMITS owns the numbers):
    `429` with `Retry-After`;
-7. tailnet identity, when `A2A_ENFORCE_TAILNET_IDENTITY=1`: `403`.
+7. tailnet identity, when `server.enforce_tailnet_identity` is true: `403`.
 
 Every error is `application/problem+json` (RFC 9457) with `Cache-Control: no-store`. Every
 response of a non-card path carries `Cache-Control: no-store`; Agent Card responses keep the
@@ -70,7 +70,7 @@ class TailnetIdentity:
 
 #: Reads the Tailscale identity out of a request. The real source is S2-TS ([unverified] how the
 #: identity reaches the server). The middleware calls it only for a peer in
-#: `A2A_TRUSTED_PROXY_IPS`; a request from any other peer has no identity, whatever it sends.
+#: `server.trusted_proxy_ips`; a request from any other peer has no identity, whatever it sends.
 IdentitySource = Callable[[Scope], TailnetIdentity | None]
 
 

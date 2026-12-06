@@ -1,7 +1,7 @@
 """Z18: the app lifespan runs the TTL sweep, and the sweep ends idle sessions by name.
 
 - Through the real wiring (`build_server_app`, a hand-moved clock, a real Postgres): a session whose
-  listener is parked goes idle past `A2A_SESSION_IDLE_TTL_H`, `service.sweep()` ends it through
+  listener is parked goes idle past `server.session_idle_ttl_h`, `service.sweep()` ends it through
   `IdentityService.end_idle`, the listener gets `410 ended`, and one `session_ended` row (`via`
   `idle_ttl`, actor `system`) is written. A second sweep does nothing.
 - `CoordinationService.sweep` calls the bound idle ender with the idle cutoff and counts what it

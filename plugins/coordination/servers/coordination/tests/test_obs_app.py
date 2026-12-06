@@ -335,7 +335,7 @@ def test_audit_row_refuses_what_the_canary_would_be(canaries):
 
 def test_key_pepper_is_redacted_from_logs():
     pepper = "pepper-secret-canary-987654"
-    cfg = Config.from_env({"A2A_KEY_PEPPER": pepper})
+    cfg = Config.from_data({}, {"A2A_KEY_PEPPER": pepper})
     root = logging.getLogger()
     saved_handlers, saved_level = list(root.handlers), root.level
     stream = io.StringIO()

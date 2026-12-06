@@ -61,7 +61,12 @@ def build_endpoint(
         sleep=sleep,
         poll_s=poll_s,
     )
-    sessions = McpSessions(clock, idle_ttl_s=config.session_idle_ttl_h * 3600)
+    sessions = McpSessions(
+        clock,
+        idle_ttl_s=config.session_idle_ttl_h * 3600,
+        max_sessions=config.max_mcp_sessions,
+        max_per_key=config.max_mcp_sessions_per_key,
+    )
     return McpEndpoint(tools, sessions)
 
 

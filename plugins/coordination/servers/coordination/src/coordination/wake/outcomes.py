@@ -11,12 +11,12 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from coordination import tunables
+
 #: The only body a wake answer may have. A test pins that every release matches it or is empty.
 COUNT_BODY_RE = re.compile(r"[0-9]{1,4}")  # use `fullmatch`: `$` would also accept a trailing newline
 #: Largest count written into a wake answer; a bigger real count is shown as this [design].
 MAX_COUNT = 9999
-#: `Retry-After` for a listener answered during shutdown (spec 7.1, deliverable "SIGTERM").
-SHUTDOWN_RETRY_AFTER_S = 5
 
 
 @dataclass(frozen=True)
@@ -45,10 +45,14 @@ SUPERSEDED = Release(409, reason="superseded")
 KEY_REVOKED = Release(403)
 #: 410: the session ended while the listener was parked.
 ENDED = Release(410, reason="ended")
-#: 503: the server is shutting down; back off and re-park.
-SHUTDOWN = Release(503, retry_after=SHUTDOWN_RETRY_AFTER_S)
 #: Internal: the client hung up. Nothing is sent to anybody.
 GONE = Release(499)
+
+
+def shutdown(retry_after_s: int | None = None) -> Release:
+    """503: the server is shutting down; back off and re-park. `Retry-After` (spec 7.1, deliverable "SIGTERM")
+    is `server.wake_shutdown_retry_after_s` unless given."""
+    return Release(503, retry_after=tunables.get().wake_shutdown_retry_after_s if retry_after_s is None else retry_after_s)
 
 
 def woken(count: int) -> Release:

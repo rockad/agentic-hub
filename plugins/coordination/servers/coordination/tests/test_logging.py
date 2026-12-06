@@ -173,12 +173,26 @@ def test_exotic_field_values_are_repr_then_scrubbed():
 
 
 def test_config_log_level_default_and_normalisation():
-    assert Config.from_env({}).log_level == "info"
-    assert Config.from_env({"A2A_LOG_LEVEL": "DEBUG"}).log_level == "debug"
-    assert Config.from_env({"A2A_LOG_LEVEL": " Warning "}).log_level == "warning"
+    assert Config.from_data({}).log_level == "info"
+    assert Config.from_data({}, {"A2A_LOG_LEVEL": "DEBUG"}).log_level == "debug"
+    assert Config.from_data({}, {"A2A_LOG_LEVEL": " Warning "}).log_level == "warning"
 
 
-@pytest.mark.parametrize("bad", ["trace", "verbose", "", "10", "warn"])
+@pytest.mark.parametrize("bad", ["trace", "verbose", "10", "warn"])
 def test_config_rejects_an_unknown_log_level(bad):
     with pytest.raises(ConfigError, match="A2A_LOG_LEVEL"):
-        Config.from_env({"A2A_LOG_LEVEL": bad})
+        Config.from_data({}, {"A2A_LOG_LEVEL": bad})
+
+
+def test_config_log_level_from_the_file_and_the_environment_override():
+    assert Config.from_data({"server": {"log_level": "error"}}).log_level == "error"
+    # the environment overrides the file for one run (spec 3: `server.log_level` is an env-override key)
+    assert Config.from_data({"server": {"log_level": "error"}}, {"A2A_LOG_LEVEL": "debug"}).log_level == "debug"
+    # an empty variable is the same as an unset one: the file value stands
+    assert Config.from_data({"server": {"log_level": "error"}}, {"A2A_LOG_LEVEL": ""}).log_level == "error"
+
+
+@pytest.mark.parametrize("bad", ["trace", "warn", "", "INFO "])
+def test_config_rejects_an_unknown_log_level_in_the_file(bad):
+    with pytest.raises(ConfigError, match=r"server\.log_level"):
+        Config.from_data({"server": {"log_level": bad}})

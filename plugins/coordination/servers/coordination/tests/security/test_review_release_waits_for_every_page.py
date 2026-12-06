@@ -20,14 +20,15 @@ import pytest
 from a2a.types import a2a_pb2 as pb
 from conftest import run
 from google.protobuf import json_format
+from service_helpers import CARD_A, H_A1, local, msg, remote, service_env, to_meta
+from tdefaults import D
 
 from coordination.admin.protocol import AdminError
 from coordination.admin.review import ReviewAdmin
-from coordination.mcp.frame import MAX_RESULT_BYTES, UNTRUSTED_NOTICE, render_text
+from coordination.mcp.frame import UNTRUSTED_NOTICE, render_text
 from coordination.service import coord as C
 from coordination.service.errors import ReviewIncomplete, ReviewStale
-from coordination.service.types import MAX_PAGES, ReleaseGate
-from service_helpers import CARD_A, H_A1, local, msg, remote, service_env, to_meta
+from coordination.service.types import ReleaseGate
 
 S = pb.TaskState
 ACTOR = "admin:uid1000"
@@ -165,7 +166,7 @@ def test_a_body_no_page_can_hold_is_bounded_refused_and_can_only_be_denied(confi
             return shown, e.value.code, denied
 
     shown, code, denied = run(go())
-    assert shown["total_pages"] <= MAX_PAGES
+    assert shown["total_pages"] <= D.max_pages
     assert shown["unviewable_parts"] == 8 and shown["frame"]["truncated"] is True  # named, never silent
     assert code == "refused" and denied["denied"] is True
 
@@ -184,7 +185,7 @@ def test_every_page_served_keeps_the_untrusted_frame_and_the_cap(config):
     for frame in frames:
         assert frame["untrusted"] is True and frame["notice"] == UNTRUSTED_NOTICE
         assert frame["origin"]["kind"] == "remote" and frame["origin"]["verified_by_server"] is True
-        assert len(render_text(frame).encode()) <= MAX_RESULT_BYTES
+        assert len(render_text(frame).encode()) <= D.max_result_bytes
 
 
 def nested(depth: int) -> dict:

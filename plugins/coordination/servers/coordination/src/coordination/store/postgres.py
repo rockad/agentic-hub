@@ -32,7 +32,7 @@ class PostgresStore:
         """Connect, migrate, build the task store. Raises `SchemaTooNew` and `MigrationError`."""
         params = params_from_config(self._config)
         await wait_for_database(params)
-        engine = make_engine_from_params(params)
+        engine = make_engine_from_params(params, self._config)
         try:
             await schema.migrate_all(engine)
         except BaseException:
@@ -40,7 +40,13 @@ class PostgresStore:
             raise
         self._engine = engine
         self._tasks = CoordTaskStore(engine, clock=self._clock)
-        self._retention = RetentionJob(self._tasks, self._clock, retain_days=self._config.retain_days)
+        self._retention = RetentionJob(
+            self._tasks,
+            self._clock,
+            retain_days=self._config.retain_days,
+            batch_size=self._config.retention_batch,
+            remote_rejected_retain_h=self._config.remote_rejected_retain_h,
+        )
 
     async def stop(self) -> None:
         engine, self._engine = self._engine, None

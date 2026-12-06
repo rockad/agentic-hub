@@ -11,7 +11,7 @@ the served cards against the running server, on the wire:
   `WWW-Authenticate: Bearer` without a key, `403` with a key of a scope the endpoint refuses, and works with
   a key it accepts;
 - the capabilities flags that are true are the ones that work: streaming is off while the server has no
-  streaming path (a `SendStreamingMessage` is refused), push follows `A2A_PUSH_ENABLED` and a push-config
+  streaming path (a `SendStreamingMessage` is refused), push follows `server.push_enabled` and a push-config
   request is refused while it is off.
 """
 

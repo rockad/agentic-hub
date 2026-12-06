@@ -19,8 +19,9 @@ from __future__ import annotations
 import dataclasses
 import re
 
+from coordination import configfile
 from coordination.app import build_server_app
-from coordination.config import ENV_VARS, Config
+from coordination.config import BOOTSTRAP_ENV, Config
 from coordination.mcp.tools import catalogue
 
 FORBIDDEN = re.compile(
@@ -73,7 +74,10 @@ def test_no_tool_argument_is_a_path_a_url_a_command_or_a_credential():
 def test_no_configuration_field_or_variable_holds_a_credential_for_another_service():
     own_secrets = {"key_pepper", "key_pepper_file", "key_pepper_source", "push_enc_key", "db_password_file"}  # the pepper file path and its source (S-d) are ours
     names = {f.name for f in dataclasses.fields(Config)}
-    foreign = [n for n in names | {v.lower() for v in ENV_VARS} if re.search(r"openrouter|anthropic|claude|gemini|agy|jev|cognitive|token|credential", n, re.I)]
+    schema = configfile.schema()
+    variables = set(BOOTSTRAP_ENV) | {b["env"] for b in schema.raw["bootstrap_env"]} | {k.env for k in schema.keys.values() if k.env}
+    keys = {k.key for k in schema.server_keys()}  # every `server.*` key of config.json is a name too
+    foreign = [n for n in names | keys | {v.lower() for v in variables} if re.search(r"openrouter|anthropic|claude|gemini|agy|jev|cognitive|token|credential", n, re.I)]
     assert foreign == []
     assert {n for n in names if re.search(r"secret|pepper|password|enc_key", n)} == own_secrets
 

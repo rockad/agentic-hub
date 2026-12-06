@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import urllib.request
 
-from coordination.config import ConfigError, load
+from coordination.config import Config, ConfigError
 
 
 def check(timeout: float = 3.0) -> bool:
     """True if `/healthz` answers exactly `{"ok":true}`. Prints nothing, whatever happens.
 
-    A bad configuration is unhealthy too, and is reported as False rather than as a traceback."""
+    Only the listen address is needed, and that is a bootstrap environment variable (`A2A_LISTEN`), so
+    `config.json` is not read here: the server itself refuses to start without it. A bad environment is
+    unhealthy too, and is reported as False rather than as a traceback."""
     try:
-        host, port = load().listen_host_port
+        host, port = Config.from_data({}, os.environ).listen_host_port
     except ConfigError:
         return False
     if host in ("0.0.0.0", "::"):

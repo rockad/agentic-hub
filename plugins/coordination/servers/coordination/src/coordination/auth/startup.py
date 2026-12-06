@@ -2,8 +2,9 @@
 
 `startup_check()` is what `app.main` calls before it serves. It:
 
-1. reads the configuration (`config.load`); a variable that cannot be parsed, including an
-   `A2A_ENV` that is not `dev` or `live`, ends the start with its one-line message;
+1. reads the configuration (`Config.load`: `config.json` plus the bootstrap environment); a missing or
+   invalid file, or a value that cannot be parsed (a `server.env` that is not `dev` or `live`, say), ends the
+   start with its one-line `ConfigError` text, which names the file and the fix;
 2. runs the configuration conditions of spec 1.6 (`problems`), in the order the spec lists them;
 3. calls `store.connect.check_database`, which waits for Postgres, brings both migration streams
    to head and refuses a schema newer than this code knows. That condition already lives there
@@ -15,12 +16,12 @@ value, except for the few non-secret values it must quote (the stage, the env).
 
 [design] choices where spec 1.6 is silent:
 
-- "public listener enabled" is `Config.public_listener_enabled`: with `A2A_PUBLIC_LISTEN` unset it
+- "public listener enabled" is `Config.public_listener_enabled`: with `server.public_listen` unset it
   follows the stage (on from s2, spec 1.5); set to a value it is on; set to the empty string it is
   off. So `s1` plus a value, and `s2` or `s3` plus the empty string, are refused.
-- "the public hostname" is the host of `A2A_PUBLIC_URL` when that is neither loopback nor a
-  Tailscale name (`*.ts.net`): at s1 `A2A_ALLOWED_HOSTS` must contain only loopback hosts; at s2
-  `A2A_ALLOWED_HOSTS` must contain only loopback or Tailscale names (`*.ts.net`). Any other host
+- "the public hostname" is the host of `server.public_url` when that is neither loopback nor a
+  Tailscale name (`*.ts.net`): at s1 `server.allowed_hosts` must contain only loopback hosts; at s2
+  `server.allowed_hosts` must contain only loopback or Tailscale names (`*.ts.net`). Any other host
   is refused before s3.
 - the card id of an entry in the cards file is its `name` (the AgentCard field of spec 8.5). The
   full cards schema belongs to S1-A2A and S1-ID; this check only enforces what 1.6 states.
@@ -39,6 +40,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
+from coordination import tunables
 from coordination.config import ENVS, Config, ConfigError
 
 CARD_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}@[a-z0-9][a-z0-9-]{0,31}$")
@@ -64,7 +66,7 @@ def _is_tailnet(host: str) -> bool:
 
 
 def public_hostname(public_url: str) -> str | None:
-    """The Cloudflare-side hostname named by `A2A_PUBLIC_URL`, or None if it is loopback or a
+    """The Cloudflare-side hostname named by `server.public_url`, or None if it is loopback or a
     Tailscale name (see the module docstring)."""
     host = _host_of(public_url)
     if host is None or _is_loopback(host) or _is_tailnet(host):
@@ -103,37 +105,37 @@ def problems(config: Config, *, workers: int = 1) -> list[str]:
     out: list[str] = []
     late = config.exposure_stage in ("s2", "s3")
     if late and not config.public_url.startswith("https://"):
-        out.append(f"A2A_EXPOSURE_STAGE={config.exposure_stage} needs an https:// A2A_PUBLIC_URL")
+        out.append(f"server.exposure_stage={config.exposure_stage} needs an https:// server.public_url")
     if late and not config.trusted_proxy_ips:
-        out.append(f"A2A_EXPOSURE_STAGE={config.exposure_stage} needs A2A_TRUSTED_PROXY_IPS (no TLS proxy configured)")
+        out.append(f"server.exposure_stage={config.exposure_stage} needs server.trusted_proxy_ips (no TLS proxy configured)")
     for entry in config.trusted_proxy_ips:
         try:
             ipaddress.ip_network(entry, strict=False)
         except ValueError:
-            out.append(f"A2A_TRUSTED_PROXY_IPS contains invalid IP or CIDR entry {entry!r}")
+            out.append(f"server.trusted_proxy_ips contains invalid IP or CIDR entry {entry!r}")
             break
     if late and not config.public_listener_enabled:
-        out.append(f"A2A_EXPOSURE_STAGE={config.exposure_stage} needs the public listener (A2A_PUBLIC_LISTEN) enabled")
+        out.append(f"server.exposure_stage={config.exposure_stage} needs the public listener (server.public_listen) enabled")
     if config.exposure_stage == "s1" and config.public_listener_enabled:
-        out.append("A2A_EXPOSURE_STAGE=s1 must not enable the public listener (A2A_PUBLIC_LISTEN)")
+        out.append("server.exposure_stage=s1 must not enable the public listener (server.public_listen)")
     if config.exposure_stage == "s1":
         for h in config.allowed_hosts:
             host = _host_of(h)
             if host is None or not _is_loopback(host):
-                out.append(f"A2A_ALLOWED_HOSTS contains {h} which is not allowed at s1 (must be loopback)")
+                out.append(f"server.allowed_hosts contains {h} which is not allowed at s1 (must be loopback)")
                 break
     elif config.exposure_stage == "s2":
         for h in config.allowed_hosts:
             host = _host_of(h)
             if host is None or not (_is_loopback(host) or _is_tailnet(host)):
-                out.append(f"A2A_ALLOWED_HOSTS contains {h} which is not allowed at s2 (must be loopback or *.ts.net)")
+                out.append(f"server.allowed_hosts contains {h} which is not allowed at s2 (must be loopback or *.ts.net)")
                 break
     if config.env not in ENVS:
-        out.append("A2A_ENV must be dev or live")
+        out.append("server.env must be dev or live")
     if late and not config.enforce_tailnet_identity:
-        out.append(f"A2A_EXPOSURE_STAGE={config.exposure_stage} needs A2A_ENFORCE_TAILNET_IDENTITY=1")
+        out.append(f"server.exposure_stage={config.exposure_stage} needs server.enforce_tailnet_identity true")
     if config.push_enabled and not config.push_enc_key:
-        out.append("A2A_PUSH_ENABLED=1 needs A2A_PUSH_ENC_KEY")
+        out.append("server.push_enabled true needs A2A_PUSH_ENC_KEY")
     card_problem = cards_file_problem(config.cards_file)
     if card_problem is not None:
         out.append(card_problem)
@@ -158,9 +160,10 @@ def startup_check(
     `check_db` defaults to `store.connect.check_database`.
     """
     try:
-        config = Config.from_env(os.environ if environ is None else environ)
+        config = Config.load(os.environ if environ is None else environ)
     except ConfigError as exc:
         raise _fail(str(exc)) from None
+    tunables.install(config)
     found = problems(config, workers=workers)
     if found:
         raise _fail(found[0])

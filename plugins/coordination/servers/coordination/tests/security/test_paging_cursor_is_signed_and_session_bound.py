@@ -15,10 +15,20 @@ import pytest
 from a2a.types import a2a_pb2 as pb
 from conftest import run
 from google.protobuf import json_format
-from mcp_helpers import CARD_AGY, CARD_CLAUDE, CARD_MAC, H_AGY, H_CLAUDE, H_MAC, local_caller, make_env
+from mcp_helpers import (
+    CARD_AGY,
+    CARD_CLAUDE,
+    CARD_MAC,
+    H_AGY,
+    H_CLAUDE,
+    H_MAC,
+    local_caller,
+    make_env,
+)
+from tdefaults import D
 
 from coordination.mcp.cursor import CursorCodec
-from coordination.mcp.frame import MAX_RESULT_BYTES, UNTRUSTED_NOTICE, render_text
+from coordination.mcp.frame import UNTRUSTED_NOTICE, render_text
 
 INVALID = "invalid or expired cursor"
 
@@ -86,5 +96,5 @@ def test_every_page_of_a_paged_read_keeps_the_untrusted_frame_and_shows_no_serve
     assert len(frames) >= 3
     for f in frames:
         assert f["untrusted"] is True and f["notice"] == UNTRUSTED_NOTICE and f["origin"]["kind"] == "local"
-        assert len(render_text(f).encode()) <= MAX_RESULT_BYTES
+        assert len(render_text(f).encode()) <= D.max_result_bytes
     assert all("reviewView" not in render_text(f) for f in frames)  # the server-side record never reaches a caller

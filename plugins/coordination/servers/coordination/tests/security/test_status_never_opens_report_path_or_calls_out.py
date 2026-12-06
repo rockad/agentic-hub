@@ -146,7 +146,7 @@ def test_status_stores_nothing_and_the_audit_stays_empty(tmp_path):
 
 #: module -> why it may import an outbound network client. Anything else may not.
 NETWORK_IMPORTS = {
-    "a2a/push.py": "push notification delivery (A2A_PUSH_ENABLED, off by default): the one outbound HTTP path, SSRF-screened (spec 3.3.4)",
+    "a2a/push.py": "push notification delivery (`server.push_enabled`, off by default): the one outbound HTTP path, SSRF-screened (spec 3.3.4)",
     "a2a/__init__.py": "httpx appears in a type annotation of the push transport argument",
     "healthcheck.py": "the container health check calls the server's own /healthz on loopback",
     "cli/client.py": "the CLI client speaks to the admin Unix socket (AF_UNIX), never to a network",
@@ -182,7 +182,7 @@ def test_only_the_listed_modules_import_a_network_client():
 
 
 def test_push_is_off_by_default_and_nothing_else_makes_a_request():
-    assert Config.from_env({}).push_enabled is False
+    assert Config.from_data({}).push_enabled is False
 
 
 def test_no_code_names_cognitive_engine_jev_openrouter_or_the_audit_jsonl():

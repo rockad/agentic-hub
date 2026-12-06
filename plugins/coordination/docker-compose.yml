@@ -5,6 +5,11 @@
 #   ${A2A_SECRETS_DIR:-${HOME}/.config/a2a-coord/secrets}/a2a_db_password    server and Postgres
 #   ${A2A_SECRETS_DIR:-${HOME}/.config/a2a-coord/secrets}/pg_dump_password   the dump_ro role, mounted only into the dump service (profile backup)
 # Each file is mode 0600. servers/coordination/README.md says how to create them.
+# Settings are not in the environment. The server reads one JSON file, config.json, from ${A2A_CONFIG_DIR}
+# (host: ~/.config/a2a-coord/config/config.json; create it with `bin/a2a-config init`), mounted read-only next to
+# cards.yaml. It is read once at start, so a change needs `docker compose restart coordination`. Never mount
+# the parent of that directory: it holds keys/ and secrets/. The only variables the service takes are the
+# bootstrap ones below (the config file path, the listen port, the database URL and the secret file paths).
 # Optional: the key pepper, as a secret file. Create ${A2A_SECRETS_DIR:-...}/a2a_key_pepper (0600) and set
 #   A2A_KEY_PEPPER_SECRET_FILE=<that path>; the server reads it through A2A_KEY_PEPPER_FILE. The plain
 #   variable A2A_KEY_PEPPER still works for this release and is deprecated.
@@ -62,12 +67,9 @@ services:
       A2A_DB_URL: ${A2A_DB_URL:-postgresql+asyncpg://coordination@postgres:5432/coordination}  # no password in the URL
       A2A_DB_PASSWORD_FILE: /run/secrets/a2a_db_password
       A2A_PORT: ${A2A_PORT:-8120}
-      A2A_PUBLIC_URL: ${A2A_PUBLIC_URL:-http://127.0.0.1:${A2A_PORT:-8120}}
-      A2A_DEPLOY_HOST: ${A2A_DEPLOY_HOST:-local}  # a label, never a trust input
-      A2A_ENV: ${A2A_ENV:-dev}
-      A2A_EXPOSURE_STAGE: ${A2A_EXPOSURE_STAGE:-s1}
-      A2A_ALLOW_WRITES: ${A2A_ALLOW_WRITES:-0}
-      A2A_ALLOWED_HOSTS: ${A2A_ALLOWED_HOSTS:-127.0.0.1:${A2A_PORT:-8120},localhost:${A2A_PORT:-8120}}
+      # Bootstrap variables only. Every other setting of the server (stage, env, public URL, allowed hosts,
+      # writes, limits, windows) is a key of the `server` section of config.json, read from the file below.
+      A2A_CONFIG_FILE: /config/config.json
       # The key pepper is optional. A2A_KEY_PEPPER_FILE is the secret file (S-d); with no pepper secret set up
       # (A2A_KEY_PEPPER_SECRET_FILE unset) it is an empty /dev/null, which the server reads as "no pepper".
       A2A_KEY_PEPPER_FILE: /run/secrets/a2a_key_pepper
@@ -76,8 +78,12 @@ services:
     volumes:
       - a2a-data:/data  # go-live import run artefacts only, not the database
       - a2a-backup-state:/var/lib/a2a-backup:ro  # the sidecar's last_ok file; the server only reads it
-      # cards.yaml (non-secret, A2A_CARDS_FILE=/config/cards.yaml). The repo's ./config holds an
-      # empty placeholder; point A2A_CONFIG_DIR at a host directory that holds the real cards file.
+      # config.json (every setting of the server, no secret in it) and cards.yaml (server.cards_file,
+      # /config/cards.yaml): both live in ${A2A_CONFIG_DIR}, on the host ~/.config/a2a-coord/config, and are
+      # mounted read-only. Mount THAT directory only, never its parent: the parent holds keys/ and secrets/.
+      # The server reads config.json once, at start: after a change, `docker compose restart coordination`.
+      # The repo's ./config holds a valid defaults config.json and a placeholder cards.yaml, so a plain
+      # checkout starts; point A2A_CONFIG_DIR at the host directory for a real deployment.
       - ${A2A_CONFIG_DIR:-./config}:/config:ro
     read_only: true
     tmpfs:

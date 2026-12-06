@@ -1,10 +1,10 @@
 """Invariant (api 9, 1.5, 1.6, round-2 R8, plan Risk 13): no public route exists before the S3 gate; the
-server refuses the public `Host` before `A2A_EXPOSURE_STAGE=s3`.
+server refuses the public `Host` before `server.exposure_stage` is `s3`.
 
 Two layers, both checked:
 
-1. START-UP REFUSAL. While the stage is `s1` or `s2`, a configuration whose `A2A_ALLOWED_HOSTS` holds the
-   public hostname (named by `A2A_PUBLIC_URL`) does not start: bare, with a port, in any letter case and
+1. START-UP REFUSAL. While the stage is `s1` or `s2`, a configuration whose `server.allowed_hosts` holds the
+   public hostname (named by `server.public_url`) does not start: bare, with a port, in any letter case and
    among other hosts. At `s3` the same configuration starts.
 2. RUNTIME 421. A server whose configuration passed that check answers `421` to the public `Host` on the
    8120 listener, with every key kind and on every endpoint (the Host check runs before the key check),
@@ -19,11 +19,17 @@ at S1), the tunnel, and the S3 flip itself (the human procedure of 1.6; `a2a-coo
 from __future__ import annotations
 
 import dataclasses
+import json
 
 import pytest
 from auth_helpers import HOST, add_key, bearer, client_for, make_config, probe_app
 
-from coordination.auth import LOCAL_HARNESS, REMOTE_PEER, STATUS_CLIENT, InMemoryApiKeyStore
+from coordination.auth import (
+    LOCAL_HARNESS,
+    REMOTE_PEER,
+    STATUS_CLIENT,
+    InMemoryApiKeyStore,
+)
 from coordination.auth.startup import problems, startup_check
 from coordination.config import Config
 
@@ -49,7 +55,7 @@ def config_for(cards, stage: str, hosts: tuple[str, ...], public_url: str = f"ht
         "enforce_tailnet_identity": stage != "s1",
         "public_listener_enabled": stage != "s1",
     }
-    return dataclasses.replace(Config.from_env({}), **base)
+    return dataclasses.replace(Config.from_data({}), **base)
 
 
 # -- 1. start-up refusal --------------------------------------------------------------------------------
@@ -74,12 +80,16 @@ def test_the_public_hostname_in_allowed_hosts_is_refused_before_s3(cards, stage,
 
 
 @pytest.mark.parametrize("stage", ["s1", "s2"])
-def test_the_refusal_is_the_process_exiting_with_one_line(cards, stage):
-    env = {
-        "A2A_CARDS_FILE": str(cards), "A2A_EXPOSURE_STAGE": stage, "A2A_PUBLIC_URL": f"https://{PUBLIC}",
-        "A2A_TRUSTED_PROXY_IPS": "172.18.0.1", "A2A_ALLOWED_HOSTS": f"127.0.0.1:8120,{PUBLIC}",
-        "A2A_PUBLIC_LISTEN": "0.0.0.0:8121" if stage == "s2" else "",
+def test_the_refusal_is_the_process_exiting_with_one_line(cards, stage, tmp_path):
+    server = {
+        "cards_file": str(cards), "exposure_stage": stage, "public_url": f"https://{PUBLIC}",
+        "trusted_proxy_ips": ["172.18.0.1"], "allowed_hosts": ["127.0.0.1:8120", PUBLIC],
+        "public_listen": "0.0.0.0:8121" if stage == "s2" else "",
     }  # fmt: skip
+    config_file = tmp_path / "config.json"
+    config_file.write_text(json.dumps({"server": server}))
+    config_file.chmod(0o600)
+    env = {"A2A_CONFIG_FILE": str(config_file)}
 
     def never_db(config):
         raise AssertionError("the database was checked although a configuration condition failed")
@@ -88,7 +98,9 @@ def test_the_refusal_is_the_process_exiting_with_one_line(cards, stage):
         startup_check(env, check_db=never_db)
     message = exc.value.code
     assert isinstance(message, str) and message.startswith("coordination: ") and "\n" not in message
-    assert PUBLIC not in message or "not allowed at" in message  # names the rule, may name the variable
+    # the file loaded (it is not the missing-file refusal) and the rule that stopped the start is the host rule
+    assert "is missing" not in message and "is invalid" not in message
+    assert "not allowed at" in message and "server.allowed_hosts" in message
 
 
 def test_the_same_configuration_starts_at_s3(cards):
@@ -96,7 +108,7 @@ def test_the_same_configuration_starts_at_s3(cards):
 
 
 def test_the_tailnet_name_is_not_the_public_hostname(cards):
-    """At s2 the public URL is the tailnet name, which `A2A_ALLOWED_HOSTS` must hold (the Host that
+    """At s2 the public URL is the tailnet name, which `server.allowed_hosts` must hold (the Host that
     `tailscale serve` forwards). Only the Cloudflare hostname is refused before s3."""
     assert problems(config_for(cards, "s2", (*LOOPBACK_HOSTS, TAILNET), public_url=f"https://{TAILNET}")) == []
 

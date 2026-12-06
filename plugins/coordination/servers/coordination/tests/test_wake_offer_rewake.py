@@ -15,19 +15,20 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
+
+from tdefaults import D
 
 from coordination.service import offers
 from coordination.service.types import WakeSnapshot
-from coordination.wake.rules import ANTI_LOOP_STREAK, anti_loop_blocked, reoffer_hold_remaining
-from coordination.wake.service import CONFIRM_WINDOW, WakeService
+from coordination.wake.rules import anti_loop_blocked, reoffer_hold_remaining
+from coordination.wake.service import WakeService
 from coordination.wake.store import BUDGET_WINDOW, WakeRow
 from coordination.wake.table import ListenerTable
 
 T0 = datetime(2026, 11, 29, 12, 0, 0, tzinfo=UTC)
 HANDLE = "claude-code@box/pm~aaaaaaa1"
-BASE = 600  # A2A_REOFFER_AFTER_S
-MAX = 5  # A2A_REOFFER_MAX
+BASE = 600  # server.reoffer_after_s
+MAX = 5  # server.reoffer_max
 
 
 class FakeClock:
@@ -148,7 +149,7 @@ class Env:
         self.store = FakeWakeStore()
         self.tasks = FakeTasks(self.clock)
         self.table = ListenerTable()
-        config = SimpleNamespace(wake_budget_per_h=20, reoffer_after_s=BASE)
+        config = D  # the schema defaults: wake_budget_per_h 20, reoffer_after_s BASE
         self.wake = WakeService(config, self.clock, self.store, None, self.table, audit=None)  # type: ignore[arg-type]
         self.wake.bind(self.tasks)  # type: ignore[arg-type]
 
@@ -320,7 +321,7 @@ def test_an_unconfirmed_wake_is_redelivered_after_120_s():
         await env.round()  # never confirmed
         env.clock.advance(60)
         inside = await env.round()  # in flight: no second 200
-        env.clock.advance(CONFIRM_WINDOW.total_seconds())
+        env.clock.advance(float(D.wake_confirm_window_s))
         after = await env.round()  # counts as lost: the next listener is woken at once
         return inside, after
 
@@ -338,19 +339,19 @@ def test_a_confirmed_wake_ends_the_anti_loop_streak_and_three_unconfirmed_ones_s
             if confirm_last and i == n - 1:
                 await env.woken_turn()
             else:
-                env.clock.advance(CONFIRM_WINDOW.total_seconds() + 1)
+                env.clock.advance(float(D.wake_confirm_window_s) + 1)
         return env, await env.round()
 
-    env, fourth = run(unconfirmed(ANTI_LOOP_STREAK, confirm_last=False))
+    env, fourth = run(unconfirmed(D.wake_antiloop_streak, confirm_last=False))
     assert fourth is False  # three unconfirmed wakes for the same set: stopped
     assert anti_loop_blocked(env.store._newest(), env.store.rows[0].set_hash, env.clock.now())
 
-    env, after_confirm = run(unconfirmed(ANTI_LOOP_STREAK, confirm_last=True))
+    env, after_confirm = run(unconfirmed(D.wake_antiloop_streak, confirm_last=True))
     assert not anti_loop_blocked(env.store._newest(), env.store.rows[0].set_hash, env.clock.now())
     assert after_confirm is False  # held by the window now, not by the anti-loop stop
 
     async def after_window():
-        e, _ = await unconfirmed(ANTI_LOOP_STREAK, confirm_last=True)
+        e, _ = await unconfirmed(D.wake_antiloop_streak, confirm_last=True)
         e.clock.advance(BASE)
         return await e.round()
 

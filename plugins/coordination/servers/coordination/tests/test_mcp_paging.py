@@ -12,11 +12,11 @@ import time
 import pytest
 from a2a.types import a2a_pb2 as pb
 from google.protobuf import json_format
+from tdefaults import D
 
 from coordination.mcp import frame as F
-from coordination.service.types import MAX_PAGES
 
-DATA_BYTES = F.MAX_PART_BYTES - 64
+DATA_BYTES = D.max_part_bytes - 64
 
 
 def make_task(*, task_id: str = "t1", origin: str = "local", sender: str = "claude-code@box/one~aaaaaaa1") -> pb.Task:
@@ -46,14 +46,14 @@ def data_task(count: int, *, blob_bytes: int = DATA_BYTES, task_id: str = "t1") 
 
 
 def as_dict(task: pb.Task, **kw) -> dict:
-    return F.task_to_dict(task, max_data_bytes=F.MAX_RESULT_BYTES, **kw)
+    return F.task_to_dict(task, max_data_bytes=D.max_result_bytes, **kw)
 
 
 def size(frame: dict) -> int:
     return len(F.render_text(frame).encode())
 
 
-def all_pages(tasks: list[dict], *, limit: int = F.MAX_RESULT_BYTES, **kw) -> list[F.PageResult]:
+def all_pages(tasks: list[dict], *, limit: int = D.max_result_bytes, **kw) -> list[F.PageResult]:
     first = F.build_paged_frame(tasks, page=1, limit=limit, **kw)
     return [first] + [F.build_paged_frame(tasks, page=n, limit=limit, **kw) for n in range(2, first.total_pages + 1)]
 
@@ -100,7 +100,7 @@ def test_eight_data_parts_are_split_across_pages_each_under_the_cap_and_none_is_
     pages = all_pages([as_dict(data_task(8))])
     assert len(pages) > 1
     for result in pages:
-        assert size(result.frame) <= F.MAX_RESULT_BYTES
+        assert size(result.frame) <= D.max_result_bytes
         assert "truncated" not in result.frame and "omitted_tasks" not in result.frame
         assert result.frame["untrusted"] is True and result.frame["notice"] == F.UNTRUSTED_NOTICE
     seen = [p["data"]["i"] for result in pages for p in parts_of(result.frame)]
@@ -125,11 +125,11 @@ def test_every_page_carries_the_task_envelope_and_says_which_page_it_is():
 
 def test_a_text_part_made_of_json_escapes_is_split_on_character_boundaries_without_loss():
     task = make_task()
-    text = '"' * F.MAX_PART_BYTES  # two bytes each once rendered: 64 KiB, more than a page holds with its envelope
+    text = '"' * D.max_part_bytes  # two bytes each once rendered: 64 KiB, more than a page holds with its envelope
     add_message(task, [text])
     pages = all_pages([as_dict(task)])
     assert len(pages) == 2
-    assert all(size(r.frame) <= F.MAX_RESULT_BYTES for r in pages)
+    assert all(size(r.frame) <= D.max_result_bytes for r in pages)
     chunks = [p for r in pages for p in parts_of(r.frame)]
     assert [(c["part_chunk"], c["part_chunks"]) for c in chunks] == [(1, 2), (2, 2)]
     assert joined_text(pages) == text
@@ -263,7 +263,7 @@ def test_the_page_count_has_an_upper_bound_and_the_rest_is_named_as_omitted():
     for i in range(400):
         message.parts.add(text=f"{i:04d}" + "x" * 3000)
     pages = all_pages([as_dict(task)], limit=4096)
-    assert len(pages) == MAX_PAGES
+    assert len(pages) == D.max_pages
     shown = sum(  # parts seen whole: a part cut in chunks is whole only on its last chunk
         1 for r in pages for p in parts_of(r.frame) if p.get("part_chunk", 1) == p.get("part_chunks", 1)
     )
@@ -272,7 +272,7 @@ def test_the_page_count_has_an_upper_bound_and_the_rest_is_named_as_omitted():
         assert size(r.frame) <= 4096
         assert r.frame["truncated"] is True
         assert r.frame["omitted_parts"] == r.omitted_parts == 400 - shown
-        assert r.total_pages == MAX_PAGES
+        assert r.total_pages == D.max_pages
     assert pages[-1].has_next is False
 
 
@@ -283,14 +283,14 @@ def test_tasks_wholly_beyond_the_bound_are_counted_as_omitted_tasks():
         add_message(t, ["x" * 3000])
         tasks.append(as_dict(t))
     pages = all_pages(tasks, limit=4096)
-    assert len(pages) == MAX_PAGES
+    assert len(pages) == D.max_pages
     shown = {t["task_id"] for r in pages for t in r.frame["tasks"]}
     assert len(shown) < 40
     assert pages[0].frame["omitted_tasks"] == 40 - len(shown)
 
 
 def test_a_huge_body_costs_at_most_the_page_bound_in_output_and_does_not_chunk_what_it_will_not_show(monkeypatch):
-    """The input is bounded by the ingress limits; what the slicer adds is bounded by `MAX_PAGES` pages. The text
+    """The input is bounded by the ingress limits; what the slicer adds is bounded by `server.max_pages` pages. The text
     past the last page is counted, not chunked."""
     task = make_task()
     message = add_message(task, [])
@@ -303,9 +303,9 @@ def test_a_huge_body_costs_at_most_the_page_bound_in_output_and_does_not_chunk_w
     started = time.perf_counter()
     pages = all_pages(tasks, limit=4096)
     elapsed = time.perf_counter() - started
-    assert len(pages) == MAX_PAGES
-    assert sum(size(r.frame) for r in pages) <= MAX_PAGES * 4096
-    assert len(chunked) < 100 * MAX_PAGES  # a few parts per page read, nowhere near all 4000 on each of them
+    assert len(pages) == D.max_pages
+    assert sum(size(r.frame) for r in pages) <= D.max_pages * 4096
+    assert len(chunked) < 100 * D.max_pages  # a few parts per page read, nowhere near all 4000 on each of them
     assert elapsed < 20
 
 
@@ -332,7 +332,7 @@ def test_random_bodies_are_paged_losslessly_and_every_page_fits():
     rng = random.Random(144)
     alphabets = ["a", "é", "漢", "\U0001f600", 'x"\\\n', "mixé漢\U0001f600"]
     for case in range(40):
-        limit = rng.choice([2048, 4096, 8192, F.MAX_RESULT_BYTES])
+        limit = rng.choice([2048, 4096, 8192, D.max_result_bytes])
         sent: dict[str, list[str]] = {}
         tasks = []
         for n in range(rng.randint(1, 3)):
@@ -388,8 +388,8 @@ def test_a_reserve_is_taken_off_every_page_of_a_paged_result_and_off_nothing_els
     plain = all_pages(tasks)
     reserved = all_pages(tasks, reserve=4096)
     assert len(plain) > 1
-    assert all(size(p.frame) <= F.MAX_RESULT_BYTES - 4096 for p in reserved)  # room for the cursor on each page
-    assert any(size(p.frame) > F.MAX_RESULT_BYTES - 4096 for p in plain)  # and the plain packing needed it
+    assert all(size(p.frame) <= D.max_result_bytes - 4096 for p in reserved)  # room for the cursor on each page
+    assert any(size(p.frame) > D.max_result_bytes - 4096 for p in plain)  # and the plain packing needed it
     ids = [part["data"]["i"] for page in reserved for part in parts_of(page.frame) if part.get("type") == "data"]
     assert ids == list(range(12))  # still lossless
     little = make_task()
@@ -463,15 +463,15 @@ def test_one_budget_is_shared_by_every_task_of_a_call():
 
 
 def test_the_default_bounds_are_constants_and_a_hostile_task_is_cut_by_them():
-    assert F.MAX_SCAN_BYTES == 4 * 1024 * 1024 and F.MAX_SCAN_PARTS == 1024
+    assert D.max_scan_bytes == 4 * 1024 * 1024 and D.max_scan_parts == 1024
     task = many_message_task(300, parts=8, text="y" * 20000)  # about 48 MB of text a caller could have asked for
     started = time.monotonic()
     out = F.task_to_dict(task, budget=F.ScanBudget())
     paged = F.build_paged_frame([out])
     assert time.monotonic() - started < 10
     shown = sum(len(m["parts"]) for m in out["messages"])
-    assert shown * 20000 <= F.MAX_SCAN_BYTES and out["unexamined"]["parts"] == 2400 - shown
-    assert paged.total_pages <= MAX_PAGES and not paged.complete
+    assert shown * 20000 <= D.max_scan_bytes and out["unexamined"]["parts"] == 2400 - shown
+    assert paged.total_pages <= D.max_pages and not paged.complete
 
 
 # -- JSON deeper than the display depth is flagged, not nulled, #144 review MINOR-2 --------------------------

@@ -1,7 +1,7 @@
 """"Offered until confirmed" arithmetic (spec 6.3).
 
-`next_offer_at` after the n-th offer is `last_offered_at + A2A_REOFFER_AFTER_S * 3^(n-1)`. After
-`A2A_REOFFER_MAX` offers a task stops causing wakes; it stays in the inbox and the pending count.
+`next_offer_at` after the n-th offer is `last_offered_at + server.reoffer_after_s * 3^(n-1)`. After
+`server.reoffer_max` offers a task stops causing wakes; it stays in the inbox and the pending count.
 The count stops at the cap and the window length stays at its last value, so a task offered
 beyond the cap neither grows its window without bound nor loses its card-queue fallback.
 
@@ -38,7 +38,7 @@ def offer_due(offer_count: int, next_offer_at: datetime | None, now: datetime) -
     A task never offered (`offer_count` 0) is offered by its first listing, whatever `next_offer_at`
     says (a routed task's `next_offer_at` is the end of its first window, set at admission). After
     that a listing is an offer only once the window has run out (`now >= next_offer_at`); a read
-    inside the window is idempotent, so a few `a2a_inbox` calls cannot use up `A2A_REOFFER_MAX`
+    inside the window is idempotent, so a few `a2a_inbox` calls cannot use up `server.reoffer_max`
     and silence the wakes of a task nobody answered (B11).
     """
     return offer_count <= 0 or next_offer_at is None or now >= next_offer_at
@@ -59,5 +59,5 @@ def on_listing(
 
 
 def wakes_stopped(offer_count: int, reoffer_max: int) -> bool:
-    """True once the task has been offered `A2A_REOFFER_MAX` times: no further wakes for it."""
+    """True once the task has been offered `server.reoffer_max` times: no further wakes for it."""
     return offer_count >= reoffer_max

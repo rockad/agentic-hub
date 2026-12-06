@@ -8,7 +8,7 @@
   the server does not start: there is no other way in. The HTTP app has no admin route and the key
   scopes have no admin scope (`tests/test_admin_socket.py` checks all three).
 - One request and one reply per connection (`protocol`). A client that sends nothing for
-  `READ_TIMEOUT_S`, or a line over `MAX_LINE`, is dropped.
+  `server.admin_read_timeout_s`, or a line over `MAX_LINE`, is dropped.
 - The actor written to the audit log is `admin:uid<N>` from the peer's credentials (`SO_PEERCRED`),
   or `admin` where the kernel gives none. It says which operating-system user ran the command, not
   that a human did: see the real-terminal rule of spec 8.3.
@@ -28,19 +28,22 @@ import struct
 import time
 from pathlib import Path
 
+from coordination import tunables
 from coordination.admin.hooks import RevokeHooks
 from coordination.admin.ops import AdminOps
 from coordination.admin.protocol import MAX_LINE, AdminError, decode_request, encode_error, encode_ok
 
 log = logging.getLogger("coordination.admin")
 
-READ_TIMEOUT_S = 30.0
 SOCKET_MODE = 0o600
 
 
 class AdminServer:
-    def __init__(self, path: str, ops: AdminOps, hooks: RevokeHooks | None = None) -> None:
+    def __init__(
+        self, path: str, ops: AdminOps, hooks: RevokeHooks | None = None, *, read_timeout_s: float | None = None
+    ) -> None:
         self._path = Path(path)
+        self._read_timeout_s = tunables.get().admin_read_timeout_s if read_timeout_s is None else read_timeout_s
         self._ops = ops
         self._hooks = hooks if hooks is not None else RevokeHooks()
         self._server: asyncio.Server | None = None
@@ -97,7 +100,7 @@ class AdminServer:
         cmd, code = "?", "ok"
         try:
             try:
-                line = await asyncio.wait_for(reader.readline(), READ_TIMEOUT_S)
+                line = await asyncio.wait_for(reader.readline(), self._read_timeout_s)
             except (TimeoutError, ValueError, asyncio.LimitOverrunError):
                 code = "bad_request"
                 writer.write(encode_error(code, "no request line, or it is too long"))

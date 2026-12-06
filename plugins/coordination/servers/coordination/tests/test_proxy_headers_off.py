@@ -3,7 +3,7 @@ when the TCP peer is in `forwarded_allow_ips`, and its default is 127.0.0.1. Any
 server from loopback could then claim any client address, which the per-client rate limit, the audit
 actor and `is_trusted_peer` read. Latent at s1, live from s2.
 
-The server now turns `proxy_headers` off unless `A2A_TRUSTED_PROXY_IPS` names peers (its documented
+The server now turns `proxy_headers` off unless `server.trusted_proxy_ips` names peers (its documented
 meaning: "peers whose X-Forwarded-* headers are honoured") and then trusts exactly those, never the
 uvicorn default. These tests run a REAL uvicorn on loopback and read the client address the app sees.
 """

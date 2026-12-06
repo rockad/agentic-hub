@@ -4,21 +4,36 @@ The route-level proof is `tests/security/test_remote_followup_after_release_is_h
 
 from __future__ import annotations
 
-from release_helpers import release_for_test
-
 import asyncio
 from datetime import timedelta
 
 import pytest
 import sqlalchemy as sa
-
 from a2a.types import a2a_pb2 as pb
 from conftest import run
+from release_helpers import release_for_test
+from service_helpers import (
+    CARD_A,
+    CARD_B,
+    CARD_C,
+    H_A1,
+    H_B1,
+    local,
+    msg,
+    remote,
+    service_env,
+    to_meta,
+)
+from tdefaults import D
+
 from coordination.admin.review import ReviewAdmin
-from coordination.service.errors import CardNotAllowed, QuotaExceeded, TaskNotFound, UnsupportedOperation
-from coordination.service.quotas import MAX_HELD_PER_PEER
+from coordination.service.errors import (
+    CardNotAllowed,
+    QuotaExceeded,
+    TaskNotFound,
+    UnsupportedOperation,
+)
 from coordination.store.tables import cards
-from service_helpers import CARD_A, CARD_B, CARD_C, H_A1, H_B1, local, msg, remote, service_env, to_meta
 
 S = pb.TaskState
 
@@ -87,7 +102,7 @@ def test_the_per_peer_held_quota_also_bounds_re_holds(config):
             await env.add_session(H_A1)
             peer, me = remote("p", (CARD_A,)), local(CARD_A, H_A1)
             ids = []
-            for i in range(MAX_HELD_PER_PEER):
+            for i in range(D.held_per_peer_max):
                 env.clock.advance(seconds=61)  # stay under the 10 per minute SendMessage rate
                 ids.append((await env.service.send_message(peer, CARD_A, msg(f"t{i}"), metadata=to_meta(H_A1))).id)
             await release_for_test(env.service, ids[0], "aleksandr")  # one slot free, then taken again
@@ -140,17 +155,17 @@ def test_the_re_hold_restarts_the_hold_ttl_in_both_released_states(config, answe
 
 
 async def _peer_at_the_cap_with_released_tasks(env, peer, released: int, principal: str = "peer:p"):
-    """The peer holds MAX_HELD_PER_PEER - 1 tasks, and `released` other tasks are released (SUBMITTED)."""
+    """The peer holds D.held_per_peer_max - 1 tasks, and `released` other tasks are released (SUBMITTED)."""
     ids = []
     for i in range(released):
         env.clock.advance(seconds=61)  # stay under the 10 per minute SendMessage rate
         ids.append((await env.service.send_message(peer, CARD_A, msg(f"r{i}"), metadata=to_meta(H_A1))).id)
     for task_id in ids:
         await release_for_test(env.service, task_id, "aleksandr")
-    for i in range(MAX_HELD_PER_PEER - 1):
+    for i in range(D.held_per_peer_max - 1):
         env.clock.advance(seconds=61)
         await env.service.send_message(peer, CARD_A, msg(f"h{i}"), metadata=to_meta(H_A1))
-    assert await real_count(env, principal) == MAX_HELD_PER_PEER - 1
+    assert await real_count(env, principal) == D.held_per_peer_max - 1
     return ids
 
 
@@ -171,7 +186,7 @@ def test_concurrent_re_holds_cannot_push_a_peer_over_the_held_quota(config):
             return results, await env.store.count_held("peer:p")
 
     results, held = run(go())
-    assert held == MAX_HELD_PER_PEER
+    assert held == D.held_per_peer_max
     assert sum(isinstance(r, pb.Task) for r in results) == 1
     assert sum(isinstance(r, QuotaExceeded) for r in results) == 4, results
 
@@ -187,7 +202,7 @@ def test_the_atomic_check_alone_refuses_a_re_hold_over_the_quota(config):
             ids = await _peer_at_the_cap_with_released_tasks(env, peer, 2)
             env.clock.advance(seconds=61)
             await env.service.send_message(peer, CARD_A, _with_task(msg("takes the last slot"), ids[0]))
-            assert await env.store.count_held("peer:p") == MAX_HELD_PER_PEER
+            assert await env.store.count_held("peer:p") == D.held_per_peer_max
             real = env.store.count_held
 
             async def blind(principal):  # the stale early read of a lost race
@@ -207,8 +222,8 @@ def test_the_atomic_check_alone_refuses_a_re_hold_over_the_quota(config):
 
     still, held, entered = run(go())
     assert still.status.state == S.TASK_STATE_SUBMITTED and len(still.history) == 1  # nothing appended
-    assert held == MAX_HELD_PER_PEER
-    assert len(entered) == 2 + (MAX_HELD_PER_PEER - 1) + 1  # two first holds, 19 more, one re-hold: the refused writes left no row
+    assert held == D.held_per_peer_max
+    assert len(entered) == 2 + (D.held_per_peer_max - 1) + 1  # two first holds, 19 more, one re-hold: the refused writes left no row
 
 
 def test_a_peer_whose_card_grant_was_removed_cannot_follow_up_its_old_task(config):
@@ -262,10 +277,10 @@ async def _race_round(env, n: int) -> None:
     winners = [r for r in results if isinstance(r, pb.Task)]
     refused = [r for r in results if isinstance(r, QuotaExceeded)]
     assert len(winners) == 1 and len(refused) == 8, (n, results)
-    assert await real_count(env, f"peer:race{n}") == MAX_HELD_PER_PEER
+    assert await real_count(env, f"peer:race{n}") == D.held_per_peer_max
     # two first holds per released task are not counted twice: 5 + 19 first holds, plus the one re-hold or new hold
     entered = [r for r in await env.audit_rows("hold_entered") if r.actor == f"r{n}234abcd"]
-    assert len(entered) == 5 + (MAX_HELD_PER_PEER - 1) + 1, (n, len(entered))
+    assert len(entered) == 5 + (D.held_per_peer_max - 1) + 1, (n, len(entered))
 
 
 def test_a_mixed_race_for_the_last_slot_has_exactly_one_winner_in_every_round(config):
@@ -309,7 +324,7 @@ def test_the_same_new_message_sent_several_times_at_once_at_the_last_slot_return
         async with service_env(config) as env:
             await env.add_session(H_A1)
             peer = remote("p", (CARD_A,))
-            for i in range(MAX_HELD_PER_PEER - 1):
+            for i in range(D.held_per_peer_max - 1):
                 env.clock.advance(seconds=61)
                 await env.service.send_message(peer, CARD_A, msg(f"h{i}"), metadata=to_meta(H_A1))
             if blind:  # every request reaches the write, so the refusal branch of the insert is the one under test
@@ -323,7 +338,7 @@ def test_the_same_new_message_sent_several_times_at_once_at_the_last_slot_return
     results, after, held, entered = run(go())
     assert all(isinstance(r, pb.Task) for r in results), results  # no 429 for a repeat
     assert len({t.id for t in results} | {after.id}) == 1
-    assert held == MAX_HELD_PER_PEER and entered == MAX_HELD_PER_PEER  # one slot taken, one hold row for it
+    assert held == D.held_per_peer_max and entered == D.held_per_peer_max  # one slot taken, one hold row for it
 
 
 def test_a_different_new_message_at_a_full_quota_is_still_refused(config):
@@ -331,7 +346,7 @@ def test_a_different_new_message_at_a_full_quota_is_still_refused(config):
         async with service_env(config) as env:
             await env.add_session(H_A1)
             peer = remote("p", (CARD_A,))
-            for i in range(MAX_HELD_PER_PEER):
+            for i in range(D.held_per_peer_max):
                 env.clock.advance(seconds=61)
                 await env.service.send_message(peer, CARD_A, msg(f"h{i}"), metadata=to_meta(H_A1))
             await _blind_early_count(env)  # reach the write

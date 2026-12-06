@@ -151,8 +151,18 @@ class Config:
     db_pool_size: int = 5
     db_max_overflow: int = 10
     db_pool_timeout_s: int = 30
+    db_connect_timeout_s: int = 10
+    sweep_interval_s: float = 60
     key_rotate_grace_h: int = 24
     key_min_expires_h: int = 1
+    # Reserved for the Z36/Z37 work streams (WS1-WS5): schema keys with no reader yet.
+    approval_ttl_h: int = 24
+    approval_max_active_per_session: int = 10
+    approval_view_ttl_s: int = 900
+    approval_max_followups: int = 5
+    alias_stale_after_s: int = 900
+    alias_max_per_card: int = 32
+    state_write_limit_per_min: int = 30
     # -- derived, not keys of their own -----------------------------------------------------------
     # Is the public listener on? Unset (null) it follows the stage (not at s1); set to a value, it is on;
     # set to the empty string, it is off.

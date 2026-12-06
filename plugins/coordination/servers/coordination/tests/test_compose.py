@@ -163,40 +163,71 @@ def test_default_up_does_not_include_or_need_the_sidecar(tmp_path):
     assert sorted(with_profile.stdout.split()) == ["coordination", "dump", "postgres"]
 
 
-def test_compose_declares_port_allowed_hosts_and_optional_pepper(compose):
+def test_compose_declares_port_config_file_and_optional_pepper(compose):
     srv_env = compose["services"]["coordination"]["environment"]
     assert srv_env["A2A_PORT"] == "${A2A_PORT:-8120}"
-    assert srv_env["A2A_PUBLIC_URL"] == "${A2A_PUBLIC_URL:-http://127.0.0.1:${A2A_PORT:-8120}}"
-    assert srv_env["A2A_ALLOWED_HOSTS"] == "${A2A_ALLOWED_HOSTS:-127.0.0.1:${A2A_PORT:-8120},localhost:${A2A_PORT:-8120}}"
+    assert srv_env["A2A_CONFIG_FILE"] == "/config/config.json"
     assert srv_env["A2A_KEY_PEPPER"] == "${A2A_KEY_PEPPER:-}"  # deprecated for one release (S-d)
     assert srv_env["A2A_KEY_PEPPER_FILE"] == "/run/secrets/a2a_key_pepper"
 
 
+def test_compose_passes_only_bootstrap_environment_to_the_server(compose):
+    """The server takes its settings from config.json, so the service environment holds bootstrap variables only
+    (docs/specs/config.md section 8.2): no tunable, no `A2A_ENV`, `A2A_EXPOSURE_STAGE`, `A2A_ALLOWED_HOSTS`, ..."""
+    from coordination import configfile
+
+    bootstrap = {b["env"] for b in configfile.schema().raw["bootstrap_env"]}
+    srv_env = compose["services"]["coordination"]["environment"]
+    assert set(srv_env) <= bootstrap, sorted(set(srv_env) - bootstrap)
+    for gone in ("A2A_ENV", "A2A_EXPOSURE_STAGE", "A2A_ALLOW_WRITES", "A2A_ALLOWED_HOSTS", "A2A_PUBLIC_URL", "A2A_DEPLOY_HOST"):
+        assert gone not in srv_env
+
+
+def test_compose_mounts_the_config_directory_read_only_and_never_its_parent(compose):
+    volumes = compose["services"]["coordination"]["volumes"]
+    assert "${A2A_CONFIG_DIR:-./config}:/config:ro" in volumes
+    mounts = [v.split(":")[0] for v in volumes]
+    # the parent of the config directory holds keys/ and secrets/: it is never mounted into the server
+    assert not any(m.rstrip("/").endswith(("a2a-coord", "a2a-coord/")) or m in ("${HOME}/.config", "${HOME}/.config/a2a-coord") for m in mounts)
+
+
 @pytest.mark.skipif(not shutil.which("docker"), reason="needs docker")
-def test_compose_resolves_custom_port_and_optional_pepper(tmp_path):
+def test_compose_resolves_custom_port_config_dir_and_optional_pepper(tmp_path):
     base_env = {k: v for k, v in os.environ.items() if not k.startswith("A2A_")}
     base_env["A2A_SECRETS_DIR"] = str(tmp_path)
     base_env["COMPOSE_PROFILES"] = ""
     cmd = ["docker", "compose", "-f", str(COMPOSE), "config", "--format", "json"]
 
-    custom = subprocess.run(cmd, capture_output=True, text=True, env={**base_env, "A2A_PORT": "8129"})
+    custom = subprocess.run(cmd, capture_output=True, text=True, env={**base_env, "A2A_PORT": "8129"}, check=False)
     assert custom.returncode == 0, custom.stderr
-    custom_env = json.loads(custom.stdout)["services"]["coordination"]["environment"]
+    service = json.loads(custom.stdout)["services"]["coordination"]
+    custom_env = service["environment"]
     assert custom_env["A2A_PORT"] == "8129"
-    assert custom_env["A2A_ALLOWED_HOSTS"] == "127.0.0.1:8129,localhost:8129"
-    assert custom_env["A2A_PUBLIC_URL"] == "http://127.0.0.1:8129"
+    assert custom_env["A2A_CONFIG_FILE"] == "/config/config.json"
     assert custom_env["A2A_KEY_PEPPER"] == ""
+    # what used to be derived from the port is derived by the server now (Config.from_data), not by compose
+    assert "A2A_ALLOWED_HOSTS" not in custom_env and "A2A_PUBLIC_URL" not in custom_env
+    config_mount = next(v for v in service["volumes"] if v["target"] == "/config")
+    assert config_mount["read_only"] is True and config_mount["source"].endswith("/config")  # the default ./config
 
+    config_dir = tmp_path / "cfgdir"
+    config_dir.mkdir()
     peppered = subprocess.run(
         cmd,
         capture_output=True,
         text=True,
-        env={**base_env, "A2A_PORT": "8129", "A2A_ALLOWED_HOSTS": "box.ts.net", "A2A_KEY_PEPPER": "pepper-canary-1234"},
-    )
+        env={
+            **base_env, "A2A_PORT": "8129", "A2A_CONFIG_DIR": str(config_dir),
+            "A2A_ALLOWED_HOSTS": "box.ts.net", "A2A_KEY_PEPPER": "pepper-canary-1234",
+        },
+        check=False,
+    )  # fmt: skip
     assert peppered.returncode == 0, peppered.stderr
-    pep_env = json.loads(peppered.stdout)["services"]["coordination"]["environment"]
-    assert pep_env["A2A_ALLOWED_HOSTS"] == "box.ts.net"
-    assert pep_env["A2A_KEY_PEPPER"] == "pepper-canary-1234"
+    pep = json.loads(peppered.stdout)["services"]["coordination"]
+    assert pep["environment"]["A2A_KEY_PEPPER"] == "pepper-canary-1234"
+    assert "A2A_ALLOWED_HOSTS" not in pep["environment"]  # a tunable in the shell never reaches the server
+    mount = next(v for v in pep["volumes"] if v["target"] == "/config")
+    assert mount["source"] == str(config_dir) and mount["read_only"] is True
 
 
 @pytest.mark.skipif(not os.environ.get("A2A_INSPECT_PROJECT"), reason="needs a running stack")

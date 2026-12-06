@@ -43,8 +43,6 @@ from coordination.config import Config
 from coordination.service.types import CARD_RE
 from coordination.text_sanitize import sanitize_preview
 
-DEFAULT_GRACE = timedelta(hours=24)
-MIN_EXPIRES = timedelta(hours=1)
 #: `--expires` ceilings in days by exposure stage (decision Z14).
 CEILING_DAYS = {"s1": 365, "s2": 90, "s3": 90}
 
@@ -125,10 +123,15 @@ class KeyAdmin:
     def ceiling(self) -> timedelta:
         return timedelta(days=CEILING_DAYS[self._config.exposure_stage])
 
+    @property
+    def min_expires(self) -> timedelta:
+        """`server.key_min_expires_h`: the shortest lifetime a key may be created with."""
+        return timedelta(hours=self._config.key_min_expires_h)
+
     def _lifetime(self, value: object, *, what: str = "--expires") -> timedelta:
         delta = parse_duration(value, what=what)
-        if delta < MIN_EXPIRES:
-            raise AdminError("invalid_args", f"{what} must be at least 1h")
+        if delta < self.min_expires:
+            raise AdminError("invalid_args", f"{what} must be at least {self._config.key_min_expires_h}h")
         if delta > self.ceiling:
             raise AdminError(
                 "invalid_args",
@@ -219,7 +222,11 @@ class KeyAdmin:
 
     async def rotate(self, args: Mapping[str, Any], actor: str) -> dict[str, Any]:
         key_id = self._key_id(args)
-        grace = DEFAULT_GRACE if args.get("grace") in (None, "") else parse_duration(args["grace"], what="--grace", allow_zero=True)
+        grace = (
+            timedelta(hours=self._config.key_rotate_grace_h)
+            if args.get("grace") in (None, "")
+            else parse_duration(args["grace"], what="--grace", allow_zero=True)
+        )
         old = await self._keys.get(key_id)
         now = self._clock.now()
         if old is None:
@@ -228,7 +235,7 @@ class KeyAdmin:
             raise AdminError("refused", f"key {key_id} is {'revoked' if old.revoked_at else 'expired'} and cannot be rotated")
         if args.get("expires") in (None, ""):
             lifetime = min(old.expires_at - old.created_at, self.ceiling)
-            lifetime = max(lifetime, MIN_EXPIRES)
+            lifetime = max(lifetime, self.min_expires)
         else:
             lifetime = self._lifetime(args["expires"])
         generated = generate_key(self._config.env, self._config.key_pepper)

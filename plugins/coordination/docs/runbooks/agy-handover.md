@@ -14,16 +14,15 @@ Roles:
 
 Check all of these before sending. The first four are the user's or a read-only check; none needs the PM to touch agy.
 
-1. **The agy plugin copy is current.**
-   - The agy copy of the plugin must be at the version on `main` (the plugin is at 0.2.13 as of 2026-12-06 [verified: `plugins/coordination/plugin.json`, and the server and plugin at 0.2.13 in [`../research/s1-gate-2026-12-06.md`](../research/s1-gate-2026-12-06.md)]).
-   - The user refreshes it by **copying the plugin directory** (`plugins/coordination` of `main`) over the installed copy. The user's rule is never `agy plugin install` for this refresh. [reported, user instruction of 2026-12-06. [`setup.md`](setup.md) section 11 and the README still name `agy plugin install` as the install command; that wording is older and is flagged as a follow-up in the PM report, not changed here.]
-   - The installed copy is expected at `~/.gemini/config/plugins/coordination/` [unverified: the path is the one the specs name for a user-level plugin, and the command that reads it is in [`s1-gate-live-checklist.md`](s1-gate-live-checklist.md); the 2026-11-29 reinstall read the copy from disk but this file does not record the path].
+1. **The agy plugin is installed and current.**
+   - The installed plugin must be at the version on `main` (the plugin is at 0.2.13 as of 2026-12-06 [verified: `plugins/coordination/plugin.json`, and the server and plugin at 0.2.13 in [`../research/s1-gate-2026-12-06.md`](../research/s1-gate-2026-12-06.md)]).
+   - The user refreshes it with `agy plugin install https://github.com/rockad/agentic-hub/tree/main/plugins/coordination` (from the remote `main`). That is the default and only path (decision Z20, 2026-11-23, master-plan 12.3): never a copy, a symlink or a merge into a shared file. Agy itself does not install plugins or edit harness config files, and neither does the PM.
+   - The installed path is `~/.gemini/config/plugins/coordination/` [verified 2026-12-06: it holds `plugin.json` with version 0.2.13 (read with `jq -r .version`), there is no orphan `mcp_config.json` in it, and the user-scope `a2a-coord` entry exists in `~/.gemini/config/mcp_config.json`].
    - Read the installed version (read-only): `jq -r .version ~/.gemini/config/plugins/coordination/plugin.json`. It must equal `jq -r .version plugins/coordination/plugin.json` in the checkout.
-   - Copying can leave `bin/` scripts group-writable (mode 775 was seen on the 2026-11-29 copy); the doctor warns about it and it is harmless on a single-user machine.
-2. **Run the doctor on the agy copy.** From the folder that holds `plugin.json` and `bin/`:
+2. **Run the doctor on the installed plugin.** From the folder that holds `plugin.json` and `bin/`:
 
    ```sh
-   cd ~/.gemini/config/plugins/coordination   # the installed copy [unverified path, see above]
+   cd ~/.gemini/config/plugins/coordination   # the installed plugin
    bin/a2a-doctor
    ```
 
@@ -70,7 +69,7 @@ The task text is the whole brief: agy has none of the PM's context, and the text
 - **The repository facts agy needs**, with paths relative to the repository root: the plugin directory (`plugins/coordination`), `docs/plans/master-tasklist.md` section 4.8 for the item text, the spec that defines the behaviour (for item 2: `docs/specs/agy-hooks.md` section 11 and `docs/specs/wake.md` section 13), and the version the check is for (plugin 0.2.13).
 - **What to do, in order**, as short numbered steps. Include the exact commands where they exist (`bin/a2a-doctor`, `a2a_peers`, the skill `a2a-wake` for the user's steps).
 - **What needs the user and what does not.** Steps that need the user at the keyboard (arming the listener, a restart of agy, a typed `review` phrase) are listed as "ask the user to ...". Agy must not do them by itself, and must not treat the task as the user's go.
-- **Limits**, stated plainly: no push, no commit to `main`, no secret read or printed, no change to harness config files, no `agy plugin install`.
+- **Limits**, stated plainly: no push, no commit to `main`, no secret read or printed, no change to harness config files, no plugin install, copy or symlink (the user installs the plugin).
 - **Expected evidence**, exact: a file path and what it must contain. The path rule: a new file under `docs/research/` named `agy-check-<yyyy-mm-dd>-<item>.md` [design: a proposed name, no existing file uses it]. It states the date, the agy and plugin versions, the steps as run, the observed output and a result of `pass`, `fail` or `not run`, with each statement labelled verified, reported or unverified, as in [`../research/s1-gate-2026-12-06.md`](../research/s1-gate-2026-12-06.md).
 - **How to answer**, as in section 5: which state to finish in and what the answer text must contain.
 
@@ -122,5 +121,5 @@ Agy's answer is a pointer to evidence, not the evidence. The evidence file is th
 
 - Whether agy resumes an idle session when a background command exits 0 with no output (tasklist 4.8 item 9) [unverified].
 - Whether agy sub-invocations fire `PreInvocation` with their own conversation id (4.8 item 2) [unverified]; until then, do not rely on a subagent of agy to answer a task.
-- Whether agy loads the root `hooks.json` of a copied plugin and runs `./bin/...` from the plugin folder, and `agy plugin validate --strict` on current `main`: [unverified] on the copy path; the 2026-11-29 reinstall was reported to work for 0.2.3 ([`../specs/agy-hooks.md`](../specs/agy-hooks.md) section 9).
+- Whether agy loads the root `hooks.json` of the installed plugin and runs `./bin/...` from the plugin folder, and `agy plugin validate --strict` on current `main`: [unverified]; the 2026-11-29 reinstall was reported to work for 0.2.3 ([`../specs/agy-hooks.md`](../specs/agy-hooks.md) section 9).
 - The planned alias registry, the `/a2a:to` pick dialog and the session state register (decisions Z36 and Z37, 2026-12-06): none is built. Until then the PM addresses agy by the handle or card from `a2a_peers`.

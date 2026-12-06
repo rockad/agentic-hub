@@ -48,6 +48,8 @@ from coordination.audit import AuditLog
 from coordination.auth.records import LOCAL_HARNESS, Principal
 from coordination.clock import Clock
 from coordination.config import Config
+from coordination.identity import IdentityError, IdentityService
+from coordination.identity.handles import AGY_PARENT_KEY
 from coordination.mcp import schema
 from coordination.mcp.cursor import MAX_CURSOR_CHARS, Cursor, CursorCodec, CursorError
 from coordination.mcp.frame import (
@@ -64,8 +66,6 @@ from coordination.mcp.frame import (
     render_text,
     task_to_dict,
 )
-from coordination.identity import IdentityError, IdentityService
-from coordination.identity.handles import AGY_PARENT_KEY
 from coordination.mcp.sessions import (
     AGY_CONVERSATION_KEY,
     AGY_ROOT_KEY,
@@ -75,10 +75,23 @@ from coordination.mcp.sessions import (
     is_agy_card,
     valid_session_id,
 )
-from coordination.service import Caller, CoordinationService, ListenerView, NoListeners, SentResult
+from coordination.service import (
+    Caller,
+    CoordinationService,
+    ListenerView,
+    NoListeners,
+    SentResult,
+)
 from coordination.service import coord as C
 from coordination.service.errors import ServiceError, TaskNotFound
-from coordination.service.types import CARD_RE, HANDLE_RE, MAX_CONTEXT_ID, MAX_PAGES, InboxItem, card_of
+from coordination.service.types import (
+    CARD_RE,
+    HANDLE_RE,
+    MAX_CONTEXT_ID,
+    MAX_PAGES,
+    InboxItem,
+    card_of,
+)
 from coordination.text_sanitize import sanitize_preview
 
 log = logging.getLogger("coordination.mcp")

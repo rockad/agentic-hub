@@ -41,7 +41,12 @@ from coordination.identity.handles import (
     sid8_of,
     valid_session_id,
 )
-from coordination.identity.registry import TOUCH_RESOLUTION, CardInfo, PeerSession, SessionRegistry
+from coordination.identity.registry import (
+    TOUCH_RESOLUTION,
+    CardInfo,
+    PeerSession,
+    SessionRegistry,
+)
 
 #: The in-memory map is bounded: a client that never sends `DELETE` (Claude Code) would grow it.
 MAX_MCP_SESSIONS = 4096

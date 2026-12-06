@@ -107,7 +107,11 @@ The pattern is the brief's `^a2ak_[A-Za-z0-9._~+/=-]*$` with at least one charac
 | `claude/mcp.json` missing or unreadable, or not valid JSON | `FAIL` |
 | `claude/mcp.json` does not declare a `headersHelper` ending in `bin/a2a-mcp-headers` (`jq`, else a text match) | `FAIL`; otherwise `OK` |
 | `bin/a2a-mcp-headers` missing or not executable | `FAIL` |
-| executable but mode not 0755 | `WARN` (a group-writable copy gave this on the agy install of 2026-11-29, [reported by the PM]); mode 755 is `OK` |
+| executable, mode 755 | `OK`; a mode that cannot be read is also `OK`, with a "mode could not be read" note |
+| executable, mode 775 (only the group-write bit differs) | `WARN` that says it is usually the umask of the checkout, harmless on a single-user machine, and names the fix `chmod g-w <path>` (this gave the old plain `WARN` on the agy install of 2026-11-29, [reported by the PM]) |
+| executable, any other mode (777, 700, 750, ...) | `WARN` "mode ... is not 0755" (a world-writable 777 stays a plain warning) |
+
+The key, settings and directory checks have their own stricter rules (group or other write is a `FAIL` for the settings and key files); `bin/a2a-mcp-headers` is the only bin script whose mode bits are compared with 0755, the other scripts are only checked for `-x`. [verified: `test_the_helper_mode_is_ok_at_755_and_actionable_when_only_group_write_differs`]
 
 ### 4.5 Antigravity (agy)
 

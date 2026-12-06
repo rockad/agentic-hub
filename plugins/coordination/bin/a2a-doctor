@@ -489,6 +489,9 @@ while IFS='|' read -r dr_hid dr_cprefix dr_canrel dr_ovname dr_fbspec; do
           ok "bin/a2a-mcp-headers present and executable (mode could not be read)"
         elif [ "$dr_mode" = 755 ] || [ "$dr_mode" = 0755 ]; then
           ok "bin/a2a-mcp-headers present and executable (mode $dr_mode)"
+        elif [ "$dr_mode" = 775 ] || [ "$dr_mode" = 0775 ]; then
+          # Only the group-write bit differs: a checkout made under umask 002. World-writable (777) is not this case.
+          warn "bin/a2a-mcp-headers is executable but mode $dr_mode is group-writable, not 0755: usually the umask of the checkout; harmless on a single-user machine; fix with: chmod g-w $(clean "$DIR/a2a-mcp-headers")"
         else
           warn "bin/a2a-mcp-headers is executable but mode $dr_mode is not 0755"
         fi

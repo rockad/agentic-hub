@@ -424,10 +424,21 @@ def test_a_call_that_exceeds_its_scan_bound_says_what_was_not_examined(env):
     assert_every_page_under_the_cap(frames)
 
 
-def test_the_reserve_sample_is_never_shorter_than_a_real_cursor_and_pages_one_and_two_agree(env, monkeypatch):
+def test_the_cursor_reserve_is_never_smaller_than_a_real_cursor_and_pages_one_and_two_agree(env, monkeypatch):
     """F-NIT-1 (#154 review): the reserve comes from a sample cursor encoded at a fixed far-future time, so its
-    expiry has as many digits as a real one and the room kept for `nextCursor` is never smaller than a real cursor.
-    The sample is told apart by its stand-in digest; a real cursor follows it in the same call."""
+    expiry has as many digits as a real one. The checks are exact, not a comparison of two compressed lengths
+    (zlib and base64 move those by a few bytes either way, inside the reserve's margin):
+
+    - the expiry in the sample and in a real cursor have the same number of digits (red at `_SAMPLE_NOW = 0`);
+    - the reserve (sample plus margin, rounded up) holds the field and the real cursor, for every paged tool;
+    - no re-size happened: every call that has a next page encoded one sample and exactly one real cursor;
+    - page 1 and page 2 of a result use the same sample, so the same reserve.
+
+    The sample is told apart by its stand-in digest; the real cursor follows it in the same call."""
+    import base64
+    import json
+    import zlib
+
     from coordination.mcp import tools as T
     from coordination.mcp.cursor import CursorCodec
 
@@ -440,6 +451,10 @@ def test_the_reserve_sample_is_never_shorter_than_a_real_cursor_and_pages_one_an
         return token
 
     monkeypatch.setattr(CursorCodec, "encode", recorder)
+
+    def payload(token: str) -> dict:
+        body = token.split(".")[1]
+        return json.loads(zlib.decompress(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4))))
 
     c = bound(env)
     get_id = agy_sends_text(env, ['"' * 32000] * 6)
@@ -466,11 +481,15 @@ def test_the_reserve_sample_is_never_shorter_than_a_real_cursor_and_pages_one_an
         second = c.call(env.keys.claude, tool, {**args, "cursor": first.data["nextCursor"]})
         assert not second.is_error and "nextCursor" in second.data, tool  # three pages at least, so page 2 has a cursor too
         mine = [e for e in encoded if e["tool"] == tool]
-        samples = [e for e in mine if e["sample"]]
-        reals = [e for e in mine if not e["sample"]]
-        assert len(samples) >= 2 and len(reals) >= 2, tool  # one sample per paged call: page 1 and page 2
-        longest_real = max(len(e["token"]) for e in reals)
-        assert min(len(e["token"]) for e in samples) >= longest_real, (tool, longest_real)
-        assert first.data["nextCursor"] in {e["token"] for e in reals}
-        # page 1 and page 2 agree on the reserve: the same sample length (the reserve is a function of it alone)
-        assert len({len(e["token"]) for e in samples}) == 1, tool
+        # no re-size: a sample, then exactly one real cursor, for page 1 and again for page 2
+        assert [e["sample"] for e in mine] == [True, False, True, False], tool
+        samples = [e["token"] for e in mine if e["sample"]]
+        reals = [e["token"] for e in mine if not e["sample"]]
+        assert first.data["nextCursor"] == reals[0], tool
+        for sample, real in zip(samples, reals, strict=True):
+            # the expiry of the sample has as many digits as a real one (3 against 10 when encoded at time 0)
+            assert len(str(payload(sample)["x"])) == len(str(payload(real)["x"])), tool
+            reserve = T._round_up(T._CURSOR_FIELD + len(sample) + 64)
+            assert T._CURSOR_FIELD + len(real) <= reserve, (tool, len(sample), len(real), reserve)
+        # page 1 and page 2 agree on the reserve: the sample depends only on tool, handle and state
+        assert samples[0] == samples[1], tool

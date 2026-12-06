@@ -5,10 +5,22 @@ from __future__ import annotations
 import socket
 from typing import Any, Protocol
 
-from coordination.admin.protocol import MAX_LINE, AdminError, decode_reply, encode_request
+from coordination import configfile
+from coordination.admin.protocol import (
+    MAX_LINE,
+    AdminError,
+    decode_reply,
+    encode_request,
+)
 
-CONNECT_TIMEOUT_S = 5.0
-REPLY_TIMEOUT_S = 60.0
+
+def default_timeouts() -> tuple[float, float]:
+    """The (connect, reply) timeouts of the schema defaults, `client.cli_connect_timeout_s` and
+    `client.cli_reply_timeout_s`. The CLI passes the values it read from `config.json` instead."""
+    sch = configfile.schema()
+    connect, reply = sch.get("client.cli_connect_timeout_s"), sch.get("client.cli_reply_timeout_s")
+    assert connect is not None and reply is not None
+    return float(connect.default), float(reply.default)
 
 
 class Unreachable(Exception):
@@ -23,8 +35,11 @@ class AdminClient(Protocol):
 
 
 class UnixClient:
-    def __init__(self, path: str) -> None:
+    def __init__(self, path: str, *, connect_timeout_s: float | None = None, reply_timeout_s: float | None = None) -> None:
+        default_connect, default_reply = default_timeouts()
         self._path = path
+        self._connect_timeout_s = default_connect if connect_timeout_s is None else connect_timeout_s
+        self._reply_timeout_s = default_reply if reply_timeout_s is None else reply_timeout_s
 
     @property
     def path(self) -> str:
@@ -33,7 +48,7 @@ class UnixClient:
     def call(self, cmd: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
-            sock.settimeout(CONNECT_TIMEOUT_S)
+            sock.settimeout(self._connect_timeout_s)
             try:
                 sock.connect(self._path)
             except FileNotFoundError:
@@ -42,7 +57,7 @@ class UnixClient:
                 raise Unreachable(f"no permission to use the admin socket at {self._path} (it is mode 0600)") from None
             except OSError as exc:
                 raise Unreachable(f"cannot connect to {self._path}: {exc.strerror or type(exc).__name__}") from None
-            sock.settimeout(REPLY_TIMEOUT_S)
+            sock.settimeout(self._reply_timeout_s)
             sock.sendall(encode_request(cmd, args))
             buf = bytearray()
             while b"\n" not in buf:

@@ -33,12 +33,17 @@ HELD = {
 }  # fmt: skip
 
 
+# The admin commands read the client timeouts from config.json when it exists; a path that does not exist keeps
+# a test from reading the real file of the account that runs it.
+NO_CONFIG_FILE = "/nonexistent/a2a-coord/config.json"
+
+
 def run_cli(argv, *, terminal=None, client=None, environ=None):
     client = client if client is not None else FakeClient()
     out, err = io.StringIO(), io.StringIO()
     code = main(
         argv,
-        environ=environ if environ is not None else {},
+        environ=environ if environ is not None else {"A2A_CONFIG_FILE": NO_CONFIG_FILE},
         terminal=terminal if terminal is not None else FakeTerminal(),
         client_factory=factory(client),
         out=out,
@@ -70,7 +75,7 @@ def test_commands_refuse_without_a_terminal_on_stdin_and_stdout(argv, stdin, std
 def test_commands_refuse_when_an_agent_session_marker_is_set(argv, marker):
     # Whatever the value, even "0" or empty: the marker's presence is the signal.
     for value in ("1", "0", ""):
-        code, out, err, client = run_cli(argv, terminal=FakeTerminal(typed=PHRASE), environ={marker: value, "PATH": "/bin"})
+        code, out, err, client = run_cli(argv, terminal=FakeTerminal(typed=PHRASE), environ={marker: value, "PATH": "/bin", "A2A_CONFIG_FILE": NO_CONFIG_FILE})
         assert code == 1 and marker in err and "agent-session" in err
         assert client.calls == [] and out == ""
         assert "PATH" not in err and "/bin" not in err  # names only, never other values
@@ -279,8 +284,15 @@ def test_expose_check_cli():
 
 
 def test_a_bad_socket_variable_is_reported():
-    code, _, err, _ = run_cli(["status"], environ={"A2A_ENV": "prod"})
-    assert code == 2 and "A2A_ENV" in err
+    code, _, err, _ = run_cli(["status"], environ={"A2A_CONFIG_FILE": NO_CONFIG_FILE, "A2A_PORT": "eighty"})
+    assert code == 2 and "A2A_PORT" in err
+
+
+def test_an_invalid_config_file_is_reported_naming_the_file(tmp_path):
+    path = tmp_path / "config.json"
+    path.write_text('{"client": {"cli_reply_timeout_s": 0}}')
+    code, _, err, _ = run_cli(["status"], environ={"A2A_CONFIG_FILE": str(path)})
+    assert code == 2 and str(path) in err and "client.cli_reply_timeout_s" in err
 
 
 def test_the_socket_path_comes_from_the_configuration():
@@ -290,8 +302,8 @@ def test_the_socket_path_comes_from_the_configuration():
         seen.append(path)
         return FakeClient(replies={"key.list": {"keys": []}})
 
-    main(["key", "list"], environ={"A2A_ADMIN_SOCKET": "/tmp/x.sock"}, terminal=FakeTerminal(), client_factory=spy, out=io.StringIO(), err=io.StringIO())
-    main(["key", "list"], environ={}, terminal=FakeTerminal(), client_factory=spy, out=io.StringIO(), err=io.StringIO())
+    main(["key", "list"], environ={"A2A_ADMIN_SOCKET": "/tmp/x.sock", "A2A_CONFIG_FILE": NO_CONFIG_FILE}, terminal=FakeTerminal(), client_factory=spy, out=io.StringIO(), err=io.StringIO())
+    main(["key", "list"], environ={"A2A_CONFIG_FILE": NO_CONFIG_FILE}, terminal=FakeTerminal(), client_factory=spy, out=io.StringIO(), err=io.StringIO())
     assert seen == ["/tmp/x.sock", "/run/a2a/admin.sock"]
 
 

@@ -1,7 +1,8 @@
 #!/bin/sh
 # a2a-doctor: checks the install of the coordination plugin and says what to do (decisions Z21 item 7,
 # Z22; docs/specs/doctor.md and docs/specs/harness-keys.md). Run by hand, never as a hook.
-# POSIX sh, curl, and optionally jq.
+# POSIX sh, curl and jq (jq is a hard dependency of the hooks: without it the doctor says FAIL and still
+# prints every section it can).
 #
 #   a2a-doctor [--no-network]
 #
@@ -11,7 +12,7 @@
 # the usage and exit 0.
 #
 # What it never does (docs/specs/doctor.md, docs/specs/harness-keys.md):
-#   - edit a harness config, a settings file or a key file, or write any file at all;
+#   - edit a harness config, config.json or a key file, or write any file at all;
 #   - print a key or any part of one (text taken from a file is cleaned and any a2ak_ run is hidden
 #     before it is printed, and a server's answer is never printed except a validated handle);
 #   - put a key in an argument or the environment of a child (keys reach curl via `-K -` and hash
@@ -19,9 +20,11 @@
 #   - run `claude` or `agy`.
 # Every curl has a connect timeout of 2 s and a limit of 5 s, so it cannot hang.
 #
-# It reads settings the way the hooks do: LC_ALL=C, then bin/a2a-lib.sh (a2a_load_config), so it sees
-# the effective A2A_SERVER_URL, A2A_CARD, A2A_AGY_CARD, A2A_KEY_FILE, A2A_AGY_KEY_FILE and
-# A2A_LISTEN_BACKGROUND.
+# It reads config.json the way the hooks do (docs/specs/config.md): LC_ALL=C, then bin/a2a-lib.sh, whose
+# one jq program validates the file against servers/coordination/src/coordination/config_schema.json (no
+# python on the host path). Every problem is a FAIL line naming the key. It shows the effective value of
+# each hook key with its source (INFO), lists every A2A_* environment variable that is no longer a source
+# (WARN, name only, with the config.json key to set instead) and a leftover settings file (WARN).
 
 set +x # a trace (sh -x, or SHELLOPTS set by the caller) would print the keys: never trace this script
 # A2A_API_KEY is not read or checked (Z22 section 3.2 & 6); unset it so no child inherits it.
@@ -29,7 +32,7 @@ unset A2A_API_KEY
 # A secret holder must not have come in through the environment: an imported variable stays exported
 # when it is assigned, and would reach every child.
 unset dr_ckey dr_akey dr_hkey dr_fbtok dr_atok dr_ctok dr_etok dr_eauth dr_mcp_key dr_pkey pr_key A2A_AGY_KEY
-unset dr_hextra dr_hmulti dr_env_keyfile dr_set_keyfile
+unset dr_hextra dr_hmulti
 LC_ALL=C
 export LC_ALL
 
@@ -140,41 +143,33 @@ case $0 in
   *) DIR=. ;;
 esac
 
-# Capture A2A_KEY_FILE from the caller environment before a2a_load_config merges settings.
-dr_env_keyfile=${A2A_KEY_FILE-}
-
+# The library: the config reader (a2a_jq_config), the key resolver and the harness table, the same code the
+# hooks use.
 LIB_OK=0
 if [ -r "$DIR/a2a-lib.sh" ]; then
   # shellcheck source=/dev/null
-  . "$DIR/a2a-lib.sh" && a2a_load_config && LIB_OK=1
+  . "$DIR/a2a-lib.sh" && LIB_OK=1
 fi
+HAVE_JQ=0
+command -v jq >/dev/null 2>&1 && HAVE_JQ=1
 
-# The server URL, checked once the way the hook scripts check it (http or https, plain URL characters
-# only, so a value can never turn into a curl option). The server section and the snippet use the
-# result; the reason never echoes the value.
-URL=${A2A_SERVER_URL:-http://127.0.0.1:8120}
-URL=${URL%/}
-URL_OK=0
-URL_WHY=
-case $URL in
-  http://?* | https://?*)
-    case $URL in
-      *[!A-Za-z0-9._~:/@%-]*) URL_WHY="A2A_SERVER_URL has a character outside A-Za-z0-9._~:/@%- (the hooks refuse it)" ;;
-      *) URL_OK=1 ;;
-    esac
-    ;;
-  *) URL_WHY="A2A_SERVER_URL is not an http:// or https:// URL (the hooks refuse it)" ;;
-esac
-# The hooks' own rule (a2a-lib.sh a2a_url_check, S3-SEC m3) decides when the lib is there: plain http only to
-# 127.0.0.1, localhost or [::1] (any other host must be https, so the bearer key is never sent in cleartext).
-if [ "$LIB_OK" = 1 ]; then
-  a2a_url_check "$URL"
-  case $? in
-    0) URL_OK=1; URL_WHY= ;;
-    2) URL_OK=0; URL_WHY="A2A_SERVER_URL is plain http to a host that is not loopback (the hooks refuse it: use https://, or http:// only for 127.0.0.1, localhost or [::1])" ;;
-    *) if [ "$URL_OK" = 1 ]; then URL_OK=0; URL_WHY="A2A_SERVER_URL is not a URL the hooks accept (a loopback host needs a port of 1 to 5 digits, or none)"; fi ;;
+# One value of `a2a_jq_config effective` output (key<TAB>source<TAB>value lines): eff_get KEY TEXT.
+eff_get() { printf '%s\n' "$2" | awk -F'\t' -v k="$1" '$1 == k { print $3; exit }'; }
+# The mode bits of $1 in octal, through a symlink (the hooks trust the TARGET of a config.json link).
+mode_of_l() {
+  dr_mode=$(stat -L -c %a "$1" 2>/dev/null || stat -L -f %Lp "$1" 2>/dev/null)
+  case $dr_mode in
+    [0-7][0-7][0-7] | [0-7][0-7][0-7][0-7]) ;;
+    *) dr_mode= ;;
   esac
-fi
+}
+
+# The server URL comes from config.json (client.server_url), resolved in section 3, and is checked once the
+# way the hook scripts check it (http or https, plain URL characters only, so a value can never turn into a
+# curl option). The server section and the snippet use the result; the reason never echoes the value.
+URL=http://127.0.0.1:8120
+URL_OK=0
+URL_WHY="config.json is not usable"
 
 # ---- 1. install commands ----------------------------------------------------------------------
 
@@ -206,11 +201,27 @@ if command -v curl >/dev/null 2>&1; then
 else
   fail "curl not found (the hooks need it: install curl)"
 fi
+if [ "$HAVE_JQ" = 1 ]; then
+  ok "jq found (the hooks and this doctor need it to read config.json)"
+else
+  fail "jq not found: the hooks need it to read config.json and do nothing without it (install jq: apt install jq, or brew install jq)"
+fi
 if command -v awk >/dev/null 2>&1; then
   ok "awk found (the agy hooks need it to read the key from mcp_config.json)"
 else
   fail "awk not found (the agy hooks need it to read the key from mcp_config.json: install awk)"
 fi
+# No script of the plugin may be writable by group or other (a checkout made under umask 002 is the usual cause).
+dr_wbad=0
+for dr_f in a2a-lib.sh a2a-doctor a2a-config a2a-mcp-headers a2a-register a2a-listen a2a-pending a2a-agy-session a2a-agy-pending a2a-agy-listen; do
+  [ -f "$DIR/$dr_f" ] || continue
+  mode_of "$DIR/$dr_f"
+  if [ -n "$dr_mode" ] && mode_has 022; then
+    warn "bin/$dr_f has mode $dr_mode: group or other can write it (fix: chmod g-w,o-w $(clean "$DIR/$dr_f"))"
+    dr_wbad=1
+  fi
+done
+[ "$dr_wbad" = 1 ] || ok "no script in bin/ is writable by group or other"
 # AW3 (Z23): the skill that arms the opt-in idle-wake listener ships with the plugin
 if [ -f "$DIR/../skills/a2a-wake/SKILL.md" ] && [ -r "$DIR/../skills/a2a-wake/SKILL.md" ]; then
   ok "skills/a2a-wake/SKILL.md present (the opt-in idle wake for agy)"
@@ -230,38 +241,107 @@ case $dr_ver in
   *) info "plugin version $dr_ver" ;;
 esac
 
-# ---- 3. settings file -------------------------------------------------------------------------
+# ---- 3. config.json ---------------------------------------------------------------------------
 
-section "Settings file"
+section "Config file"
 CFGDIR=${XDG_CONFIG_HOME:-${HOME:-/nonexistent}/.config}/a2a-coord
-SFILE=${A2A_SETTINGS_FILE:-$CFGDIR/settings}
-dr_p=$(clean "$SFILE")
-if [ -d "$SFILE" ]; then
-  fail "settings file $dr_p is a directory; the hooks ignore it (remove it, or point A2A_SETTINGS_FILE at a file)"
-elif [ ! -e "$SFILE" ]; then
-  info "no settings file at $dr_p (optional: the defaults and the environment apply)"
-elif [ ! -f "$SFILE" ]; then
-  fail "settings file $dr_p is not a regular file; the hooks ignore it"
+if [ "$LIB_OK" = 1 ]; then
+  a2a_config_path
+  CFILE=$A2A_CONFIG_PATH
 else
-  ok "settings file $dr_p exists"
+  CFILE=${A2A_CONFIG_FILE:-$CFGDIR/config/config.json}
+fi
+SCHEMA=$DIR/../servers/coordination/src/coordination/config_schema.json
+CFG_TRUSTED=0 # 1: the file is the user's own, readable and not group/other writable (what the hooks require)
+CFG_VALID=0   # 1: trusted, and every key passes the schema
+dr_p=$(clean "$CFILE")
+if [ -d "$CFILE" ]; then
+  fail "config.json $dr_p is a directory; the hooks do nothing (it must be a file: create it with bin/a2a-config init)"
+elif [ ! -e "$CFILE" ]; then
+  fail "config.json is missing at $dr_p: the hooks do nothing until it exists. Create it with: bin/a2a-config init"
+elif [ ! -f "$CFILE" ]; then
+  fail "config.json $dr_p is not a regular file; the hooks do nothing"
+else
+  ok "config.json $dr_p exists"
+  CFG_TRUSTED=1
   # shellcheck disable=SC3067 # -O is not in POSIX, but dash, bash and busybox all have it
-  if [ ! -O "$SFILE" ]; then
-    warn "settings file $dr_p is not owned by you: the hooks ignore a file you do not own"
+  if [ ! -O "$CFILE" ]; then
+    fail "config.json $dr_p is not owned by you: the hooks refuse a file you do not own"
+    CFG_TRUSTED=0
   fi
-  if [ ! -r "$SFILE" ]; then
-    warn "settings file $dr_p is not readable: the hooks ignore it"
+  if [ ! -r "$CFILE" ]; then
+    fail "config.json $dr_p is not readable: the hooks do nothing"
+    CFG_TRUSTED=0
   fi
-  mode_of "$SFILE"
+  mode_of_l "$CFILE"
   if [ -z "$dr_mode" ]; then
-    info "settings file mode could not be read"
+    info "config.json mode could not be read"
   elif mode_has 022; then
-    fail "settings file mode $dr_mode lets group or other write it: the hooks ignore it (chmod 600 $dr_p)"
+    fail "config.json mode $dr_mode lets group or other write it: the hooks refuse it (chmod 600 $dr_p)"
+    CFG_TRUSTED=0
   elif mode_has 077; then
-    fail "settings file mode $dr_mode lets group or other access it (chmod 600 $dr_p)"
+    warn "config.json mode $dr_mode lets group or other read it (chmod 600 $dr_p)"
   elif mode_has 07100; then
-    warn "settings file mode $dr_mode is wider than 600 (chmod 600 $dr_p)"
+    warn "config.json mode $dr_mode is wider than 600 (chmod 600 $dr_p)"
   else
-    ok "settings file mode $dr_mode"
+    ok "config.json mode $dr_mode"
+  fi
+fi
+if [ "$HAVE_JQ" = 0 ]; then
+  info "config.json is not validated: jq is not installed"
+elif [ "$LIB_OK" = 0 ]; then
+  info "config.json is not validated: a2a-lib.sh is missing"
+elif [ ! -r "$SCHEMA" ]; then
+  fail "the config schema servers/coordination/src/coordination/config_schema.json is missing (reinstall the plugin)"
+elif [ "$CFG_TRUSTED" = 1 ]; then
+  dr_probs=$(a2a_validate_config "$CFILE" "$DIR" 2>/dev/null)
+  dr_rc=$?
+  if [ "$dr_rc" != 0 ] && [ "$dr_probs" = "not valid JSON" ]; then
+    fail "config.json is not valid JSON: the hooks do nothing until it is fixed (fix it by hand, then run: bin/a2a-config validate)"
+  elif [ "$dr_rc" != 0 ]; then
+    while IFS= read -r dr_line; do
+      fail "config.json is invalid: $(clean "$dr_line")"
+    done <<DRPROBS
+$dr_probs
+DRPROBS
+    info "the hooks do nothing until config.json is valid; fix the keys above by hand or with bin/a2a-config set, then run: bin/a2a-config validate"
+  else
+    ok "config.json is valid: every key is checked against config_schema.json"
+    CFG_VALID=1
+    dr_eff=$(a2a_jq_config effective claude-code "$CFILE" "$SCHEMA" 2>/dev/null)
+    URL=$(eff_get client.server_url "$dr_eff")
+    URL=${URL%/}
+    case $URL in
+      http://?* | https://?*)
+        case $URL in
+          *[!A-Za-z0-9._~:/@%-]*) URL_WHY="client.server_url has a character outside A-Za-z0-9._~:/@%- (the hooks refuse it)" ;;
+          *)
+            URL_OK=1
+            URL_WHY=
+            ;;
+        esac
+        ;;
+      *) URL_WHY="client.server_url is not an http:// or https:// URL (the hooks refuse it)" ;;
+    esac
+    # The hooks' own rule (a2a-lib.sh a2a_url_check, S3-SEC m3): plain http only to 127.0.0.1, localhost or
+    # [::1] (any other host must be https, so the bearer key is never sent in cleartext).
+    a2a_url_check "$URL"
+    case $? in
+      0)
+        URL_OK=1
+        URL_WHY=
+        ;;
+      2)
+        URL_OK=0
+        URL_WHY="client.server_url is plain http to a host that is not loopback (the hooks refuse it: use https://, or http:// only for 127.0.0.1, localhost or [::1])"
+        ;;
+      *)
+        if [ "$URL_OK" = 1 ]; then
+          URL_OK=0
+          URL_WHY="client.server_url is not a URL the hooks accept (a loopback host needs a port of 1 to 5 digits, or none)"
+        fi
+        ;;
+    esac
   fi
 fi
 dr_p=$(clean "$CFGDIR")
@@ -277,33 +357,102 @@ if [ -d "$CFGDIR" ]; then
 else
   info "no config directory at $dr_p"
 fi
+
+# Environment variables that are not a source any more (the hard cut of the config.json release): every
+# A2A_* variable that is not a bootstrap, per-job, env-override or test variable is ignored by the hooks and
+# the server. Only the NAME is printed, never the value; the schema's `old` field says which key replaces it.
+if [ "$HAVE_JQ" = 1 ] && [ -r "$SCHEMA" ]; then
+  # One line per A2A_ name of the schema: `ok<TAB>NAME` (still a source) or `map<TAB>NAME<TAB>key to set`.
+  # The mapping is the one of coordination.configfile.ignored_env: every A2A_ token in the `old` field of a
+  # key names that key (the first key in schema order wins for a token two keys share); a `harness.*` key is
+  # shown as harnesses.<harness>.<name>.
+  # shellcheck disable=SC2016 # a jq program: the dollar signs are jq variables
+  dr_envjq='
+    . as $sch
+    | ([$sch.bootstrap_env[].env] + [$sch.per_job_env[].env] + [$sch.keys[] | select(.env != null) | .env]) as $ok
+    | ($ok[] | "ok\t" + .),
+      ([$sch.keys[] | . as $k | ($k.key | split(".")) as $p
+        | ($k.old // "") | [match("\\bA2A_[A-Z0-9_]+\\b"; "g") | .string][]
+        | {tok: ., key: (if $p[0] == "harness" then "harnesses.<harness>.\($p[1])" else $k.key end)}]
+        | group_by(.tok)[] | "map\t" + .[0].tok + "\t" + .[0].key)'
+  dr_envtab=$(jq -r "$dr_envjq" "$SCHEMA" 2>/dev/null)
+  dr_names=$(awk 'BEGIN { for (k in ENVIRON) if (k ~ /^A2A_/) print k }' 2>/dev/null </dev/null | sort)
+  dr_nignored=0
+  while IFS= read -r dr_name; do
+    [ -n "$dr_name" ] || continue
+    case $dr_name in A2A_TEST_* | A2A_TCK_*) continue ;; esac
+    dr_hit=$(printf '%s\n' "$dr_envtab" | awk -F'\t' -v n="$dr_name" '$2 == n { print ($1 == "ok" ? "ok" : $3); exit }')
+    case $dr_hit in
+      ok) continue ;;
+      '')
+        case $dr_name in
+          A2A_SETTINGS_FILE) warn "$(clean "$dr_name") is set in the environment: ignored; the settings file is gone, use config.json" ;;
+          A2A_API_KEY) warn "$(clean "$dr_name") is set in the environment: ignored; the key is read from the key file, never the environment" ;;
+          *) warn "$(clean "$dr_name") is set in the environment: ignored; it is not a source of any setting" ;;
+        esac
+        ;;
+      *) warn "$(clean "$dr_name") is set in the environment: ignored; set $dr_hit in config.json" ;;
+    esac
+    dr_nignored=$((dr_nignored + 1))
+  done <<DRNAMES
+$dr_names
+DRNAMES
+  [ "$dr_nignored" -gt 0 ] || ok "no ignored A2A_* environment variable is set"
+fi
+
+# A settings file of an earlier release is no longer read. Name the keys its lines map to (names only: a
+# value is never printed).
+dr_sfile=$CFGDIR/settings
+if [ -e "$dr_sfile" ] || [ -L "$dr_sfile" ]; then
+  dr_smap=
+  if [ -f "$dr_sfile" ] && [ -r "$dr_sfile" ]; then
+    while IFS= read -r dr_l || [ -n "$dr_l" ]; do
+      case ${dr_l%%=*} in
+        A2A_SERVER_URL) dr_new="A2A_SERVER_URL -> client.server_url" ;;
+        A2A_CARD) dr_new="A2A_CARD -> harnesses.claude-code.card" ;;
+        A2A_AGY_CARD) dr_new="A2A_AGY_CARD -> harnesses.antigravity.card" ;;
+        A2A_KEY_FILE) dr_new="A2A_KEY_FILE -> harnesses.claude-code.key_file" ;;
+        A2A_AGY_KEY_FILE) dr_new="A2A_AGY_KEY_FILE -> harnesses.antigravity.key_file" ;;
+        A2A_LISTEN_BACKGROUND) dr_new="A2A_LISTEN_BACKGROUND -> now an environment variable per job only" ;;
+        *) continue ;;
+      esac
+      case "; $dr_smap;" in *"; $dr_new;"*) ;; *) dr_smap="${dr_smap:+$dr_smap; }$dr_new" ;; esac
+    done < "$dr_sfile"
+  fi
+  if [ -n "$dr_smap" ]; then
+    warn "leftover settings file $(clean "$dr_sfile"): the hooks no longer read it. Move its settings into config.json ($dr_smap), then delete it"
+  else
+    warn "leftover settings file $(clean "$dr_sfile"): the hooks no longer read it; it holds no setting that maps to config.json. Delete it"
+  fi
+fi
+
 # Decision Z24: the opt-in background listener. Only the exact value 1 counts (as in the hooks); the
-# value is never echoed, and the line is INFO whatever it says.
+# value is never echoed, and the line is INFO whatever it says. It is a per-job environment variable only.
 case ${A2A_LISTEN_BACKGROUND:-} in
-  1) info "A2A_LISTEN_BACKGROUND=1: a background Claude session (CLAUDE_CODE_SESSION_ATTENDED=0) runs the listener and registers like an attended one, if its environment has a numeric CLAUDE_PID; note that a line in the settings file also covers every non-interactive run of the user (print mode, SDK, cron, CI)" ;;
-  '') info "A2A_LISTEN_BACKGROUND is not set: a background Claude session is not woken (the default). To let one run the listener, set A2A_LISTEN_BACKGROUND=1 in that session's environment or as a line in the settings file, then restart it" ;;
-  *) info "A2A_LISTEN_BACKGROUND is set but is not exactly 1, so it is off: a background Claude session is not woken. Use the value 1 (environment or settings file)" ;;
+  1) info "A2A_LISTEN_BACKGROUND=1: a background Claude session (CLAUDE_CODE_SESSION_ATTENDED=0) runs the listener and registers like an attended one, if its environment has a numeric CLAUDE_PID; it is set per job (claude --bg --settings '{\"env\":{\"A2A_LISTEN_BACKGROUND\":\"1\"}}'), there is no file source" ;;
+  '') info "A2A_LISTEN_BACKGROUND is not set: a background Claude session is not woken (the default). To let one run the listener, set A2A_LISTEN_BACKGROUND=1 in that job's environment (a per-job variable, not a config.json key), then restart it" ;;
+  *) info "A2A_LISTEN_BACKGROUND is set but is not exactly 1, so it is off: a background Claude session is not woken. Use the value 1 in the job's environment" ;;
 esac
 
 # ---- 4. per-harness checks (table-driven from a2a-lib.sh) -------------------------------------
 
 KEYSDIR=$CFGDIR/keys
-HAVE_JQ=0
-command -v jq >/dev/null 2>&1 && HAVE_JQ=1
+dr_ccard=
+dr_acard=
 if [ "$URL_OK" = 1 ]; then SNIP_URL=$URL; else SNIP_URL=http://127.0.0.1:8120; fi
 
 if [ "$LIB_OK" = 1 ] && command -v a2a_harness_table >/dev/null 2>&1; then
   dr_htable=$(a2a_harness_table)
 else
   dr_htable=$(printf '%s\n' \
-    'claude-code|claude-code@|keys/claude-code.key|A2A_KEY_FILE|cfg:api-key' \
-    'antigravity|antigravity@|keys/antigravity.key|A2A_AGY_KEY_FILE|home:.gemini/config/mcp_config.json')
+    'claude-code|claude-code@|keys/claude-code.key|harnesses.claude-code.key_file|cfg:api-key' \
+    'antigravity|antigravity@|keys/antigravity.key|harnesses.antigravity.key_file|home:.gemini/config/mcp_config.json')
 fi
 
 dr_ckey=
 dr_akey=
 
-while IFS='|' read -r dr_hid dr_cprefix dr_canrel dr_ovname dr_fbspec; do
+while IFS='|' read -r dr_hid dr_cprefix dr_canrel _ dr_fbspec; do
   [ -n "$dr_hid" ] || continue
   section "Harness: $dr_hid"
 
@@ -322,10 +471,40 @@ while IFS='|' read -r dr_hid dr_cprefix dr_canrel dr_ovname dr_fbspec; do
     fi
   fi
 
+  # The effective hook values of this harness (config.json: harness value > client section > default; the
+  # environment only for an env-override key), each with its source. Only a valid, trusted file is used.
   dr_ovval=
-  case $dr_ovname in
-    A2A_KEY_FILE) dr_ovval=${A2A_KEY_FILE:-} ;;
-    A2A_AGY_KEY_FILE) dr_ovval=${A2A_AGY_KEY_FILE:-} ;;
+  dr_cfgcard=
+  dr_cfgurl=
+  if [ "$CFG_VALID" = 1 ]; then
+    dr_eff=$(a2a_jq_config effective "$dr_hid" "$CFILE" "$SCHEMA" 2>/dev/null)
+    dr_rc=$?
+    if [ "$dr_rc" != 0 ]; then
+      fail "$dr_hid: the effective config values could not be computed"
+    else
+      dr_ovval=$(eff_get harness.key_file "$dr_eff")
+      # a leading ~/ of the configured path is the home directory, as in a2a_resolve_keyfile
+      case $dr_ovval in
+        \~/*) dr_ovval=${HOME:-/nonexistent}/${dr_ovval#\~/} ;;
+      esac
+      dr_cfgcard=$(eff_get harness.card "$dr_eff")
+      dr_cfgurl=$(eff_get client.server_url "$dr_eff")
+      while IFS="$(printf '\t')" read -r dr_ek dr_es dr_ev; do
+        case $dr_ek in '' | client.cli_*) continue ;; esac
+        [ -n "$dr_ev" ] || dr_ev="(not set: derived)"
+        info "$dr_hid effective $dr_ek = $(clean "$dr_ev") ($dr_es)"
+      done <<DREFF
+$dr_eff
+DREFF
+      dr_cfgurl=${dr_cfgurl%/}
+      if [ "$URL_OK" = 1 ] && [ "$dr_cfgurl" != "$URL" ]; then
+        warn "$dr_hid: its effective client.server_url (harnesses.$dr_hid.server_url or client.server_url) differs from the one the server checks below use (the claude-code one): only the claude-code URL is probed"
+      fi
+    fi
+  fi
+  case $dr_hid in
+    claude-code) dr_ccard=$dr_cfgcard ;;
+    antigravity) dr_acard=$dr_cfgcard ;;
   esac
   dr_canfile="$CFGDIR/$dr_canrel"
   case $dr_fbspec in
@@ -449,16 +628,6 @@ while IFS='|' read -r dr_hid dr_cprefix dr_canrel dr_ovname dr_fbspec; do
   # Harness-specific MCP checks
   case $dr_hid in
     claude-code)
-      if [ -n "$dr_env_keyfile" ]; then
-        dr_set_keyfile=
-        if [ "$LIB_OK" = 1 ]; then
-          dr_set_keyfile=$(unset A2A_KEY_FILE; a2a_load_config; printf '%s' "${A2A_KEY_FILE:-}")
-        fi
-        if [ "$dr_env_keyfile" != "$dr_set_keyfile" ]; then
-          warn "A2A_KEY_FILE is set in the shell environment without matching ~/.config/a2a-coord/settings: Claude Code strips *KEY* env vars from headersHelper, so place the A2A_KEY_FILE override in ~/.config/a2a-coord/settings"
-        fi
-        dr_set_keyfile=
-      fi
       dr_cmcp="$DIR/../claude/mcp.json"
       if [ ! -r "$dr_cmcp" ]; then
         fail "claude/mcp.json is missing or unreadable (reinstall the plugin)"
@@ -484,17 +653,7 @@ while IFS='|' read -r dr_hid dr_cprefix dr_canrel dr_ovname dr_fbspec; do
       elif [ ! -x "$DIR/a2a-mcp-headers" ]; then
         fail "bin/a2a-mcp-headers is not executable (reinstall the plugin; do not chmod a copy)"
       else
-        mode_of "$DIR/a2a-mcp-headers"
-        if [ -z "$dr_mode" ]; then
-          ok "bin/a2a-mcp-headers present and executable (mode could not be read)"
-        elif [ "$dr_mode" = 755 ] || [ "$dr_mode" = 0755 ]; then
-          ok "bin/a2a-mcp-headers present and executable (mode $dr_mode)"
-        elif [ "$dr_mode" = 775 ] || [ "$dr_mode" = 0775 ]; then
-          # Only the group-write bit differs: a checkout made under umask 002. World-writable (777) is not this case.
-          warn "bin/a2a-mcp-headers is executable but mode $dr_mode is group-writable, not 0755: usually the umask of the checkout; harmless on a single-user machine; fix with: chmod g-w $(clean "$DIR/a2a-mcp-headers")"
-        else
-          warn "bin/a2a-mcp-headers is executable but mode $dr_mode is not 0755"
-        fi
+        ok "bin/a2a-mcp-headers present and executable"
       fi
       ;;
     antigravity)
@@ -704,7 +863,9 @@ probe() {
 
 section "Server"
 HEALTH_OK=0
-if [ "$URL_OK" = 0 ]; then
+if [ "$CFG_VALID" = 0 ]; then
+  info "server checks skipped: config.json is not usable (see the Config file section)"
+elif [ "$URL_OK" = 0 ]; then
   fail "$URL_WHY; the network checks are skipped"
 elif [ "$NO_NET" = 1 ]; then
   info "server checks skipped (--no-network); effective server URL $URL"
@@ -735,7 +896,7 @@ if [ "$HEALTH_OK" = 1 ]; then
     case $dr_hid in
       claude-code)
         dr_pkey=$dr_ckey
-        dr_card=${A2A_CARD:-}
+        dr_card=$dr_ccard
         if [ -z "$dr_card" ]; then
           dr_h=$(uname -n 2>/dev/null)
           dr_h=${dr_h%%.*}
@@ -757,7 +918,7 @@ if [ "$HEALTH_OK" = 1 ]; then
         ;;
       antigravity)
         dr_pkey=$dr_akey
-        dr_card=${A2A_AGY_CARD:-}
+        dr_card=$dr_acard
         if [ -z "$dr_card" ]; then
           dr_m=$(uname -n 2>/dev/null | cut -d. -f1 | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9\n-' '-' | head -c 32)
           dr_card="${dr_cprefix}$dr_m"
@@ -783,8 +944,8 @@ if [ "$HEALTH_OK" = 1 ]; then
       probe "$dr_hid" "$dr_card" "$dr_pkey"
     else
       case $dr_hid in
-        claude-code) fail "$dr_hid card $(clean "$dr_card") is not a valid card (harness@machine, lowercase letters, digits and hyphens): the hooks stay silent; set A2A_CARD" ;;
-        antigravity) fail "$dr_hid card $(clean "$dr_card") is not a valid card (antigravity@machine, lowercase letters, digits and hyphens): the agy hooks stay silent; set A2A_AGY_CARD" ;;
+        claude-code) fail "$dr_hid card $(clean "$dr_card") is not a valid card (harness@machine, lowercase letters, digits and hyphens): the hooks stay silent; set harnesses.claude-code.card in config.json (bin/a2a-config set harnesses.claude-code.card <card>)" ;;
+        antigravity) fail "$dr_hid card $(clean "$dr_card") is not a valid card (antigravity@machine, lowercase letters, digits and hyphens): the agy hooks stay silent; set harnesses.antigravity.card in config.json (bin/a2a-config set harnesses.antigravity.card <card>)" ;;
       esac
     fi
     dr_pkey=

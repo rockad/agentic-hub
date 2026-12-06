@@ -422,3 +422,55 @@ def test_a_call_that_exceeds_its_scan_bound_says_what_was_not_examined(env):
     for f in frames:
         assert f["truncated"] is True and f["unexamined_parts"] > 0 and f["omitted_parts"] >= f["unexamined_parts"]
     assert_every_page_under_the_cap(frames)
+
+
+def test_the_reserve_sample_is_never_shorter_than_a_real_cursor_and_pages_one_and_two_agree(env, monkeypatch):
+    """F-NIT-1 (#154 review): the reserve comes from a sample cursor encoded at a fixed far-future time, so its
+    expiry has as many digits as a real one and the room kept for `nextCursor` is never smaller than a real cursor.
+    The sample is told apart by its stand-in digest; a real cursor follows it in the same call."""
+    from coordination.mcp import tools as T
+    from coordination.mcp.cursor import CursorCodec
+
+    encoded: list[dict] = []
+    original = CursorCodec.encode
+
+    def recorder(self, **kw):
+        token = original(self, **kw)
+        encoded.append({"tool": kw["tool"], "page": kw["page"], "sample": kw["digest"] == T._SAMPLE_DIGEST, "token": token})
+        return token
+
+    monkeypatch.setattr(CursorCodec, "encode", recorder)
+
+    c = bound(env)
+    get_id = agy_sends_text(env, ['"' * 32000] * 6)
+    ensure_agy(env)
+    message = pb.Message(message_id=str(uuid.uuid4()), role=pb.Role.ROLE_USER)
+    for _ in range(6):
+        message.parts.add(text='"' * 32000)
+    cancel_id = run(
+        env.service.send_message(local_caller(CARD_CLAUDE, handle=H_CLAUDE), CARD_AGY, message, metadata={"coord": {"to": H_AGY}})
+    ).id
+    calls = {
+        "a2a_wait": {"timeout_seconds": 5},  # first: it waits for what is unseen, and page 1 of a read marks it seen
+        "a2a_get": {"task_id": get_id},
+        "a2a_inbox": {},
+        "a2a_cancel": {"task_id": cancel_id},
+    }
+    assert set(calls) == set(PAGED_TOOLS)
+    for tool, args in calls.items():
+        if tool == "a2a_inbox":
+            agy_sends_text(env, ['"' * 32000] * 6)  # the wait marked the first big task seen
+        encoded.clear()
+        first = c.call(env.keys.claude, tool, args)
+        assert not first.is_error and "nextCursor" in first.data, tool
+        second = c.call(env.keys.claude, tool, {**args, "cursor": first.data["nextCursor"]})
+        assert not second.is_error and "nextCursor" in second.data, tool  # three pages at least, so page 2 has a cursor too
+        mine = [e for e in encoded if e["tool"] == tool]
+        samples = [e for e in mine if e["sample"]]
+        reals = [e for e in mine if not e["sample"]]
+        assert len(samples) >= 2 and len(reals) >= 2, tool  # one sample per paged call: page 1 and page 2
+        longest_real = max(len(e["token"]) for e in reals)
+        assert min(len(e["token"]) for e in samples) >= longest_real, (tool, longest_real)
+        assert first.data["nextCursor"] in {e["token"] for e in reals}
+        # page 1 and page 2 agree on the reserve: the same sample length (the reserve is a function of it alone)
+        assert len({len(e["token"]) for e in samples}) == 1, tool

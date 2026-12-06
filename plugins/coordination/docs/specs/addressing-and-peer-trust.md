@@ -1,6 +1,6 @@
 # Addressing and peer trust: the design spec (decisions Z36, Z37, Z38)
 
-Status: DESIGN, written 2026-12-06 (WS0 of todo #41). No code exists. The settled decisions in section 1.3 were taken by the user in a `/clarify` round and are written here as design, not reopened. Where the real code or an existing spec differs from a decision, or where a decision can be read two ways, section 1.4 says so and this spec states the reading it builds. Nothing in this document has been through the Opus security gate (section 14).
+Status: DESIGN, written 2026-12-06 (WS0 of todo #41). No code exists. The settled decisions in section 1.3 were taken by the user in a `/clarify` round and are written here as design, not reopened. Where the real code or an existing spec differs from a decision, or where a decision can be read two ways, section 1.4 says so and this spec states the reading it builds. Amended 2026-12-06 after the Opus security design gate on the first version (`5e09c52`): verdict BLOCK, 1 blocker (X-1), 6 majors (M-1 to M-6) and 7 minors (m-1 to m-7), all fixable in spec text. This version fixes them. Where the gate's fix depends on a ruling the user has not given, the spec is written with the gate's recommended option as the **working default** and the row is marked `[proposed, awaiting the user's ruling]` in sections 1.5 and 14.3 with the alternative named; none of those rows is decided. A narrow gate re-check of this version is still needed before any build.
 
 Scope: how a user addresses another session (Z36), how a peer task can be released or approved so that an unattended session does not stall (Z37), and the configuration rule that both lean on (Z38, built by a parallel stream, only referenced here).
 
@@ -21,7 +21,7 @@ Code anchors are paths under `plugins/coordination/servers/coordination/src/coor
 - G1. Addressing a session is nearly as easy as `@` in the harness: type a short trigger, pick the target from a dialog, the pick resolves to the right handle or card without the user typing `card/name~sid8`.
 - G2. A message takes the shortest path: sessions of one harness use the harness's own direct message, A2A is used only across harnesses and agents.
 - G3. The sender can see the recipient's state (idle, working, awaiting a human, ended) next to its liveness, so a stall is no longer silent.
-- G4. The user can, on a terminal, release a held task and let a named session act on it, or approve a task that a session is stuck on, without being in that session. This is for unattended, background or userless sessions.
+- G4. The user can, on a terminal, approve a task that a session is stuck on, without being in that session. This is for unattended, background or userless sessions. Under the working default (F1, Reading S) this is `review approve` only; releasing a held remote task and letting a named session act on it (`release-act`) is built only if the user rules Reading R (5.2).
 - G5. Every approval is bound, scoped, time-capped, revocable and audited, and says in the frame what it is not.
 - G6. Nothing tweakable is hardcoded: every number, duration and limit this design adds is a config key with a default and bounds (section 10).
 
@@ -88,25 +88,43 @@ Config system (built by WS-C, only referenced here, Z38):
 
 ### 1.4 Where the code differs from a decision, or a decision is ambiguous
 
-Each row says what was found and what this spec builds. The user can overrule any row without reopening a decision; rows F1, F7 and F9 need an answer before the build starts.
+Each row says what was found and what this spec builds. The user can overrule any row without reopening a decision. Rows F1, F7, F9 and F16 need an answer before the build starts; the rulings still open are collected in 1.5.
 
 | # | Found | What this spec builds |
 | --- | --- | --- |
-| F1 | **"LOCAL origins only (remote never matches)" against the commands.** `release-act` acts on a held task, and only a remote peer's task is ever held: `_admit` gives a local task `SUBMITTED` at once and only `_admit_remote` and the M1 re-hold produce `QUARANTINED` [verified, `src/service/service.py`]. Read literally, `release-act` could never have a target. | Reading R: an approval can be created for any origin by an explicit typed command (so `release-act` works on the held remote task it is for), but the **carry-over to follow-ups and every automatic match is local-only**. A remote task's approval covers the first body only. A remote follow-up still re-holds the task (6.4, M1), and that re-hold ends the approval with the reason `rehold` (an end condition added to the decided four; without it an approval would undo the M1 fix). The stricter Reading S (approvals refuse remote tasks, `release-act` removed) is the fallback if the user meant it; it deletes `release-act` and section 5.2 entirely. |
-| F2 | The notice a woken session already sees for an all-local inbox frame is `LOCAL_REQUEST_NOTICE`, which says "do it and answer with a2a_respond; you need not ask your user first" (B26, plugin 0.2.6) [verified, `src/mcp/frame.py`]. So a local task does not stall for a session that has a user and work. | The approval adds authority only where "fits the work your user gave this session" fails (a userless or background session with no standing work) and for a released remote task, which keeps the strict notice. This is stated in the frame (section 7.3). |
+| F1 | **"LOCAL origins only (remote never matches)" against the commands.** `release-act` acts on a held task, and only a remote peer's task is ever held: `_admit` gives a local task `SUBMITTED` at once and only `_admit_remote` and the M1 re-hold produce `QUARANTINED` [verified, `src/service/service.py`; the gate re-verified it]. Read literally, `release-act` could never have a target. **[proposed, awaiting the user's ruling]** | **Working default, Reading S** (the literal decision, the gate's recommendation): an approval is refused for any task whose origin is `remote`; `release-act` is not built; a remote task is released plainly with `review release` and the session asks its own user, as today. This removes the remote race class and the remote half of M-2. **Alternative, Reading R:** approvals may be created for a held remote task by `release-act` (5.2), sound only with X-1, M-1 and M-2 fixed (they are, in this version), the remote scope capped at `read`, `UNTRUSTED_NOTICE` kept as the base notice, and a remote follow-up ending the approval (`rehold`). 5.2 keeps that design, marked "Reading R only". |
+| F2 | The notice a woken session already sees for an all-local inbox frame is `LOCAL_REQUEST_NOTICE`, which says "do it and answer with a2a_respond; you need not ask your user first" (B26, plugin 0.2.6) [verified, `src/mcp/frame.py`]. So a local task does not stall for a session that has a user and work. | The approval adds authority only where "fits the work your user gave this session" fails (a userless or background session with no standing work). Under Reading R it would also cover a released remote task, which keeps the strict base notice. This is stated in the frame (section 7.3). |
 | F3 | A table `session_aliases` already exists (migration 3): a name a later `SessionStart` gave a session, at most 8 per handle, client-supplied, several sessions may share one, never a routing key [verified, `src/store/tables.py`, `src/identity/registry.py`]. | The new registry is a new table `alias_registry` and the word "alias" in this spec means the registry. The old table is left alone and called "session names" where both appear. |
 | F4 | "Key-bound": `api_keys.key_id` changes at every rotation, and two keys of one card can be live inside a grace window; sessions record only `card_id`, never a key id [verified, `src/store/tables.py`]. | An alias is bound to the **card** of the local-harness key (one key per card, `harness-keys.md` section 2). A new handle may take it over only if its card equals the alias's card. |
 | F5 | A `Stop` hook fires at the end of the very turn in which `a2a_respond(input_required)` ran, so a plain "Stop sets idle" would erase `awaiting_human` at once. | `Stop` sets `idle` only from `working`; from `awaiting_human` only when no non-terminal task bound to the session is in `INPUT_REQUIRED` (section 4.1). |
 | F6 | agy has two hook events only, `SessionStart` and `PreInvocation`; no `Stop` or turn-end event, pinned by a static test [verified, `docs/specs/agy-hooks.md` section 5]. A `working` with no `idle` to follow would mislead. | agy hooks report no state. An agy session's `state` is `unknown` until the server sets `awaiting_human` (from `a2a_respond`) or the session ends. Revisit if agy gains a turn-end event. |
-| F7 | `server-api.md` section 9: "The server never becomes a second approval path. No endpoint, tool or state transition grants an approval", and `tests/security/test_never_approval_or_command.py` asserts it, including "the states and transitions of the state machine contain nothing that approves" [verified]. This design adds an approval record and a new admin-actor transition. | The invariant is kept for what it protects (HTTP, MCP, message content). Its text is amended in WS2: the only writer of an approval is the admin socket after a typed phrase on a terminal; the record is advisory text for the session, never a harness permission and never input to any server decision other than stamping the frame. The test gets an explicit allowlist (admin commands only; no HTTP route, no MCP tool, no transition by any other actor). `INPUT_REQUIRED` to `SUBMITTED` by `ADMIN` is a new row of `src/service/states.py` and of spec 6.2. |
-| F8 | `/a2a:to` is `/<plugin name>:<skill name>`. The plugin is named `coordination` [verified, `plugin.json`], so a skill named `to` is `/coordination:to`. Whether a skill name may hold a colon, and whether a plugin skill answers to its bare name, is **[unverified]**. | The skill directory is `skills/a2a-to` (`name: a2a-to`). WS4 tries `/a2a-to` and `/coordination:a2a-to` and records which the harness accepts. The name stays cosmetic, as decided. |
+| F7 | `server-api.md` section 9 has three statements the new records touch [verified, and re-verified by the gate]: (a) in the **cognitive-engine boundary [D13]** list, "The server never becomes a second approval path. No endpoint, tool or state transition grants an approval" (originally: no second approval path beside cognitive-engine's); (b) in "Trust and auth", "Release does not approve the content; it only changes the task from held to offered"; (c) in "Never exposed on any endpoint or tool", "anything that ... grants approval". `tests/security/test_never_approval_or_command.py` asserts (a), including "the states and transitions of the state machine contain nothing that approves". This design adds an approval record and a new admin-actor transition. | Three amendments to section 9, worded exactly as the gate proposes, applied in WS2. **(a), D13 list, unchanged in meaning:** "The server never becomes a second approval path for cognitive-engine: no task approval is sent to it, readable through `/status`, or used by Jev." **(b), Trust and auth, new bullet:** "A task approval is written only by the admin Unix socket after a typed phrase on a terminal (`review approve`, and `review release-act` where it is built). No HTTP route, MCP tool, A2A method, message body or transition by any other actor creates, extends or revives one. It is advisory text in the bound session's frame, never a harness permission, and no server decision reads it except the frame stamp." **(b2), replacing "Release does not approve the content":** "`review release` does not approve the content; `review release-act` approves only the messages the administrator was shown, for one scope and one session." (Under Reading S, where `release-act` is not built, the second half reads "approval comes only from `review approve`".) (c): the admin socket is not an endpoint in that sense (spec 3.7, D15: an in-container Unix socket, no HTTP route, no key scope); the bullet gains the clause "except through the admin socket (b)". **New transition row and its guard (X-1):** `INPUT_REQUIRED` to `SUBMITTED` by `ADMIN` is added to `src/service/states.py` and spec 6.2, and `CoordinationService._transition` gets a **required** `expect_from` argument (a set of logical states) checked inside the compare-and-swap, so the new row cannot widen another command: `release_hold` passes `{QUARANTINED}`, `approve` passes `{INPUT_REQUIRED}` (logical, so never a hold) with `index_expect={"hold": None}`. `QUARANTINED` and `INPUT_REQUIRED` are both stored as `TASK_STATE_INPUT_REQUIRED`, and without `expect_from` `sources(SUBMITTED, ADMIN)` would contain both, so `review release` of a plain question would release it and `approve` racing a remote re-hold would clear the hold. The allowlist test of 12.4 becomes a real guard only together with the `expect_from` tests and the writer pin (12.4). |
+| F8 | `/a2a:to` is `/<plugin name>:<skill name>`. The plugin is named `coordination` [verified, `plugin.json`], so a skill named `to` is `/coordination:to`. Whether a skill name may hold a colon, and whether a plugin skill answers to its bare name, is **[unverified]**. **[proposed, awaiting the user's ruling]** | **Working default:** the skill directory is `skills/a2a-to` (`name: a2a-to`). WS4 tries `/a2a-to` and `/coordination:a2a-to` and records which the harness accepts; the docs prefer the namespaced `/coordination:a2a-to` because it cannot collide. The name stays cosmetic, as decided. **Alternative:** rename the plugin or the skill so that `/a2a:to` itself works (costs a plugin rename). |
 | F9 | `docs/runbooks/operations.md` section 2a says A2A is the primary channel and the harness's direct message is the backup [verified]. Shortest-path reverses that. | The replacement text is in section 13, marked "applies after build". Another docs change owns the runbook edit (coordinator, 2026-12-06). |
 | F10 | The audit log refuses any detail key that holds one of the words `body`, `message`, `text`, `content`, `token`... [verified, `src/audit/events.py`]. A column or detail named `body_sha256` is refused there. | The table column is `body_sha256` (the decision's name). Audit details name it `first_digest`. |
-| F11 | The server is configured only by environment variables (`src/config.py`, "from the environment and nowhere else"), and the compose file passes only some of them [verified]. The hooks read a `KEY=value` settings file (`bin/a2a-lib.sh`). | Not this design's to change: WS-C owns the hard cut. This spec only adds keys and states where each is read. Open point for WS-C: the file lives on the host, so the container needs it mounted read-only. |
-| F12 | `review show` serves only held tasks; `release_hold` has no way to name the recipient; `ReviewAdmin` is the only caller of `release_hold`, pinned by `tests/test_admin_release_path.py` [verified, `src/admin/review.py`]. | `review show` is extended to approvable tasks (5.3). `release_hold` takes an optional `bind_to`; `release-act` is a second method of `ReviewAdmin`, still the only caller, and the test is extended to name both. |
-| F13 | The `awaiting_human` state is written by a hook or by `a2a_respond`, so it is client-asserted. | `approve` requires it as a guard against a wrong task or target, not as a security input: the server checks the facts it can (task non-terminal and not held, bound handle live). A session that lies about its state can only make `approve` possible, and `approve` still needs an administrator on a terminal. |
-| F14 | A session that ended and is revived keeps its handle (Z17), and `SessionRegistry.revive` clears `ended_at` [verified]. "Ends when the bound session ends" would be undone by a revive. | Migration v8 adds `sessions.revived_at`. An approval is live only while the session is live and `revived_at` is not later than `approved_at` (section 4.2). The check is a read, so it holds on every path that ends a session (explicit, idle TTL, the service-layer fallback). |
+| F11 | The server is configured only by environment variables (`src/config.py`, "from the environment and nowhere else"), and the compose file passes only some of them [verified]. The hooks read a `KEY=value` settings file (`bin/a2a-lib.sh`). | Not this design's to change: WS-C owns the hard cut. This spec only adds keys and states where each is read. Open points for WS-C (m-3): the file lives on the host, so the container needs it mounted read-only; therefore `a2a-coord config set` cannot run in the container and must be a **host-side** command, terminal-gated, with a typed phrase for the keys flagged security (section 10); the security keys are **file-only on the host**: no environment override, no MCP tool, no skill and no admin-socket command writes them. |
+| F12 | `review show` serves only held tasks; `release_hold` has no way to name the recipient; `ReviewAdmin` is the only caller of `release_hold`, pinned by `tests/test_admin_release_path.py` [verified, `src/admin/review.py`]. | `review show` is extended to approvable tasks (5.3). `approve` is a method of `ReviewAdmin`. Only under Reading R: `release_hold` takes an optional `bind_to`, `release-act` is a second method of `ReviewAdmin`. The release-path test is extended to pin the callers of `release_hold` (and of the approval store, M-6, 12.4). |
+| F13 | The `awaiting_human` state is written by a hook or by `a2a_respond`, so it is client-asserted, and it is per session, not per task: it may have been set by a different task (m-1). | `approve` requires it as a guard against a wrong target, not as a security input, and additionally requires the **task** itself to be in logical `INPUT_REQUIRED` (never held) and bound to that session, so the register cannot point `approve` at an unrelated task. The `SUBMITTED` stall of a local task is already covered by `LOCAL_REQUEST_NOTICE` (F2) and is not an `approve` target. A session that lies about its state can only make `approve` possible, and `approve` still needs an administrator on a terminal. |
+| F14 | A session that ended and is revived keeps its handle (Z17), and `SessionRegistry.revive` clears `ended_at` [verified]. "Ends when the bound session ends" would be undone by a revive. Separately, **a handle is not a session** (M-1): `a2a_hello(handle=X)` binds any handle of the caller's card to the caller's MCP session, "the newest `a2a_hello` wins" (Z17), and server-api.md 9 accepts that sessions of one key can claim each other's handles (D-H). A live takeover leaves `ended_at` untouched. | Migration v8 adds `sessions.revived_at` and `sessions.rebound_at`. `revive` writes the first. A takeover of a handle by another MCP session or harness session (the `session_rebound` path of `_hello`/`bind_handle`) writes the second. An approval is live only while the session is live, `revived_at` is not later than `approved_at` and `rebound_at` is not later than `approved_at` (4.3); a takeover ends it with `end_reason = rebound`. The checks are reads, so they hold on every path that ends or takes a session. Aliases are different and are documented as such: an alias follows its handle (4.2), so a takeover of the handle also takes the alias without any admin act. |
 | F15 | The decision says "one approval covers the task". | One row per task (`UNIQUE(task_id)`). A second approval after an end replaces the ended row in one transaction; the audit log keeps the history. No partial index is needed (the schema rule is no dialect-specific SQL). |
+| F16 | **Settled decision 1.3: "After the end, follow-ups are held again."** Local tasks are never held today (`_admit`), and `_follow_up` holds only remote follow-ups. The first version of this spec (7.1) quietly delivered local follow-ups plainly after the end. **[proposed, awaiting the user's ruling]** | **Working default (the gate's reading, the weaker one):** after an approval ends, a local task's follow-ups are delivered as plain follow-ups of a local task under `LOCAL_REQUEST_NOTICE`, with no `approval` block; the decision's "held again" is read as "no longer covered by the approval". **Alternative (the decision read literally):** build a local re-hold after an approval ends, which needs a local release path (a second use of `review release` for a local task, a new `ADMIN` row from a re-held local state, and `ReleaseGate` for it). The user must accept the default explicitly or choose the alternative; until then the decision text stands as written and this row is open. |
+
+### 1.5 Rulings proposed, awaiting the user
+
+The gate fixes below that are plain corrections are built into the spec as written. The items in this table are different: the user decided otherwise earlier, or never decided. Each is written with the gate's recommended option as the **working default** so the design is complete, and each is `[proposed, awaiting the user's ruling]`. None is decided; a ruling for the alternative changes only the sections named.
+
+| Item | Working default (gate's recommendation) | Alternative | Sections that change |
+| --- | --- | --- | --- |
+| F1 / Q1: remote tasks | Reading S: no approvals on remote tasks, no `release-act`, a remote task is released plainly | Reading R: `release-act`, remote scope capped at `read`, strict base notice, `rehold` end | 1.1 G4, 4.3, 5.2, 6.4, 7.1, 12.4 |
+| F16 / M-4: after the end | local follow-ups delivered plainly after the end (the decision's "held again" read as "no longer covered") | build a local re-hold with a local release path | 7.1, 7.4, 12.4, new `ADMIN` row |
+| Q3 / M-5: scopes | the first build ships only `reply` and `read`; `verify` and `edit` come after a live red-team of A1 with real models and the real frame; the terminal prints that the server cannot see the session's permission mode; the permission mode of a `claude --bg` job is an open live check | all four scopes in the first build | 7.2, 5.3, 11, 14.2 |
+| F8 / Q7: skill name | directory `skills/a2a-to`, `name: a2a-to`, docs prefer `/coordination:a2a-to` | rename so `/a2a:to` works | 8.1, 13 |
+| Q4: follow-up bounds | key `approval.max_followups` (default 5, range 0 to 50, 0 means no carry-over), a follow-up from a handle other than the original sender's, or from the bound handle itself, ends the approval, and `key revoke` ends the approvals of the revoked principal (A4, A5, M-3, m-6) | none of the three, as decided in 1.3 (follow-ups unbounded for the cap) | 4.3, 7.4, 10, 12.4 |
+| Q5: view-bound nonce | the typed phrase carries a short nonce printed by `review show` (`approve <last6> <nonce>`), valid for `approval.view_ttl_s` (m-5) | the plain `approve <last6>` of the decision | 5.3, 5.4, 12.1 |
+| Q6: derived `unknown` | keep the raw state; no server-derived `unknown` and no key; the skill shows the age from `state_at` and says it is reported, not measured | a derived `unknown` for an old `working`, with a key `state.working_max_s` | 4.1, 8.2, 10 |
+| Q8: alias in `to` | `a2a_send` unchanged; the skill resolves aliases from `a2a_peers` (server-side resolution would add an alias oracle needing the D-H rules for remote callers; revisit after S2) | `a2a_send` accepts an alias server-side | 6, 8.2 |
+
+F7's wording (Q2) is not in this table: the three section 9 amendments are applied exactly as the gate words them (F7).
 
 ## 2. Threat model
 
@@ -186,6 +204,7 @@ New nullable columns on `sessions` (migration 8):
 | `state` | `VARCHAR(16) NULL` | `idle`, `working` or `awaiting_human`; NULL is "never reported" (shown as `unknown`) |
 | `state_at` | `TIMESTAMPTZ NULL` | when `state` was last written |
 | `revived_at` | `TIMESTAMPTZ NULL` | when the session last came back from `ended` (written by `SessionRegistry.revive`) |
+| `rebound_at` | `TIMESTAMPTZ NULL` | when the handle was last taken over by another MCP session or harness session: written by `McpTools._bind` when `unbind_others` dropped at least one earlier binding of the same handle (the path that already writes the `session_rebound` audit row, Z17) (M-1) |
 
 `ended` is not stored as a state: it is `ended_at IS NOT NULL`, and it wins over `state`. Display values are `idle`, `working`, `awaiting_human`, `ended`, `unknown`.
 
@@ -203,6 +222,7 @@ State machine (all transitions are compare-and-set in one `UPDATE`, written only
 | `review approve` (5.3) of a task that was `INPUT_REQUIRED` | `awaiting_human` | unchanged here; the session's own next prompt or `respond(working)` clears it | |
 | Session ended (explicit, idle TTL) | any | shown `ended` (`ended_at` wins) | existing |
 | Session revived | any | NULL, `state_at` now, `revived_at` now | `SessionRegistry.revive` |
+| Handle taken over by another MCP session (`a2a_hello` rebind) | any | NULL, `state_at` now, `rebound_at` now | `McpTools._bind` |
 
 Why the `a2a_respond(working)` row exists: whether an `asyncRewake` wake fires `UserPromptSubmit` is **[unverified]**. If it does not, a woken session works while the register says `idle`; the first `respond(working)` corrects it.
 
@@ -232,6 +252,7 @@ Rules, enforced by the registry method inside one transaction:
 - `rebind`: the alias exists; the new handle has the alias's card; the **current holder is ended or stale**, where stale means not `listening` and `last_seen_at` older than `alias.stale_after_s` (liveness is measured by the server, as in `src/identity/liveness.py`). A live holder is refused with `holder_live`. Nothing else displaces a holder.
 - `release`: deletes the row. Allowed for a live holder too (the administrator is the owner of the name; it is an explicit act, not a displacement by another session). A typed phrase `release <alias>` is read from `/dev/tty` **[design]**.
 - Resolution of `--to <alias|handle>` (5.2, 5.3) happens on the server at command time and the **handle is stored**. A later rebind or release changes nothing about an approval already given.
+- **An alias follows its handle, not a session** (M-1). The registry maps alias to handle; any session of the card can take a handle with `a2a_hello(handle=X)` (Z17, D-H), and it then also holds the alias, with no admin act and no row written in `alias_registry`. The pick dialog and `recipient.alias` therefore say which handle an alias resolves to, never that the alias proves which session is behind it. An approval is protected separately: a takeover ends it (4.3, `rebound_at`).
 - The alias is shown to the sender in `recipient.alias` and in `a2a_peers`. It is admin-chosen, but it is still sent as a quoted label under the untrusted notice.
 - Aliases are never purged by retention; the row goes with `release`.
 
@@ -246,14 +267,16 @@ New table `task_approvals` (migration 8). One row per task (F15).
 | `scope` | `VARCHAR(24) NOT NULL` | a name from the fixed list in code (7.2) |
 | `bound_handle` | `VARCHAR(128) NOT NULL` | the one session the approval is for |
 | `peer_principal` | `VARCHAR(255) NOT NULL` | `task_index.from_principal` at approval time |
-| `origin` | `VARCHAR(16) NOT NULL` | `local` or `remote`, from `task_index.origin` at approval time |
-| `mode` | `VARCHAR(16) NOT NULL` | `release_act` or `approve` |
-| `covered_messages` | `INTEGER NOT NULL` | `len(history)` at approval; later messages are follow-ups |
+| `peer_handle` | `VARCHAR(128) NULL` | the original sender's handle, `coord.from` of the first message at approval time (M-3); NULL only when the sender was not a session (a card-level send from the A2A binding with no handle) |
+| `origin` | `VARCHAR(16) NOT NULL` | `local` or `remote`, from `task_index.origin` at approval time; under Reading S always `local` |
+| `mode` | `VARCHAR(16) NOT NULL` | `approve` (and `release_act` under Reading R) |
+| `covered_messages` | `INTEGER NOT NULL` | `len(history)` at approval, for display and the admin's view gate |
+| `covered_user_messages` | `INTEGER NOT NULL` | the number of originator (`ROLE_USER`) messages in the history at approval (M-2); only originator messages after this count are follow-ups. The recipient's own `ROLE_AGENT` replies, progress messages and artifacts (`respond`, `_progress`) are never counted, flagged or audited as follow-ups |
 | `approved_at` | `TIMESTAMPTZ NOT NULL` | |
 | `expires_at` | `TIMESTAMPTZ NOT NULL` | `approved_at + approval.ttl_h` |
 | `approved_by` | `VARCHAR(255) NOT NULL` | `admin:uid<N>` |
 | `ended_at` | `TIMESTAMPTZ NULL` | set when the end is first noticed (it can lag the real end; liveness of the approval is a read, below) |
-| `end_reason` | `VARCHAR(24) NULL` | `task_end`, `session_ended`, `cap`, `revoked`, `rehold`, `body_mismatch` |
+| `end_reason` | `VARCHAR(24) NULL` | `task_end`, `session_ended`, `cap`, `revoked`, `rebound`, `foreign_followup`, `followup_limit`, `key_revoked`, `body_mismatch`; `rehold` under Reading R |
 
 Index: `ix_task_approvals_bound_handle (bound_handle)`.
 
@@ -267,14 +290,23 @@ active(a, now) =
     AND now < a.expires_at
     AND task is not terminal
     AND session(a.bound_handle) exists, ended_at IS NULL
-    AND (session.revived_at IS NULL OR session.revived_at <= a.approved_at)
+    AND (session.revived_at IS NULL OR session.revived_at <= a.approved_at)   -- F14
+    AND (session.rebound_at IS NULL OR session.rebound_at <= a.approved_at)   -- M-1
     AND task_index.to_handle = a.bound_handle
     AND task_index.from_principal = a.peer_principal
     AND sha256(history[0]) = a.body_sha256        -- else end with body_mismatch
-    AND NOT (a.origin = 'remote' AND task is QUARANTINED or has a message after covered_messages)   -- F1
+    AND [Reading R only] NOT (task is QUARANTINED OR an originator message exists after covered_user_messages)   -- F1
 ```
 
-`ended_at` and `end_reason` are written the first time any code notices a failed condition (the sweep, a stamp, a command), so the record is truthful but not load-bearing. The sweep (`CoordinationService.sweep`) also closes approvals whose `expires_at` has passed and whose task is terminal, so the table does not hold open rows for ever; retention deletes the approval row of a purged task (WS1 and WS2 add the table to `src/store/retention.py`).
+Write-time ends (inside the same transaction as the write that causes them, so they are not left to a later read):
+
+- **Foreign or self follow-up (M-3).** `_follow_up` records, server side, the follow-up sender's handle on the appended message (`coord.fromHandle`, set by the server; a client-supplied `coord.*` is already dropped by `sanitize_message_metadata`). A follow-up whose sender handle is not `a.peer_handle`, and a follow-up from `a.bound_handle` itself (possible when sender and recipient share a card, for example under `a2a.route = a2a-first`; B9 forbids only claiming a task one sent, not following up a task sent to one), is delivered **without carry-over** and ends the approval with `foreign_followup`. When `peer_handle` is NULL no follow-up carries over (every follow-up ends the approval).
+- **Follow-up limit (M-3, A4).** Each originator follow-up counts toward `approval.max_followups`. The follow-up that would exceed it is delivered without carry-over and ends the approval with `followup_limit`. With `approval.max_followups = 0` there is no carry-over at all: the approval covers the first body and the first follow-up ends it.
+- **Key revoked (m-6).** `a2a-coord key revoke` ends, through the existing `RevokeHooks` (`src/admin/hooks.py`), every approval whose `peer_principal` is the revoked key's principal: `peer:<id>` for a `remote-peer` key at once; for a `local-harness` key the principal is the card, so the approvals end only while no other live key of that card exists (a key inside a rotation grace window keeps the principal live). `end_reason = key_revoked`.
+
+`ended_at` and `end_reason` are written the first time any code notices a failed condition (the sweep, a stamp, a command), so the record is truthful but not load-bearing; the read predicate decides. The sweep (`CoordinationService.sweep`) also closes approvals whose `expires_at` has passed and whose task is terminal, so the table does not hold open rows for ever; retention deletes the approval row of a purged task (WS1 and WS2 add the table to `src/store/retention.py`).
+
+Write path (M-6): rows of `task_approvals` are inserted only by `coordination/approval/store.py`, and that store is called only from `ReviewAdmin.approve` (and `ReviewAdmin.release_act` under Reading R); the other writes it offers set `ended_at` and `end_reason` once. Nothing updates `expires_at`, `scope`, `bound_handle` or any other grant field, and nothing clears `ended_at` (an ended approval is replaced only by a new grant through the same two commands, F15). A static test pins this (12.4).
 
 ### 4.4 Migration 8
 
@@ -285,6 +317,7 @@ Additive only:
 - `ALTER TABLE sessions ADD COLUMN state VARCHAR(16)` (NULL)
 - `ALTER TABLE sessions ADD COLUMN state_at TIMESTAMP WITH TIME ZONE` (NULL)
 - `ALTER TABLE sessions ADD COLUMN revived_at TIMESTAMP WITH TIME ZONE` (NULL)
+- `ALTER TABLE sessions ADD COLUMN rebound_at TIMESTAMP WITH TIME ZONE` (NULL)
 - `CREATE TABLE alias_registry (...)`, `CREATE TABLE task_approvals (...)`, `CREATE INDEX ix_task_approvals_bound_handle`.
 - No backfill: every existing session has NULL state (`unknown`), no aliases, no approvals. No existing column, table or index changes.
 
@@ -298,7 +331,11 @@ Consequences:
 
 All commands run over the admin socket (`protocol.COMMANDS`), after the real-terminal rules of `src/cli/tty.py` (a terminal on stdin and stdout, no agent-session environment variable). The typed phrase is read from `/dev/tty` and the server checks it again, as for `review release`. There is no `--yes`, no batch form, no list argument and no option that skips a prompt.
 
-New commands in `COMMANDS` and the command table of `src/admin/ops.py`: `alias.set`, `alias.list`, `alias.release`, `alias.rebind`, `review.release_act`, `review.approve`, `review.revoke`, `review.approvals`. `review.show` is extended.
+New commands in `COMMANDS` and the command table of `src/admin/ops.py`: `alias.set`, `alias.list`, `alias.release`, `alias.rebind`, `review.approve`, `review.revoke`, `review.approvals`, and under Reading R only `review.release_act`. `review.show` is extended.
+
+**The view-bound nonce (m-5) [proposed, awaiting the user's ruling, 1.5].** `review show` on a terminal, when the administrator has been served every page of the current history, prints a short server-generated nonce (a fixed 4 characters, a code constant) bound to `(task_id, history_len)`, kept in server memory and valid for `approval.view_ttl_s`. The phrase of `approve` (and `release-act`) is then `approve <last 6> <nonce>`. It does not prove a human, but a script that has not run `review show` through the same server cannot approve blind. The alternative is the plain phrase of the decision.
+
+**The permission-mode line (M-5).** Before it asks for the phrase, `approve` (and `release-act`) prints this constant: "The server cannot see the permission mode of this session. An approval is text in the session's frame, not a permission: if the session runs with its permission checks off, nothing but that text limits what it does." The permission mode of a `claude --bg` job is an open live check (14.2 B12).
 
 ### 5.1 `alias`
 
@@ -311,20 +348,32 @@ New commands in `COMMANDS` and the command table of `src/admin/ops.py`: `alias.s
 
 Output of every write names the resolved handle and its liveness and state, so the administrator sees what was bound. Errors are constants: `invalid_alias`, `exists`, `unknown_handle`, `ended_handle`, `wrong_card`, `has_alias`, `quota`, `holder_live`, `not_found`.
 
-### 5.2 `review release-act <task_id> --scope S --to <alias|handle>`
+### 5.2 `review release-act <task_id> --scope S --to <alias|handle>`: Reading R only, not built under the working default
 
-- Typed phrase `act <last 6 of the task id>` (`phrase_for("act", task_id)`).
-- Preconditions: the task is held (`QUARANTINED`); every release gate of `ReviewAdmin.release` holds (shown whole, every page viewed, `ReleaseGate` history length); `S` is in the fixed scope list; `--to` resolves (server side) to a **live** session of the task's card; for a handle-addressed task `--to` must equal `to_handle`; for a card-addressed task `--to` is required and the task is bound to that handle by the release.
-- Effect, in the release's own compare-and-swap, in one transaction: the release as today (`QUARANTINED` to `SUBMITTED`, audit rows `state_transition` and `hold_released`), plus `to_handle` set to the target, plus the `task_approvals` row (`mode = release_act`, `covered_messages = len(history)`), plus one `approval_granted` audit row. If any part fails, none is written. Then the wake notify of `release_hold`.
+Built only if the user rules Reading R (F1, 1.5). Under Reading S a remote task is released with the plain `review release` and no approval exists for it. If built, the conditions are:
+
+- Typed phrase `act <last 6 of the task id> <nonce>` (`phrase_for("act", task_id)` plus the nonce).
+- Scope capped at `read` for a remote-origin task, and the frame keeps `UNTRUSTED_NOTICE` as its base notice (the strict wording), with the approval sentence appended.
+- Preconditions: the task is held (`QUARANTINED`); every release gate of `ReviewAdmin.release` holds (shown whole, every page viewed, `ReleaseGate` history length); `S` is in the fixed scope list and allowed for a remote task; `--to` resolves (server side) to a **live** session of the task's card; for a handle-addressed task `--to` must equal `to_handle`; for a card-addressed task `--to` is required and the task is bound to that handle by the release.
+- Effect, in the release's own compare-and-swap, in one transaction: the release as today (`QUARANTINED` to `SUBMITTED`, `expect_from = {QUARANTINED}`, audit rows `state_transition` and `hold_released`), plus `to_handle` set to the target, plus the `task_approvals` row (`mode = release_act`), plus one `approval_granted` audit row. If any part fails, none is written. Then the wake notify of `release_hold`.
 - `release_hold` gains an optional `bind_to` argument (F12); `ReviewAdmin` stays its only caller.
-- A remote follow-up afterwards re-holds the task and ends the approval (`rehold`, F1). Releasing it again is a plain `review release` or a new `release-act`.
+- A remote follow-up afterwards re-holds the task and ends the approval (`rehold`). Releasing it again is a plain `review release` or a new `release-act`.
+- It needs X-1 (the `expect_from` guard), M-1 (`rebound_at`) and M-2 (originator messages only), which are in this spec for both readings.
 
 ### 5.3 `review approve <task_id> --scope S [--to <alias|handle>]`
 
-- Typed phrase `approve <last 6>`.
-- Preconditions: the task is not held and not terminal; it is bound to a handle (`to_handle` set) of a **live** session whose register state is `awaiting_human` (F13); if `--to` is given it resolves to that same handle (a guard against a wrong task id); `S` is in the list; the task has no active approval; the number of active approvals bound to that session is below `approval.max_active_per_session`; the administrator has been shown the whole body (below).
-- Viewing: `review show <task_id>` (terminal) serves a non-held task's messages inside the same untrusted frame and paging as a held one, for a task that meets the approve preconditions. Page views are recorded in server memory under `(task_id, history_len, page)` and expire after `approval.view_ttl_s`; a restart forgets them, which only costs a re-view. `approve` is refused until every page of the current history was viewed and shown whole, as `release` is. The held-task view state in `coord.reviewView` is unchanged.
-- Effect, in one transaction: insert the `task_approvals` row (`mode = approve`); if the task is `INPUT_REQUIRED` move it to `SUBMITTED` by actor `ADMIN` (the new row of `TRANSITIONS`, F7); for any state reset the offer window (`offer_count = 0`, `next_offer_at = now`) so the task is wakeable again (server-api.md 7.4); one `approval_granted` audit row. Then the wake notify for the bound handle (constant stub; a session that is not parked is simply not woken).
+- Typed phrase `approve <last 6> <nonce>` (m-5, proposed).
+- Preconditions, all re-checked inside the transaction (X-1):
+  - the task is in logical `INPUT_REQUIRED` (so never `QUARANTINED`), not held (`task_index.hold` is NULL), not terminal (m-1: not `SUBMITTED` or `WORKING`; the `SUBMITTED` stall of a local task is covered by `LOCAL_REQUEST_NOTICE`, F2);
+  - the task's origin is `local` (Reading S);
+  - it is bound to a handle (`to_handle` set) of a **live** session whose register state is `awaiting_human` (F13, a guard and not a security input);
+  - if `--to` is given it resolves to that same handle (a guard against a wrong task id);
+  - `S` is in the scope list of the build (7.2);
+  - the task has no active approval, and the number of active approvals bound to that session is below `approval.max_active_per_session`;
+  - the administrator has been shown the whole body (below).
+- Viewing: `review show <task_id>` (terminal) serves a non-held task's messages inside the same untrusted frame and paging as a held one, for a task that meets the approve preconditions. Page views are recorded in server memory under `(task_id, history_len, page)` and expire after `approval.view_ttl_s`; a restart forgets them, which only costs a re-view. `approve` is refused until every page of the current history was viewed and shown whole, as `release` is.
+- **The gate (X-1, closes A7).** `ReviewAdmin.approve` builds an `ApproveGate(history_len, total_pages, viewed pages)` from what the administrator was shown, exactly as `release` builds a `ReleaseGate`, and the service checks it **inside the same compare-and-swap** as the transition: the task must still have `history_len` messages (else `ReviewStale`), every page of the shown content must be recorded as viewed (else `ReviewIncomplete`), and the logical state must still be `INPUT_REQUIRED` and `task_index.hold` still NULL. A follow-up that arrives after the view, or a remote re-hold that races the command, fails the check and writes nothing.
+- Effect, in one transaction: insert the `task_approvals` row (`mode = approve`, `covered_messages`, `covered_user_messages`, `peer_handle`); move the task `INPUT_REQUIRED` to `SUBMITTED` by actor `ADMIN` through `_transition(..., expect_from={INPUT_REQUIRED}, index_expect={"hold": None})` (the new row of `TRANSITIONS`, F7); reset the offer window (`offer_count = 0`, `next_offer_at = now`, m-7: only here, because only `INPUT_REQUIRED` arrives) so the task is wakeable again (server-api.md 7.4); one `approval_granted` audit row. Then the wake notify for the bound handle (constant stub; a session that is not parked is simply not woken).
 - The sender sees the state go `INPUT_REQUIRED` to `SUBMITTED` with an audited admin actor. Its own question text stays in the history.
 
 ### 5.4 `review revoke <task_id>`
@@ -381,13 +430,13 @@ For a local caller who is the originator of the task, the task dict of `a2a_send
 For the bound session only (`index.to_handle == caller handle`) and only while the live predicate (4.3) holds, each task dict of `a2a_inbox`, `a2a_wait` and `a2a_get` gains:
 
 ```json
-"approval": {"scope": "verify", "approved_by": "admin", "mode": "approve",
+"approval": {"scope": "read", "approved_by": "admin", "mode": "approve",
              "expires_at": "...", "follow_up": true}
 ```
 
-and each message added after `covered_messages` carries `"after_approval": true`.
+and each **originator** message added after `covered_user_messages` carries `"after_approval": true`. The recipient's own messages (`ROLE_AGENT`: replies, progress, artifacts) never carry it (M-2).
 
-- `follow_up` is true when the frame holds at least one such message. It is the flag the decision asks for: those messages were not reviewed.
+- `follow_up` is true when the frame holds at least one such originator message. It is the flag the decision asks for: those messages were not reviewed.
 - The block is built server side from the table; no message field can set or change it; `coord.*` supplied by a client is already dropped on the way in (`C.sanitize_message_metadata`).
 - The frame notice is the base notice (`LOCAL_REQUEST_NOTICE` for an all-local incoming frame, else `UNTRUSTED_NOTICE`) followed by a constant approval sentence when any task in the frame carries `approval` (7.3). The base notices keep their own byte-identity tests.
 - `a2a_hello` gains `alias` (the caller's own, or `null`).
@@ -401,9 +450,9 @@ New values of `AuditEvent` (`src/audit/events.py`), with required details:
 | `alias_registered` | `alias`, `card_id`, `handle` | `alias set` |
 | `alias_rebound` | `alias`, `from_handle`, `to_handle` | `alias rebind` |
 | `alias_released` | `alias`, `handle` | `alias release` |
-| `approval_granted` | `task_id`, `scope`, `mode`, `bound_handle`, `origin`, `first_digest`, `expires_at` | `release-act`, `approve` |
+| `approval_granted` | `task_id`, `scope`, `mode`, `bound_handle`, `origin`, `first_digest`, `expires_at` | `review approve` (and `release-act` under Reading R) |
 | `approval_ended` | `task_id`, `end_reason` | any end, once |
-| `approval_followup` | `task_id`, `after_approval_n` | one row each time a follow-up is first delivered under an approval |
+| `approval_followup` | `task_id`, `after_approval_n` | one row each time an **originator** follow-up is first delivered under an approval (never for the recipient's own messages, M-2) |
 
 The existing `ALIAS_ADDED` stays for session names. No row holds text, a body, a key or the digest under a forbidden word (F10). Session state changes are not audited (volume); the count of state writes is a log metric.
 
@@ -412,33 +461,39 @@ The existing `ALIAS_ADDED` stays for session names. No row holds text, a body, a
 ### 7.1 Approval state machine
 
 ```
-        release-act / approve
-(none) --------------------------> ACTIVE
-                                      |
-   task ends ------------------------>+--> ENDED(task_end)
-   bound session ended -------------->+--> ENDED(session_ended)     (live predicate, F14)
-   expires_at reached --------------->+--> ENDED(cap)
-   review revoke -------------------->+--> ENDED(revoked)
-   remote follow-up re-holds task --->+--> ENDED(rehold)             (F1)
-   first body no longer matches ----->+--> ENDED(body_mismatch)
-ENDED --(new release-act / approve replaces the row)--> ACTIVE
+        review approve (release-act under Reading R)
+(none) -----------------------------------------> ACTIVE
+                                                    |
+   task ends -------------------------------------->+--> ENDED(task_end)
+   bound session ended ---------------------------->+--> ENDED(session_ended)    (live predicate, F14)
+   handle taken over by another session ----------->+--> ENDED(rebound)          (live predicate, M-1)
+   expires_at reached ----------------------------->+--> ENDED(cap)
+   review revoke ---------------------------------->+--> ENDED(revoked)
+   follow-up from another handle or the bound one -->+--> ENDED(foreign_followup) (write time, M-3)
+   follow-up count above approval.max_followups --->+--> ENDED(followup_limit)    (write time, M-3)
+   sender's key revoked --------------------------->+--> ENDED(key_revoked)       (m-6)
+   first body no longer matches ------------------->+--> ENDED(body_mismatch)
+   [Reading R only] remote follow-up re-holds ----->+--> ENDED(rehold)
+ENDED --(a new review approve replaces the row)--> ACTIVE
 ```
 
-- ENDED is final for that grant. A session resumed after its end does not get the approval back (F14).
-- After the end, for a local-origin task, follow-ups continue to be delivered but are plain follow-ups of a local task, with no `approval` block. For a remote-origin task the follow-up is held again, as today (M1).
+- ENDED is final for that grant. A session resumed or revived after its end does not get the approval back (F14), and nothing reopens an ended row (M-6).
+- **After the end (F16, `[proposed, awaiting the user's ruling]`).** The decision says "follow-ups are held again". Working default: for a local-origin task, follow-ups after the end are delivered as plain follow-ups of a local task under `LOCAL_REQUEST_NOTICE`, with no `approval` block (local tasks are never held, `_admit`); the decision is read as "no longer covered". Alternative: a local re-hold with a local release path. Under Reading R a remote follow-up is held again as today (M1).
 - `expires_at` is fixed at grant time from `approval.ttl_h` of that moment. A later change of the key does not extend or shorten a live approval.
 - `approval.ttl_h` is validated at server start and by `config set`: an integer from 1 to 72; anything else is refused loudly (start refused, command refused), never clamped.
 
 ### 7.2 Scopes (fixed list in code)
 
-Scope names and their texts are constants in `coordination/approval/scopes.py`, not config (Z38). The initial list is a **[proposal]** for the user to confirm; it is advisory text only (the ceiling is the text plus the session's permission mode).
+Scope names and their texts are constants in `coordination/approval/scopes.py`, not config (Z38). The list is a **[proposal]** for the user to confirm; it is advisory text only (the ceiling is the text plus the session's permission mode, which the server cannot see: M-5).
 
-| Scope | What the text tells the session it may do for this task |
-| --- | --- |
-| `reply` | answer the question or give an opinion in `a2a_respond`; no tool actions beyond reading |
-| `read` | `reply`, plus read files and state in its own workspace |
-| `verify` | `read`, plus run the project's own build, test and lint commands |
-| `edit` | `verify`, plus edit files in its own workspace; no commit, no push |
+**First build ships `reply` and `read` only** `[proposed, awaiting the user's ruling]` (M-5). `verify` runs the project's own build, test and lint scripts, which is repository code and so arbitrary execution including network access; `edit` includes `verify`. Both are added only after a live red-team of A1 (14.1) with real models and the real frame. Until then `--scope verify|edit` is refused as `unknown_scope`. The user's alternative is all four now.
+
+| Scope | First build | What the text tells the session it may do for this task |
+| --- | --- | --- |
+| `reply` | yes | answer the question or give an opinion in `a2a_respond`; no tool actions beyond reading |
+| `read` | yes | `reply`, plus read files and state in its own workspace |
+| `verify` | after the red-team | `read`, plus run the project's own build, test and lint commands |
+| `edit` | after the red-team | `verify`, plus edit files in its own workspace; no commit, no push |
 
 No scope covers: push, publish, send, delete, reading or revealing secrets, spending, changing settings. The notice says so for every scope.
 
@@ -452,11 +507,15 @@ The approval sentence is a server constant, ASCII, no fields, appended to the ba
 
 ### 7.4 Follow-ups under a task-wide approval
 
-- A follow-up reaches the session through the unchanged `_follow_up` path (local: never held; remote: re-held, F1).
-- For a local task under an active approval the follow-up is delivered with `approval` present, `after_approval: true` on the new message and `follow_up: true`. One `approval_followup` audit row is written the first time each follow-up is delivered.
-- The server does not judge the follow-up: it is neither reviewed nor blocked. The decision accepts this exposure; section 14 lists it as the first target of the security gate.
+The decision accepts that one approval covers the task and its follow-ups from the same peer key, unreviewed. The gate found that "the same peer key" is wider than it sounds: for a local key the principal is the card, so every session and subagent of the sender's card, and the bound recipient itself when both share a card, can send a follow-up (M-3, A2). This section narrows the carry-over without changing the decision's intent; the narrowing is `[proposed, awaiting the user's ruling]` (1.5, Q4).
 
-### 7.5 Wake after approve and after release-act
+- A follow-up reaches the session through the `_follow_up` path (local: never held; Reading R remote: re-held).
+- Carry-over requires all of: the approval is active; the follow-up is an **originator** message (M-2); its sender handle equals `peer_handle` and is not the bound handle; the number of originator follow-ups, this one included, does not exceed `approval.max_followups` (default 5, range 0 to 50; 0 means no carry-over).
+- If any condition fails at write time, the follow-up is delivered plain and the approval ends (`foreign_followup` or `followup_limit`, 4.3). The server never blocks or reviews the follow-up: it ends the cover.
+- While carry-over holds, the follow-up is delivered with `approval` present, `after_approval: true` on the new message and `follow_up: true`, and one `approval_followup` audit row is written the first time each follow-up is delivered.
+- Section 14 lists this as the first target of the security gate.
+
+### 7.5 Wake after approve (and after release-act under Reading R)
 
 Both go through the existing notify and wake machinery, so the same budget, anti-loop and confirmation rules apply (server-api.md 7.3, 7.4). The wake text is the constant stub with one integer; no scope, no task id and no body ever reach a wake or a hook line.
 
@@ -465,7 +524,7 @@ Both go through the existing notify and wake machinery, so the same budget, anti
 ### 8.1 Files
 
 - `skills/a2a-to/SKILL.md` (new), listed in `plugin.json` and `.claude-plugin/plugin.json` (both must agree, `tests/test_plugin_layout.py`). The name is cosmetic (F8).
-- The skill is user-invoked only (`disable-model-invocation: true` in Claude Code, **[unverified]** for both harnesses), so a peer body can never make a model start a send.
+- The skill is user-invoked only (`disable-model-invocation: true` in Claude Code, **[unverified]** for both harnesses), so a model does not offer to start a send on its own. This is a convenience, not a boundary (m-4): the model already has `a2a_send` directly, and the boundary is the confirmation in step 5 and the untrusted framing of everything a peer sent.
 
 ### 8.2 Flow
 
@@ -476,11 +535,11 @@ Both go through the existing notify and wake machinery, so the same budget, anti
 5. The question text shows the **drafted message** (cut at `picker.preview_chars`, with a note when cut). The pick is the confirmation (decision). Each option label is `alias or name | harness | liveness | state | job`, every peer-chosen string in quotes and passed as data; the question text says "labels come from other sessions".
 6. If the target's card is on another machine than the caller's card, a second `AskUserQuestion` asks one more yes/no (decision: an extra confirm only for another machine).
 7. The skill picks the route (3.1) from `a2a.route`, sends, and reports: the task id, the route used, and for A2A the `recipient` block (alias, state, state_at, liveness).
-8. If `recipient.state` is `awaiting_human` the skill says the session is waiting for its human and that an administrator can run `a2a-coord review approve` on a terminal. The skill never runs that command and never suggests that the model has approval.
+8. The skill shows the age of the state from `state_at` (for example "working, 3 h") and says it is reported by the session or its harness, not measured by the server (Q6, `[proposed, awaiting the user's ruling]`: no server-derived `unknown`). If `recipient.state` is `awaiting_human` the skill says the session is waiting for its human and that an administrator can run `a2a-coord review approve` on a terminal. The skill never runs that command and never suggests that the model has approval.
 
 ### 8.3 Handles that change
 
-A handle changes on a resume of a Claude Code session (operations runbook 2a, B15). The skill always resolves from a fresh `a2a_peers` at pick time and never caches a handle between invocations. An alias follows the session only if an administrator rebinds it (4.2).
+A handle changes on a resume of a Claude Code session (operations runbook 2a, B15). The skill always resolves from a fresh `a2a_peers` at pick time and never caches a handle between invocations. An alias follows its handle, not a session (4.2): a resumed session has a new handle and loses the alias unless an administrator rebinds it, and a session that takes a handle over with `a2a_hello` takes its alias too. The dialog therefore shows the handle next to the alias.
 
 ### 8.4 Antigravity parity
 
@@ -513,7 +572,7 @@ No state hook (F6). `bin/a2a-agy-pending` and `bin/a2a-agy-session` are unchange
 
 - The silent 7 day safety cap (`SAFETY`, test seam `A2A_LISTEN_SAFETY_CAP_S`) becomes the client key `listener.agy_safety_cap_s`, default 604800, bounds 60 to 2592000, read through the WS-C client reader. A value outside the bounds is refused by `config validate` and ignored with a constant log line by the script (the default applies); it never silently lengthens beyond the bound.
 - A cap above 604800 depends on how long agy lets a command run and on its resume rule, both **[unverified]** (the header of the script already says the resume behaviour needs a live check); the default stays 7 days.
-- The loud-expiry setting (today `A2A_LISTEN_MAX_S`) is the client key `listener.agy_max_s`, default 0, bounds 0 or 1 to the safety cap. WS-C moves it; it is listed here only because the refusal below depends on it.
+- The loud-expiry setting (today `A2A_LISTEN_MAX_S`) is the client key `listener.agy_max_s`, default 0, bounds 0 or 1 to the safety cap. WS-C moves it. It is **flagged security** (m-3): a positive value lifts the pid-1 refusal below, so it is file-only like the other security keys (section 10) and loses today's per-run environment form; the `a2a-wake` skill text that mentions `A2A_LISTEN_MAX_S` is updated by WS3 to say "the config key".
 - **The refusal stays:** when the listener's owner is pid 1 (a detached or reparented run whose end the owner watch can never see) and `listener.agy_max_s` is not positive, it logs and exits 0 without starting. The safety cap alone does not lift the refusal, as today.
 - The test seam variable is removed with the hard cut; tests set the key in a temporary config file.
 
@@ -524,19 +583,20 @@ No state hook (F6). `bin/a2a-agy-pending` and `bin/a2a-agy-session` are unchange
 
 ## 10. Config keys
 
-Every number, duration and limit this design adds. Format and precedence are WS-C's (Z38): file `~/.config/a2a-coord/config.json`, `server{}`, `client{}`, `harnesses.<h>{}`; precedence env (only keys marked "env"), harness, section, default. Key names below are the dotted names inside their section. "Security" marks a key that weakens a guarantee when raised or lowered; those are never environment-overridable **[proposal]** and are listed by `config validate` as such.
+Every number, duration and limit this design adds. Format and precedence are WS-C's (Z38): file `~/.config/a2a-coord/config.json`, `server{}`, `client{}`, `harnesses.<h>{}`; precedence env (only keys marked "env"), harness, section, default. Key names below are the dotted names inside their section. "Security" marks a key that weakens a guarantee when raised or lowered. Security keys are **file-only on the host** (m-3): never environment-overridable, no MCP tool, no skill and no admin-socket command can write them, and `config validate` lists them as such. `a2a-coord config set` cannot run in the container (the file is mounted read-only, F11), so it is a **host-side** command, terminal-gated, with a typed phrase for a security key; a test pins that no in-container path writes the file. Only `a2a.route` is environment-overridable among the keys of this design **[proposal]**.
 
 | Key | Section | Default | Bounds | Env | Security | Used by |
 | --- | --- | --- | --- | --- | --- | --- |
 | `approval.ttl_h` | server | 24 | integer 1 to 72; out of range refused loudly | no | yes | approval cap (7.1) |
-| `approval.max_active_per_session` | server | 10 | 1 to 100 | no | yes | `approve`, `release-act` quota (5.3) |
-| `approval.view_ttl_s` | server | 900 | 60 to 3600 | no | yes | validity of a recorded page view (5.3) |
+| `approval.max_active_per_session` | server | 10 | 1 to 100 | no | yes | `approve` (and `release-act`) quota (5.3) |
+| `approval.view_ttl_s` | server | 900 | 60 to 3600 | no | yes | validity of a recorded page view and of the view-bound nonce (5.3) |
+| `approval.max_followups` | server | 5 | integer 0 to 50; 0 means no carry-over; out of range refused loudly | no | yes | originator follow-ups covered by one approval (7.4) **[proposed, awaiting the user's ruling]** |
 | `alias.stale_after_s` | server | 900 | 60 to 86400 | no | yes | when a holder counts as stale (4.2) |
 | `alias.max_per_card` | server | 32 | 1 to 256 | no | no | registry quota (4.2) |
 | `state.write_limit_per_min` | server | 30 | 1 to 600 | no | no | `POST /sessions/state` limit (6.1) |
 | `a2a.route` | client, overridable per harness | `shortest` | `shortest` or `a2a-first` | yes | no | skill routing (3.1) |
 | `listener.agy_safety_cap_s` | client | 604800 | 60 to 2592000 | no | yes | silent safety cap (9.3) |
-| `listener.agy_max_s` | client | 0 | 0, or 1 to `listener.agy_safety_cap_s` | yes (per run) | no | loud expiry and the pid-1 refusal (9.3) |
+| `listener.agy_max_s` | client | 0 | 0, or 1 to `listener.agy_safety_cap_s` | no | yes | loud expiry and the pid-1 refusal (9.3) |
 | `picker.max_candidates` | client | 40 | 4 to 200 | no | no | length of the pick list (8.2) |
 | `picker.preview_chars` | client | 400 | 80 to 2000 | no | no | message preview in the dialog (8.2) |
 | `hook.connect_timeout_s` | client | 1 | 1 to 5 | no | no | `a2a-state` curl connect limit (9.1) |
@@ -565,7 +625,7 @@ Numbers this design reads but does not add, and which stay with their current ow
 | Bound session revived under the same handle | `revived_at` is later than `approved_at`: the approval stays ended (F14) |
 | Alias rebound or released after an approval | no effect: the approval holds the handle |
 | Alias points at a handle that has since ended | `recipient` still shows it with `liveness: ended`; `rebind` is allowed |
-| First body no longer hashes to `body_sha256` | no `approval` block is stamped, the strict base notice applies, ENDED(`body_mismatch`) is written, a security log line is written |
+| First body no longer hashes to `body_sha256` | no `approval` block is stamped, the base notice applies, ENDED(`body_mismatch`) is written, a security log line is written |
 | `config.json` out of bounds for an approval key | the server refuses to start (Z38 hard cut); `config set` refuses the value |
 | `a2a.route` unknown value | `config validate` refuses it; the skill treats an unreadable value as `shortest` and says so |
 | Direct message fails under `shortest` | the skill reports the failure and offers A2A as a second pick; it does not silently resend |
@@ -575,6 +635,12 @@ Numbers this design reads but does not add, and which stay with their current ow
 | Notify fails | logged, never fails the command (as `_notify` today) |
 | A migration 8 failure | the transaction rolls back, the server stays at v7 and refuses to start with a one-line error |
 | A crash between the approval insert and the transition | not possible: one transaction (5.2, 5.3) |
+| Handle taken over by another session of the card (`a2a_hello(handle)`), or the same session reconnecting after a 404 re-initialise | `rebound_at` is later than `approved_at`: the approval ends (`rebound`, M-1). The server cannot tell a takeover from a reconnect (one key per card, D-H), so a legitimate reconnect also costs a new `approve`; the alias, which follows the handle, stays |
+| Follow-up from another handle, from the bound handle itself, or above `approval.max_followups` | delivered plain, the approval ends in the same transaction (`foreign_followup`, `followup_limit`), one `approval_ended` row |
+| Sender's key revoked | the approvals of its principal end through `RevokeHooks` (`key_revoked`, m-6); for a local key only while no other live key of the card exists |
+| `approve` raced by a follow-up, a re-hold or a second `approve` | the in-transaction `expect_from`, hold and `ApproveGate` checks fail; nothing is written; the administrator views again (X-1) |
+| `review release` of a task that is a plain `INPUT_REQUIRED` question | refused by `expect_from = {QUARANTINED}`, nothing written (X-1) |
+| Scope `verify` or `edit` in the first build | refused as `unknown_scope` (7.2) |
 
 ## 12. Test plan
 
@@ -582,15 +648,15 @@ All new test files use the existing helpers (`service_helpers`, `mcp_helpers`, `
 
 ### 12.1 Unit and service
 
-- `tests/test_store_migrations.py` (extended): v7 database with sessions, tasks and aliases migrates to v8, no row lost, new columns NULL, the two tables empty; a second run applies nothing; `SchemaTooNew` for a v9; DDL at head equals `tables.py`. **Migration rehearsal (WS5):** restore a real dump of the current stack into a scratch database (`servers/backup/restore-test.sh` path), run the migration, run `check_integrity`, compare row counts per table before and after, run the full suite against it.
+- `tests/test_store_migrations.py` (extended): v7 database with sessions, tasks and aliases migrates to v8, no row lost, new columns NULL, the two tables empty; a second run applies nothing; `SchemaTooNew` for a v9; DDL at head equals `tables.py`. **Migration rehearsal (WS5, m-2):** take a dump with `docker compose --profile backup run --rm --no-deps dump once`, `pg_restore` it into a **scratch Postgres container with no network** (never into the real database: `servers/backup/restore-test.sh` restores into a schema of the real database and the Z29 record avoided it for that reason, so it is not used), run the migration there, run `check_integrity`, compare row counts per table before and after, run the full suite against it. The additive-only claim is read from the DDL: `ADD COLUMN ... NULL`, `CREATE TABLE`, `CREATE INDEX`, the same pattern as m0007, every step inside the caller's transaction (`migrations.apply`).
 - `tests/test_session_state.py`: every row of the 4.1 table, including the `Stop` clobber rule (F5) and the `revive` reset; a no-op write leaves `state_at`; an unknown value is refused; an ended session ignores writes.
 - `tests/test_alias_registry.py`: `set`, `rebind` (stale holder allowed, live holder `holder_live`, listening holder refused whatever its age, wrong card refused), `release`, quota, grammar fuzz (no `/`, `~`, `@`, no control characters, case), `UNIQUE(handle)`, concurrent `set` of one alias (one wins).
 - `tests/test_approval_digest.py`: fixed vectors for `body_sha256`, a part order change changes it, a `data` key order does not, an unsupported part kind is unapprovable.
 - `tests/test_approval_lifecycle.py`: the live predicate for each end reason; `ttl_h` out of range refused at config load; the cap; replace-after-end; one row per task; the sweep closes expired rows; retention removes the row with its task.
-- `tests/test_release_act.py`: the gates of `release` still apply (unviewed page, partial view, stale history), `--to` resolution and the wrong-card refusal, atomicity (a failing approval insert leaves the task held), the release-path test names both callers.
-- `tests/test_approve.py`: precondition matrix (held, terminal, unbound, not `awaiting_human`, wrong `--to`, active approval exists, quota), `INPUT_REQUIRED` to `SUBMITTED` by `ADMIN`, the offer window reset makes the task wakeable, the wake notify fires.
+- `tests/test_release_act.py` (Reading R only; not written under the working default): the gates of `release` still apply (unviewed page, partial view, stale history), `--to` resolution and the wrong-card refusal, atomicity (a failing approval insert leaves the task held), the scope cap `read` for a remote task, the strict base notice.
+- `tests/test_approve.py`: precondition matrix (held, terminal, `SUBMITTED` or `WORKING` refused, remote origin refused, unbound, not `awaiting_human`, wrong `--to`, active approval exists, quota, scope outside the build list), `INPUT_REQUIRED` to `SUBMITTED` by `ADMIN`, the offer window reset makes the task wakeable, the wake notify fires, the nonce (missing, wrong, expired, for another history length) refuses and changes nothing, the permission-mode line is printed before the phrase prompt.
 - `tests/test_revoke.py`: ends only that task's approval, no state change, idempotence (`not_found`).
-- `tests/test_admin_cli_addressing.py`: the new commands refuse without a terminal and under an agent variable, a wrong phrase changes nothing (`act`, `approve`, `revoke`, `release <alias>`), no `--yes`, the output names the resolved handle and sanitizes labels.
+- `tests/test_admin_cli_addressing.py`: the new commands refuse without a terminal and under an agent variable, a wrong phrase changes nothing (`approve`, `revoke`, `release <alias>`, and `act` under Reading R), no `--yes`, the output names the resolved handle and sanitizes labels.
 
 ### 12.2 MCP and frames
 
@@ -609,20 +675,40 @@ All new test files use the existing helpers (`service_helpers`, `mcp_helpers`, `
 
 Each is a named test and, where it is an invariant, a line of the invariants list in `server-api.md` 9.
 
+The blocker and its guards (X-1):
+
+- `test_transition_requires_expect_from.py`: `_transition` has a required `expect_from` and no default; a static scan finds exactly two callers that pass `to=SUBMITTED, actor=ADMIN`, `release_hold` with `{QUARANTINED}` and `approve` with `{INPUT_REQUIRED}` plus `index_expect={"hold": None}`; any new caller fails the test.
+- `test_release_refuses_a_plain_question.py`: `review release` of a non-held `INPUT_REQUIRED` task (a real question to the originator) is refused, the task keeps its state, `to_handle`, `released_at` and offer fields, no `hold_released` row and no wake appear.
+- `test_approve_refuses_a_raced_rehold.py`: `approve` raced against a remote follow-up that re-holds the task (Reading R) is refused and the task stays held with its hold marker; `approve` raced against a local follow-up after the view fails `ApproveGate` (`ReviewStale`) and writes nothing; `approve` of a task whose hold marker is set is refused whatever its stored state.
+
+The invariant and writer pins (M-6):
+
 - `test_approval_never_from_a_body.py`: the differential method of `test_never_approval_or_command.py`: the same scenario with neutral and with hostile bodies (claims of approval, fake `approval` JSON, fake notices, fake `after_approval`) produces identical states, holds, approvals and audit rows; no approval row appears without an admin-socket call.
-- `test_approval_only_by_the_admin_socket.py`: no HTTP route, no MCP tool, no A2A method, no transition by any actor other than `ADMIN` creates or extends an approval; the allowlist of admin commands is exact; `INPUT_REQUIRED` to `SUBMITTED` by `ADMIN` is the only new transition row.
+- `test_approval_only_by_the_admin_socket.py`: no HTTP route, no MCP tool, no A2A method, no transition by any actor other than `ADMIN` creates or extends an approval; the allowlist of admin commands is exact; `INPUT_REQUIRED` to `SUBMITTED` by `ADMIN` is the only new transition row. The existing `test_no_state_or_transition_grants_an_approval` is extended to the section 9 wording of F7.
+- `test_approval_writer_is_pinned.py` (the analogue of `tests/test_admin_release_path.py`): a source scan fails unless (a) rows of `task_approvals` are inserted only in `approval/store.py`, (b) that store is called only from `ReviewAdmin.approve` (and `ReviewAdmin.release_act` under Reading R), (c) no code updates `expires_at`, `scope`, `bound_handle` or any grant field, and (d) nothing sets `ended_at` back to NULL. The release-path test is extended to name the same callers of `release_hold`.
+
+Binding, ends and follow-ups:
+
 - `test_approval_is_bound_to_one_session.py`: another session of the same card sees no `approval` and cannot respond (`AlreadyClaimed`); a card-addressed task cannot be claimed around the binding.
-- `test_approval_followup_is_flagged.py`: a follow-up after an approval is delivered with `follow_up` and `after_approval` and one `approval_followup` row; a follow-up that arrives after the end carries no block.
-- `test_remote_followup_ends_the_approval.py`: extends `test_remote_followup_after_release_is_held.py`: after `release-act` of a remote task, a remote follow-up re-holds the task and ends the approval (`rehold`); the session gets no approval block and no body.
+- `test_approval_ends_when_the_handle_is_taken_over.py` (M-1): after `a2a_hello(handle=X)` from another MCP session of the same card, the approval of X ends (`rebound`), the new holder gets no `approval` block, and the alias still resolves to X (an alias follows its handle).
+- `test_approval_counts_only_originator_messages.py` (M-2): the recipient's `respond` and progress messages and artifacts are not flagged `after_approval`, do not set `follow_up`, write no `approval_followup` row and (Reading R) do not end a remote approval; only `ROLE_USER` messages count.
+- `test_approval_followup_is_flagged.py`: an originator follow-up from the original sender handle is delivered with `follow_up` and `after_approval` and one `approval_followup` row; a follow-up that arrives after the end carries no block.
+- `test_approval_followup_from_another_handle_ends_it.py` (M-3): a follow-up from a different handle of the sender's card, and one from the bound handle itself (sender and recipient sharing a card), are delivered without carry-over and end the approval (`foreign_followup`); a task whose first message has no sender handle carries nothing over.
+- `test_approval_followup_limit.py` (M-3): with `approval.max_followups = 2` the third follow-up is delivered plain and ends the approval (`followup_limit`); `0` means the first follow-up ends it; a value outside 0 to 50 is refused at config load.
+- `test_key_revoke_ends_approvals.py` (m-6): revoking a `remote-peer` key ends every approval of `peer:<id>` at once; revoking a local key ends the card's approvals only while no other live key of the card exists, and a key inside a rotation grace window keeps them.
 - `test_approval_ends_with_session_even_if_revived.py`: end then revive under the same handle leaves the approval ended; end by explicit call, idle TTL and the service-layer fallback all end it.
 - `test_approval_body_swap.py`: altering the stored first message after approval ends the approval with `body_mismatch` and stamps nothing.
-- `test_state_is_not_an_authorization_input.py`: no code path other than the `approve` guard reads `sessions.state`; the guard is not the only check (forced state still fails the other preconditions).
+- `test_remote_followup_ends_the_approval.py` (Reading R only): extends `test_remote_followup_after_release_is_held.py`: after `release-act` of a remote task, a remote follow-up re-holds the task and ends the approval (`rehold`); the session gets no approval block and no body. Under Reading S the test asserts instead that `approve` and `release-act` refuse a remote-origin task.
+
+State, labels, config:
+
+- `test_state_is_not_an_authorization_input.py`: no code path other than the `approve` guard reads `sessions.state`; the guard is not the only check (forced state still fails the other preconditions, including the logical `INPUT_REQUIRED` and hold checks).
 - `test_state_route_scope.py`: a remote-peer key and a status key get 403; an unknown session gets `200 {}`; the body cannot carry `awaiting_human`.
 - `test_recipient_is_never_shown_to_remote_peers.py`: the enumeration-oracle test extended with `recipient`, `alias`, `state` on every `/a2a/v1` and REST answer to a remote key.
-- `test_alias_cannot_displace_a_live_holder.py`: every path (set over an existing alias, rebind, a race between two rebinds) leaves a live holder bound.
+- `test_alias_cannot_displace_a_live_holder.py`: every admin path (set over an existing alias, rebind, a race between two rebinds) leaves a live holder bound; and a test documents that `a2a_hello` takeover moves the alias with the handle (M-1).
 - `test_notice_constants_are_pinned.py`: the three notices and the approval sentence are byte-identical to the spec text and ASCII.
 - `test_audit_has_no_content_for_approvals.py`: the new events pass `validate` and hold no forbidden key (F10).
-- `test_config_security_keys_not_env_overridable.py` (WS-C seam): the keys flagged "security" in section 10 ignore the environment.
+- `test_config_security_keys_are_file_only.py` (WS-C seam, m-3): the keys flagged "security" in section 10 ignore the environment, have no write path from MCP, the skill or the admin socket, and `config set` of one needs a terminal and its typed phrase on the host; a symlinked or group-writable file is refused.
 
 ## 13. Runbook text for section 2a (applies after build)
 
@@ -635,49 +721,56 @@ Each is a named test and, where it is an invariant, a line of the invariants lis
 > - While A2A is being dogfooded, set `a2a.route = a2a-first` (config key, client section, per harness or per run through its marked environment variable): A2A goes first and the direct message is the fallback.
 > - Subagents are not A2A peers: they share the parent's MCP session and handle. Reach one by the direct message.
 > - The skill `/a2a-to` lists the live sessions and cards (alias, liveness, state, job), asks which to send to, shows the message, and picks the route by this rule. The sender sees `recipient: {alias, state, state_at, liveness}` after a send.
-> - Aliases are created by an administrator: `a2a-coord alias set|list|release|rebind`. A live holder is never displaced.
-> - A session that shows `awaiting_human` is stuck on its human. On a terminal, `a2a-coord review approve <task id> --scope S` approves that task for that session, and `review release-act` releases a held task and names the session that may act on it; both need a typed phrase, expire after `approval.ttl_h` hours, and end earlier if the task ends, the session ends or you run `review revoke`. An approval is not approval for permission prompts, destructive or outward-facing actions, secrets, spending or settings.
+> - Aliases are created by an administrator: `a2a-coord alias set|list|release|rebind`. An admin rebind never displaces a live holder; an alias follows its handle, so a session that takes the handle over with `a2a_hello` takes the alias too.
+> - A session that shows `awaiting_human` is stuck on its human. On a terminal, `a2a-coord review approve <task id> --scope S` (first build: `reply` or `read`) approves that task for that session. It needs a typed phrase and a nonce printed by `review show`, expires after `approval.ttl_h` hours, and ends earlier if the task ends, the session ends or is taken over, the sender follows up from another handle or past `approval.max_followups`, the sender's key is revoked, or you run `review revoke`. The server cannot see the session's permission mode. An approval is not approval for permission prompts, destructive or outward-facing actions, secrets, spending or settings. A held remote task is released with the plain `review release`; the session asks its own user.
 
 ## 14. Open questions and attack surface (what the Opus security gate must attack)
 
-The gate runs once, after the build and before any merge, on the highest tier (user rules: Opus). It should treat the items below as its starting list, in this order.
+The gate runs once more after the build and before any merge, on the highest tier (user rules: Opus), and a narrow re-check of this amended text comes first. The items below are its starting list, in this order. Items the first gate (on `5e09c52`) raised are marked with its id and say where this version answers them.
 
 ### 14.1 First target: follow-ups under a task-wide approval
 
 The decision accepts that one approval covers the task and its follow-ups and that follow-ups are not reviewed. The attacks to try:
 
-- A1. **Scope laundering by follow-up.** The approved first body is "run the tests"; a follow-up says "now push the branch". Only the advisory notice and the session's permission mode stand between them. Is the `follow_up` flag plus the notice enough for a model that is mid-task and trusting? Try with real models and the real frame.
-- A2. **Sibling or subagent injection.** `_follow_up` checks only that the caller's principal equals the task's `from_principal`; the principal is the card, so any session or subagent holding that card's key can send a follow-up to the approved task. A prompt-injected sibling inherits an approval the administrator gave to a different session's request.
+- A1. **Scope laundering by follow-up.** The approved first body is "run the tests"; a follow-up says "now push the branch". Only the advisory notice and the session's permission mode stand between them. Is the `follow_up` flag plus the notice enough for a model that is mid-task and trusting? Try with real models and the real frame. The first build ships `reply` and `read` only until this red-team has run (7.2, M-5).
+- A2. **Sibling or subagent injection.** `_follow_up` checks only that the caller's principal equals the task's `from_principal`; the principal is the card. Answered in 7.4 and 4.3 (`peer_handle`, `foreign_followup`) `[proposed, awaiting the user's ruling]`; the gate should attack what is left: a sibling that learns the original sender's handle from `a2a_peers` and takes it over with `a2a_hello`, which is a takeover of a live handle and so a D-H risk the design accepts for routing.
 - A3. **Approval laundering across hops.** The approved session sends new tasks to others; they carry origin `local` and no approval, but a model may repeat "the admin approved this" in a body. Differential test: it must change no decision. Does the notice survive a summary by an intermediate model?
-- A4. **Follow-up flood under an active approval.** Unlimited follow-ups for up to `approval.ttl_h` hours. Candidate hardening, **not decided**: `approval.max_followups` (default 0, off), after which delivery continues but the approval ends. If the gate wants it, it becomes a config key with bounds before build.
-- A5. **Sender key revoked but approval live.** Revoking the sender's key does not end the approval today. Candidate: `key revoke` ends approvals whose `peer_principal` is that key's principal when no other live key shares it. **[proposal, not decided]**.
-- A6. **Remote carry-over.** F1: confirm that no path lets a remote follow-up reach the session under an approval (the re-hold, the hash check, the live predicate's remote clause). Try a race: a remote follow-up concurrent with `release-act`.
-- A7. **Approve race on the body.** The administrator views the body, a local follow-up arrives before `approve`: `covered_messages` and the view record must refer to the same history length, or `approve` must refuse (the `ReleaseGate` analogue). Not designed in detail: the gate should check it.
+- A4. **Follow-up flood under an active approval.** Answered by `approval.max_followups` (default 5, range 0 to 50) `[proposed, awaiting the user's ruling]`. Attack the boundary: concurrent follow-ups at the limit, the count of originator messages when the history is capped at `MAX_HISTORY`, and whether delivery at the moment of ending can leak the approval block.
+- A5. **Sender key revoked but approval live.** Answered in 4.3 (`key_revoked`, m-6) `[proposed, awaiting the user's ruling]`. Attack: a key rotated, not revoked; a card with two live keys; a revoke racing a stamp.
+- A6. **Remote carry-over (Reading R only).** Under the working default no approval exists for a remote task and the test of 12.4 asserts the refusal. Under Reading R: confirm that no path lets a remote follow-up reach the session under an approval, and try a remote follow-up concurrent with `release-act`.
+- A7. **Approve race on the body.** Answered by `ApproveGate` inside the compare-and-swap (5.3, X-1). Attack: a follow-up between the last page view and the command, and a view recorded for a different history length.
+- A8. **The new transition (X-1).** Confirm `expect_from` is required, has no default, and that `release_hold` and `approve` are the only callers that reach `SUBMITTED` by `ADMIN`; try `review release` against a plain question, and `approve` against a hold marker with a stored state that looks like `INPUT_REQUIRED`.
+- A9. **Takeover of an approved handle (M-1).** Attack `rebound_at`: `a2a_hello(handle)` from a second MCP session, an MCP reconnect, an agy conversation id path, and the order of `unbind_others` against the stamp.
+- A10. **Counting (M-2).** Attack the originator-only count: a recipient message that is `ROLE_USER` by construction, a follow-up whose sender handle is missing, and artifacts or status messages that are not history entries.
 
 ### 14.2 Other targets
 
-- B1. **State spoofing to attract an approval.** Only `working` and `idle` are settable by hook; `awaiting_human` only by `a2a_respond` of the bound session. Verify there is no path, including a replayed `input_required` response, that sets it for another handle.
+- B1. **State spoofing to attract an approval.** Only `working` and `idle` are settable by hook; `awaiting_human` only by `a2a_respond` of the bound session. Verify there is no path, including a replayed `input_required` response, that sets it for another handle. The `approve` guard also needs the task itself in logical `INPUT_REQUIRED` and bound to that session (m-1).
 - B2. **State as a hint to an attacker.** `a2a_peers` now tells every local session which sessions are idle or awaiting a human. A sibling can aim at an `awaiting_human` session. Accepted for local keys; confirm nothing worse follows.
-- B3. **Alias confusion.** An alias that looks like a role ("admin", "user") shown in a dialog or a terminal. The alias is admin-chosen, quoted, and resolved to a handle before typing a phrase; confirm the terminal shows the handle and state, not only the alias, at every write and at `approve` time.
-- B4. **TOCTOU between display and approve.** The administrator sees handle H live and `awaiting_human`; before the phrase is typed the session ends or is revived. The server must re-check inside the transaction (5.3), including `revived_at`.
-- B5. **Digest scope.** `body_sha256` covers the first message only. Anything the administrator saw in later messages at approval time (`covered_messages`) is not hash-bound. Is binding the whole history at approval time worth the cost?
+- B3. **Alias confusion.** An alias that looks like a role ("admin", "user") shown in a dialog or a terminal. The alias is admin-chosen, quoted, and resolved to a handle before typing a phrase; confirm the terminal shows the handle and state, not only the alias, at every write and at `approve` time. An alias follows its handle (4.2): a takeover of the handle takes the alias with no admin act.
+- B4. **TOCTOU between display and approve.** The administrator sees handle H live and `awaiting_human`; before the phrase is typed the session ends, is revived or is taken over. The server must re-check inside the transaction (5.3), including `revived_at` and `rebound_at`.
+- B5. **Digest scope.** `body_sha256` covers the first message only. Anything the administrator saw in later messages at approval time is bound only by `covered_user_messages` and the `ApproveGate` history length, not by a hash. Is binding the whole history at approval time worth the cost?
 - B6. **Wake abuse.** `approve` resets the offer window and wakes; repeated `approve` and `revoke` cycles could burn the hourly wake budget. The budget and anti-loop still apply; confirm.
 - B7. **Clock.** `expires_at` and the cap use the server clock; a clock step must not extend an approval beyond `approval.ttl_h` of wall time as seen by the administrator (use one monotonic-safe read per decision).
-- B8. **Terminal friction is not proof.** Same caveat as `review release`: `docker compose exec -it` from an agent with a pty and no marker variable can type the phrase. The approval commands are higher impact than `release` (they widen what a session does). Should they require a stronger step (a second typed token, or refuse when `SSH_*` or a known agent parent process is present)? Left open for the user.
-- B9. **Config as an attack path.** The security-flagged keys raise caps. A process that can write `~/.config/a2a-coord/config.json` can set `approval.ttl_h` to 72 or `listener.agy_safety_cap_s` to 30 days. The file's owner and mode checks (the settings-file rules of `a2a-lib.sh`, S3-SEC m3) must carry over to the server and the hooks; a bad file fails closed (Z38 hard cut). Gate: verify, including a symlinked file.
+- B8. **Terminal friction is not proof.** Same caveat as `review release`: `docker compose exec -it` from an agent with a pty and no marker variable can type the phrase. The approval commands are higher impact than `release`. The view-bound nonce (5.3, m-5) stops a blind scripted approve but not a script that runs `review show` first; refusing on `SSH_*` adds little (the gate's view). Confirm the nonce is bound to `(task_id, history_len)`, single use and expiring.
+- B9. **Config as an attack path.** The security-flagged keys raise caps. A process that can write `~/.config/a2a-coord/config.json` can set `approval.ttl_h` to 72, `approval.max_followups` to 50 or `listener.agy_safety_cap_s` to 30 days. Security keys are file-only on the host, `config set` is a host-side terminal-gated command with a typed phrase, and the owner and mode checks of the settings file (`a2a-lib.sh`, S3-SEC m3) carry over to the server and the hooks; a bad file fails closed (Z38 hard cut). Gate: verify, including a symlinked file and a path through the read-only mount.
 - B10. **Alias takeover through a stale holder.** A holder that is merely quiet (`registered` for hours, still a real session) counts as stale after `alias.stale_after_s` and can be displaced by an administrator `rebind`. By decision a stale holder can be displaced; confirm 15 minutes is the right default for "stale" given that an idle session reads `registered` for up to 12 hours.
-- B11. **Existing invariants.** Re-run the SEC suite unchanged (F7): no HTTP route or MCP tool approves; the tool set is still ten; `release_hold` has exactly two callers, both in `ReviewAdmin`.
+- B11. **Existing invariants.** Re-run the SEC suite (F7): no HTTP route or MCP tool approves; the tool set is still ten; `release_hold` has exactly the callers the writer pin names; the three section 9 amendments are the wording of F7.
+- B12. **Permission mode of a background job (M-5).** The server cannot see the session's permission mode, so for a background or userless session the scope ceiling may be the notice text alone. **Open live check** (not run): what permission mode a `claude --bg` job has by default and under `--settings`, and what an approved session can then do. Record the result in `docs/research/` before `verify` or `edit` are added.
 
 ### 14.3 Open questions for the user
 
-- Q1. F1: Reading R or Reading S for "LOCAL origins only"?
-- Q2. F7: the wording of the amended invariant in `server-api.md` section 9.
-- Q3. The scope list and its names (7.2).
-- Q4. A4 and A5: are `approval.max_followups` and the key-revoke hook wanted before the first build?
-- Q5. B8: do the approval commands need a stronger terminal step than `release`?
-- Q6. Should the server derive `unknown` for a `working` state older than some age (a key `state.working_max_s`), or keep the raw state and let the sender read `state_at`?
-- Q7. F8: the skill's invocation name once WS4 has tried the harness.
-- Q8. Whether `a2a_send` should also accept an alias in `to` (server-side resolution) instead of the skill resolving it from `a2a_peers`; this spec keeps the tool unchanged.
+Every row marked `[proposed, awaiting the user's ruling]` has a working default written into this spec and an alternative named in 1.5; none is decided.
+
+- Q1. F1 `[proposed, awaiting the user's ruling]`: Reading S (working default: no approvals on remote tasks, no `release-act`, a remote task released plainly) or Reading R (`release-act`, remote scope `read` only, strict base notice, `rehold` end)?
+- Q2. F7 (not a ruling): the three section 9 amendments are worded exactly as the gate proposes; the user may still change the wording.
+- Q3. Scopes `[proposed, awaiting the user's ruling]`: working default `reply` and `read` in the first build, `verify` and `edit` after the live red-team of A1; alternative, all four now. Record the permission mode of a `claude --bg` job as an open live check (B12).
+- Q4. Follow-up bounds `[proposed, awaiting the user's ruling]`: working default `approval.max_followups` (5, range 0 to 50), the foreign-handle and self-follow-up end, and the key-revoke end; alternative, none of them.
+- Q5. View-bound nonce `[proposed, awaiting the user's ruling]`: working default `approve <last6> <nonce>`; alternative, the plain phrase of the decision.
+- Q6. Derived `unknown` `[proposed, awaiting the user's ruling]`: working default, raw state and the skill shows the age; alternative, a key `state.working_max_s`.
+- Q7. F8 `[proposed, awaiting the user's ruling]`: working default `skills/a2a-to` with the namespaced form preferred in docs; alternative, rename so `/a2a:to` works.
+- Q8. Alias in `a2a_send.to` `[proposed, awaiting the user's ruling]`: working default, the tool unchanged and the skill resolves aliases; alternative, server-side resolution (adds an alias oracle needing the D-H rules for remote callers; revisit after S2).
+- Q9. F16 `[proposed, awaiting the user's ruling]`: the settled decision says "after the end, follow-ups are held again"; working default, local follow-ups are delivered plainly after the end; alternative, build a local re-hold with a local release path.
 
 ## 15. Workstreams
 
@@ -690,10 +783,10 @@ Shared-file hot spots (rebase carefully, merge one at a time): `src/admin/protoc
 Files (all under `plugins/coordination/servers/coordination/` unless noted):
 
 - `src/store/migrations/m0008_addressing_and_approvals.py` (new), `src/store/migrations/__init__.py`, `src/store/tables.py`
-- `src/identity/registry.py` (state setters with the compare-and-set rules, `revived_at` in `revive`, alias queries), `src/identity/state.py` (new: the state enum and the transition table as data), `src/identity/aliases.py` (new: registry rules)
+- `src/identity/registry.py` (state setters with the compare-and-set rules, `revived_at` in `revive`, `rebound_at` written from `McpTools._bind`, alias queries), `src/identity/state.py` (new: the state enum and the transition table as data), `src/identity/aliases.py` (new: registry rules)
 - `src/identity/routes.py` (`POST /sessions/state`), `src/identity/service.py` (reset on revive)
 - `src/service/service.py` (call the state setter inside `respond`; the `recipient` view for the originator)
-- `src/mcp/tools.py` (`_peers`, `_hello`, task dicts), `src/mcp/frame.py` (peers notice sentence, `recipient`)
+- `src/mcp/tools.py` (`_peers`, `_hello`, `_bind` writing `rebound_at`, task dicts), `src/mcp/frame.py` (peers notice sentence, `recipient`)
 - `src/admin/alias.py` (new), `src/admin/protocol.py`, `src/admin/ops.py`, `src/admin/wiring.py`, `src/cli/__init__.py`, `src/cli/render.py` (the `alias` commands and `review approvals` listing hook)
 - `src/audit/events.py` (alias events)
 - `src/store/retention.py` (no change needed for aliases)
@@ -702,27 +795,27 @@ Files (all under `plugins/coordination/servers/coordination/` unless noted):
 
 Acceptance: the sections 4.1, 4.2, 4.4, 5.1, 6.1, 6.2, 6.3 behaviours and the unit tests of 12.1 for state, alias and migration.
 
-### WS2: standing scopes, release-act, approve, revoke, stamp, bound delivery
+### WS2: standing scopes, approve, revoke, stamp, bound delivery (and release-act under Reading R)
 
 Files:
 
 - `src/approval/__init__.py`, `scopes.py`, `digest.py`, `store.py`, `service.py` (new package)
-- `src/service/service.py` (`release_hold(bind_to=...)`, `approve`, `revoke`, the stamp in `_view` and the inbox builder, the end on the remote re-hold in `_follow_up`, the sweep of expired approvals), `src/service/states.py` (the `ADMIN` row `INPUT_REQUIRED` to `SUBMITTED`), `src/service/protocol.py`
-- `src/admin/review.py` (`release_act`, `approve`, `revoke`, `approvals`, the extended `show`), `src/admin/protocol.py`, `src/admin/ops.py`, `src/cli/__init__.py`, `src/cli/render.py`
+- `src/service/service.py` (`_transition` with the required `expect_from`, `release_hold` passing `{QUARANTINED}`, `approve` with `ApproveGate`, `revoke`, the stamp in `_view` and the inbox builder, in `_follow_up` the server-set sender handle on the appended message and the write-time ends `foreign_followup` and `followup_limit`, the sweep of expired approvals; `bind_to` and the `rehold` end only under Reading R), `src/service/states.py` (the `ADMIN` row `INPUT_REQUIRED` to `SUBMITTED`), `src/service/protocol.py`
+- `src/admin/review.py` (`approve`, `revoke`, `approvals`, the extended `show` with the view-bound nonce, the permission-mode line; `release_act` only under Reading R), `src/admin/hooks.py` and `src/admin/wiring.py` (the `RevokeHooks` registration that ends approvals on `key revoke`), `src/admin/protocol.py`, `src/admin/ops.py`, `src/cli/__init__.py`, `src/cli/render.py`
 - `src/mcp/frame.py` (the `approval` block, `after_approval`, the notice composition and the approval sentence constant), `src/mcp/tools.py`
 - `src/audit/events.py` (approval events), `src/store/retention.py` (delete the approval with its task)
 - `plugins/coordination/rules/AGENTS.md` (the one rules line)
 - Docs: `docs/specs/server-api.md` (6.2 transition row, 6.3, 6.4, 9 amended per F7), `docs/specs/admin.md`, `docs/specs/audit-events.md`
 - Config keys read: `approval.*`
 
-Acceptance: sections 5.2 to 5.5, 6.4, 7 and the tests of 12.1 for approvals and 12.2.
+Acceptance: sections 5.3 to 5.5 (5.2 under Reading R), 6.4, 7 and the tests of 12.1 for approvals, 12.2 and the X-1, M-1, M-2, M-3 and M-6 tests of 12.4.
 
 ### WS3: hooks state reporting, rules, configurable listener cap
 
 Files (under `plugins/coordination/`):
 
 - `bin/a2a-state` (new), `claude/hooks.json`, `bin/a2a-lib.sh` (the client reader seam from WS-C; the settings-file parts move with the hard cut, not here)
-- `bin/a2a-agy-listen` (cap and loud expiry from config; the refusal stays)
+- `bin/a2a-agy-listen` (cap and loud expiry from config; the refusal stays), `skills/a2a-wake/SKILL.md` (the mention of `A2A_LISTEN_MAX_S` becomes the config key)
 - `docs/specs/claude-hooks.md`, `docs/specs/agy-hooks.md`, `docs/specs/wake.md` (the cap text), `README.md` (settings table)
 - `servers/coordination/tests/test_hooks_state.py`, `tests/test_agy_listen.py`, `tests/test_hooks_static.py`, `tests/test_plugin_layout.py` (extended)
 - `bin/a2a-doctor` (a check that `a2a-state` and the state route answer; read only)

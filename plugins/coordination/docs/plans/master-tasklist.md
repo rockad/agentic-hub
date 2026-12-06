@@ -192,6 +192,7 @@ W5a brief (historical; started 2026-11-17, the brief for the account or Antigrav
     - The migration is additive only: new tables or new nullable columns; no drop, rename, type change or row rewrite.
     - A rehearsal on a restored copy of the latest verified dump passed.
     - A fresh verified dump was taken immediately before the deploy.
+    - The image is built from `main` at the merge commit of the reviewed PR.
     - Then, in order: dump, build, recreate `coordination` only, check health, report afterwards.
     - Any failure stops the deploy and is reported. Never `down -v`, never an in-place restore.
   - **(d) Work in progress** [reported by the PM]:
@@ -628,9 +629,9 @@ AW: agy idle wake (3.9)
 
 ### 4.8 AGY-CHECK (after agy quota resets)
 
-Anything that seemed off with agy is noted here and checked once agy has quota again. Every item that needs an agy session is the user's: the PM and the Claude sessions never drive agy. Labels: verified, reported, unverified.
+Anything that seemed off with agy is noted here and checked once agy has quota again. Every item that needs the user at the keyboard is the user's, and the PM and the Claude sessions never start, install or control agy. From 2026-12-06, on the user's explicit instruction, the other items are sent to a live agy session by the PM as a2a tasks (see below). Labels: verified, reported, unverified.
 
-From 2026-12-06 agy is the executor of these checks, and the PM hands them over as an a2a task (decision of that date, section 1). This list stays the item list; how the PM hands items over and what agy answers with is in [`../runbooks/agy-handover.md`](../runbooks/agy-handover.md). The PM sends a task to a live agy session; it never starts or drives agy. The items that need the user at a terminal (arming the listener, the typed `review` phrases) stay the user's.
+From 2026-12-06 agy is the executor of these checks, and the PM hands them over as an a2a task (decision of that date, section 1). This list stays the item list; how the PM hands items over and what agy answers with is in [`../runbooks/agy-handover.md`](../runbooks/agy-handover.md). The user starts and installs agy; the PM only sends tasks over a2a and never starts, installs or controls agy otherwise. The items that need the user at the keyboard (arming the listener, which is a request typed in the agy conversation, and the typed `review` phrases) stay the user's.
 
 - [ ] 1. **Reinstall and live wake checks after PR #128** (reinstall done by the user 2026-11-29: installed 0.2.3, the `a2a-wake` skill present, the copy's doctor 0 FAIL and 1 WARN for a group-writable mode 775 on `bin/a2a-mcp-headers`, harmless [verified from disk by the PM]; the live wake checks stay open and are user-only). Reinstall the coordination plugin in agy from `main` (`agy plugin install https://github.com/rockad/agentic-hub/tree/main/plugins/coordination`), then run `/a2a-wake` and `a2a_wake_off` in two agy sessions. The installed copy was the pre-AW version [reported by agy, 2026-11-27].
 - [ ] 2. **Agy sub-invocation conversation ids** [unverified]. The Opus review of #128 could not verify whether agy sub-invocations fire `PreInvocation` with their own conversation id. The server fix (a linked id never arms or re-arms) depends on it: confirm with a real subagent turn.

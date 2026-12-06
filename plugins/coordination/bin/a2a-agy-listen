@@ -1,7 +1,7 @@
 #!/bin/sh
 # a2a-agy-listen: the opt-in idle-wake listener of an Antigravity session (AW2, decision Z23,
 # master plan 4.2a, docs/specs/agy-hooks.md and wake.md). A standalone fork of bin/a2a-listen.
-# POSIX sh plus curl, nothing else.
+# POSIX sh plus curl and jq, nothing else.
 #
 # The session starts it itself, in the background, when its user asks (skill a2a-wake):
 #
@@ -16,7 +16,7 @@
 #        1 to 4 digits, no leading zero, not 0), exit 0; any other body is treated as a server error
 #   408  the round ended with nothing to deliver: loop at once
 #   409  a newer listener for this session took over: exit 0, silent
-#   410  silent exit 0, but inside the first A2A_410_RETRY_S seconds (default 15) it is retried,
+#   410  silent exit 0, but inside the first client.listen_retry_410_s seconds (default 15) it is retried,
 #        because the session's registration (SessionStart hook or first a2a_ call) may not have
 #        landed yet (the race window of a2a-listen, BP7)
 #   401, 403  silent exit 0 (the key or the server is wrong; the doctor and the PreInvocation
@@ -24,44 +24,50 @@
 #   429, 5xx, no answer  back off; the backoff resets when the call lasted at least 10 s
 #   any other status  silent exit 0 (waiting does not fix a client error)
 # It also ends, silently with exit 0, when the process that owned it at start (its parent, polled
-# every A2A_POLL_S) is gone. No timer wakes the model: with A2A_LISTEN_MAX_S unset or 0 the listener waits at
-# no model cost and, as a safety cap, ends SILENTLY after 7 days at most (a log line, exit 0, nothing on
-# stdout; agy may still resume the session once when the command ends, at most once per 7 days [unverified:
-# needs a live check]; the pre-invocation hook line asks for a re-arm when the conversation is used again). Only an explicit positive A2A_LISTEN_MAX_S makes it print "[a2a] listener expired; re-arm." and
-# exit 0 after that many seconds. It also refuses to start (log line, silent exit 0) when its owner is pid 1
-# (a reparented or detached run, which the owner watch can never see end) and no positive A2A_LISTEN_MAX_S is set.
+# every client.listen_poll_s) is gone. No timer wakes the model: with harnesses.antigravity.listen_max_s unset or 0 the
+# listener waits at no model cost and, as a safety cap, ends SILENTLY after listen_safety_cap_s (7 days by
+# default) at most (a log line, exit 0, nothing on stdout; agy may still resume the session once when the
+# command ends, at most once per 7 days [unverified: needs a live check]; the pre-invocation hook line asks
+# for a re-arm when the conversation is used again). Only an explicit positive listen_max_s makes it print
+# "[a2a] listener expired; re-arm." and exit 0 after that many seconds. It also refuses to start (log line,
+# silent exit 0) when its owner is pid 1 (a reparented or detached run, which the owner watch can never see
+# end) and no positive listen_max_s is set.
 #
 # Usage: a2a-agy-listen <conversation-id>
 #   The conversation id is the session's own id, the one agy gives its hooks as conversationId. It
 #   must match ^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$, else the script exits 0 without a call.
 #
-# stdout carries only the two constant lines above (one validated integer in the first). stderr is
-# never written. The API key is read from a file (never the environment, never argv) and handed to
+# stdout carries only the constant lines above (one validated integer in the first) and, when config.json
+# cannot be used, the one constant config line of a2a-lib.sh. stderr is never written. The API key is read from a file (never the environment, never argv) and handed to
 # curl on stdin with `curl -K -`; this script unsets A2A_API_KEY so curl does not inherit it either.
 #
-# Configuration (environment, all optional; A2A_SERVER_URL and A2A_AGY_KEY_FILE may also be set in
-# ${XDG_CONFIG_HOME:-~/.config}/a2a-coord/settings as KEY=value lines, read by bin/a2a-lib.sh, the
-# environment wins):
-#   A2A_SERVER_URL      default http://127.0.0.1:8120
-#   A2A_AGY_KEY_FILE    default ~/.config/a2a-coord/keys/antigravity.key, falling back to
-#                       ~/.gemini/config/mcp_config.json (the first a2ak_ token in a bare key file,
-#                       or the a2a-coord entry's Authorization header in mcp_config.json)
+# Configuration: config.json (bin/a2a-lib.sh a2a_load_config antigravity; docs/specs/config.md), keys
+#   client.server_url        default http://127.0.0.1:8120
+#   client.listen_round_s    round length in seconds, 1 to 900, default 900
+#   client.listen_poll_s     owner-watch tick in whole seconds, default 1
+#   client.listen_backoff_max_s, client.listen_backoff_reset_s (a call that lasted at least this long
+#                            resets the backoff), client.listen_connect_timeout_s, client.listen_round_grace_s
+#   client.listen_retry_410_s  window for retrying a 410 after start, default 15; keep it above
+#                            client.listen_connect_timeout_s (a 5xx or no answer after at least this long
+#                            counts as a parked round, see below)
+#   harnesses.antigravity.key_file  default ~/.config/a2a-coord/keys/antigravity.key, falling back to
+#                            ~/.gemini/config/mcp_config.json (the first a2ak_ token in a bare key file,
+#                            or the a2a-coord entry's Authorization header in mcp_config.json)
+#   harnesses.antigravity.listen_max_s  lifetime in seconds with the loud expiry line, 1 to 2592000 and not above
+#                            listen_safety_cap_s; 0 (the default): no printed expiry, the silent safety cap
+#                            applies. File only (a security key: a positive value lifts the owner-is-pid-1
+#                            refusal below), set by hand or with `bin/a2a-config set` on a terminal; there is
+#                            no environment source (A2A_LISTEN_MAX_S is ignored, the doctor lists it)
+#   harnesses.antigravity.listen_safety_cap_s  the silent safety cap, 60 to 2592000, default 604800 (7 days)
+# Any client.* key can also be set under harnesses.antigravity (that value wins). When config.json (or
+# jq) cannot be used (missing, invalid, not trusted) the listener logs ONE line (reason, file path, fix), prints the constant
+# config line of a2a-lib.sh (A2A_CFG_HOOK_LINE) and exits 0.
+# The only environment variables read, none of them another tunable:
+#   A2A_CONFIG_FILE     path of config.json (bootstrap)
 #   A2A_STATE_DIR       scratch files and agy-listen.log; default ${XDG_STATE_HOME:-~/.local/state}/a2a-coord
-#   A2A_ROUND_S         round length in seconds, 1 to 900, default 900
-#   A2A_LISTEN_MAX_S    lifetime in seconds with the loud expiry line, 1 to 604800 (a larger number is clamped to
-#                       604800 and logged). Unset or 0 (the default): no printed expiry, the silent 7 day safety cap
-#                       applies. Anything that is not plain digits without a leading zero is logged (one constant
-#                       line, never the value) and treated as unset.
 #   A2A_OWNER_PID       pid whose death ends the listener; default the parent pid
-#   A2A_POLL_S          owner-watch tick in whole seconds, default 1
-#   A2A_BACKOFF_MAX_S   default 60
-#   A2A_BACKOFF_RESET_S a call that lasted at least this long resets the backoff, default 10
-#   A2A_410_RETRY_S     window for retrying a 410 after start, default 15; keep it above curl's 10 s connect timeout (a 5xx or no answer after at least this long counts as a parked round, see below)
-#   A2A_LISTEN_SAFETY_CAP_S  test seam only: shortens the silent safety cap, 1 to 604800, default 604800 (never lengthens it)
 #   A2A_PROC_DIR        where the owner's /proc/<pid>/status is read; default /proc (a test seam)
-#
-# A number in the environment is taken only as digits without a leading zero (dash reads 08 and 09
-# as bad octal) and of at most 9 digits; anything else keeps the default.
+# Any other A2A_* variable is ignored (bin/a2a-doctor lists it with the config.json key it maps to).
 #
 # Exits 0 on every path, whatever happens: a shell error (a failed arithmetic expansion, a failed
 # redirection) is silenced too, so nothing but the two constant lines can ever reach the model.
@@ -72,15 +78,13 @@ exec 2>/dev/null
 
 LC_ALL=C # a plain assignment: the shell's own 512-byte limit and the control-character test of the lib count bytes
 # shellcheck source=/dev/null
-if [ -r "${0%/*}/a2a-lib.sh" ]; then . "${0%/*}/a2a-lib.sh" && a2a_load_config; fi
+if [ -r "${0%/*}/a2a-lib.sh" ]; then . "${0%/*}/a2a-lib.sh"; fi
 
-num() { # value default min max: the value if it is an integer inside [min, max], else the default
+ra_num() { # a Retry-After value: digits without a leading zero (dash reads 08 and 09 as bad octal), at most 9 of them, at most 3600; else 0
   case $1 in
-    '' | *[!0-9]* | 0?*) printf '%s' "$2"; return ;; # not a number, or a leading zero (bad octal in dash)
+    '' | *[!0-9]* | 0?*) printf '0'; return ;;
   esac
-  # a number too long for shell arithmetic would abort the script: keep the default
-  if [ "${#1}" -gt 9 ]; then printf '%s' "$2"; return; fi
-  if [ "$1" -lt "$3" ] || [ "$1" -gt "$4" ]; then printf '%s' "$2"; else printf '%s' "$1"; fi
+  if [ "${#1}" -gt 9 ] || [ "$1" -gt 3600 ]; then printf '0'; else printf '%s' "$1"; fi
 }
 
 # on any shell error `set -e` is not used: every path below ends in an explicit exit 0
@@ -90,35 +94,7 @@ case $conv in
 esac
 [ "${#conv}" -le 128 ] || exit 0
 
-URL=${A2A_SERVER_URL:-http://127.0.0.1:8120}
-URL=${URL%/}
-# The URL is checked once the log exists (below, a2a-lib.sh a2a_url_check): plain http URL characters
-# only, and plain http only to a loopback host, so the bearer key is never sent in cleartext elsewhere.
-ROUND=$(num "${A2A_ROUND_S:-}" 900 1 900)
-# MAXS: the lifetime that prints the expiry line; 0 means none was asked for, and the silent safety cap SAFETY
-# (7 days; A2A_LISTEN_SAFETY_CAP_S is a test seam) ends the listener instead, with no output.
-MAXS=0
-MAXNOTE=
-case ${A2A_LISTEN_MAX_S:-} in
-  '' | 0) ;;
-  *[!0-9]* | 0?*) MAXNOTE="A2A_LISTEN_MAX_S is not a usable number, using the default" ;;
-  *)
-    if [ "${#A2A_LISTEN_MAX_S}" -gt 9 ] || [ "$A2A_LISTEN_MAX_S" -gt 604800 ]; then
-      MAXS=604800
-      MAXNOTE="A2A_LISTEN_MAX_S is above 604800, clamped to 604800"
-    else
-      MAXS=$A2A_LISTEN_MAX_S
-    fi ;;
-esac
-SAFETY=$(num "${A2A_LISTEN_SAFETY_CAP_S:-}" 604800 1 604800)
-POLL=$(num "${A2A_POLL_S:-}" 1 1 60)
-BMAX=$(num "${A2A_BACKOFF_MAX_S:-}" 60 1 3600)
-RESET=$(num "${A2A_BACKOFF_RESET_S:-}" 10 1 3600)
-RETRY410=$(num "${A2A_410_RETRY_S:-}" 15 0 3600)
 STATE=${A2A_STATE_DIR:-${XDG_STATE_HOME:-${HOME:-/nonexistent}/.local/state}/a2a-coord}
-KEYFILE=""
-a2a_resolve_keyfile antigravity && KEYFILE="$A2A_RESOLVED_KEYFILE"
-unset A2A_RESOLVED_KEYFILE
 
 command -v curl > /dev/null 2>&1 || exit 0
 # The state directory (S3-SEC m4, a2a-lib.sh a2a_state_dir): a real directory of this user, mode 0700, not a
@@ -132,15 +108,40 @@ log() { # one line, no server body, ever; the log is capped at 256 KiB
   printf '%s pid=%s conv=%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$$" "$conv" "$*" >> "$LOG" 2> /dev/null
 }
 
-# One constant line when the settings file was not trusted (a2a-lib.sh, S3-SEC m3): never a path or a value.
-[ -z "${A2A_CFG_NOTE:-}" ] || log "$A2A_CFG_NOTE"
+# config.json (a2a-lib.sh a2a_load_config): when it cannot be used (missing, invalid, not trusted, no jq)
+# the listener logs ONE line (the reason, the config file path and the fix; never a value or file content), prints the one constant line of
+# a2a-lib.sh (A2A_CFG_HOOK_LINE, the same in every hook: the session is resumed when this command ends, so
+# it is the one place the model can be told) and exits 0. A missing lib leaves the function undefined:
+# refused too, silently.
+if ! command -v a2a_load_config > /dev/null 2>&1; then log "refused: the config reader is not available, exit 0"; exit 0; fi
+if ! a2a_load_config antigravity; then
+  log "$A2A_CFG_LOG"
+  printf '%s\n' "$A2A_CFG_HOOK_LINE"
+  exit 0
+fi
+URL=${A2A_C_SERVER_URL%/}
+ROUND=$A2A_C_LISTEN_ROUND_S
+# MAXS: the lifetime that prints the expiry line (harnesses.antigravity.listen_max_s, file only); 0 means
+# none was asked for, and the silent safety cap SAFETY
+# (harnesses.antigravity.listen_safety_cap_s, 7 days at most) ends the listener instead, with no output.
+MAXS=$A2A_C_LISTEN_MAX_S
+SAFETY=$A2A_C_LISTEN_SAFETY_CAP_S
+POLL=$A2A_C_LISTEN_POLL_S
+BMAX=$A2A_C_LISTEN_BACKOFF_MAX_S
+RESET=$A2A_C_LISTEN_BACKOFF_RESET_S
+RETRY410=$A2A_C_LISTEN_RETRY_410_S
+CONNECT_T=$A2A_C_LISTEN_CONNECT_TIMEOUT_S
+GRACE=$A2A_C_LISTEN_ROUND_GRACE_S
+KEYFILE=""
+a2a_resolve_keyfile antigravity && KEYFILE="$A2A_RESOLVED_KEYFILE"
+unset A2A_RESOLVED_KEYFILE
 # The bearer key goes to this URL: plain http only to a loopback host (a2a_url_check, S3-SEC m3). A missing
 # lib leaves the function undefined (status 127), which refuses too. The URL itself is never logged.
 a2a_url_check "$URL"
 case $? in
   0) ;;
-  1) log "refused: A2A_SERVER_URL is not a plain http(s) URL, exit 0"; exit 0 ;;
-  2) log "refused: A2A_SERVER_URL is plain http to a host that is not loopback, exit 0"; exit 0 ;;
+  1) log "refused: client.server_url is not a plain http(s) URL, exit 0"; exit 0 ;;
+  2) log "refused: client.server_url is plain http to a host that is not loopback, exit 0"; exit 0 ;;
   *) log "refused: the URL rule is not available, exit 0"; exit 0 ;;
 esac
 
@@ -151,9 +152,8 @@ case ${A2A_OWNER_PID:-} in '' | *[!0-9]*) ;; *) OWNER=$A2A_OWNER_PID ;; esac
 [ -n "$OWNER" ] || OWNER=$PPID
 [ "$OWNER" -ge 1 ] 2> /dev/null || OWNER=$PPID # an explicit 1 is kept, and refused below unless a cap is set
 
-[ -z "$MAXNOTE" ] || log "$MAXNOTE"
 if [ "$OWNER" = 1 ] && [ "$MAXS" -eq 0 ]; then
-  log "owner is pid 1 (a detached run) and no positive A2A_LISTEN_MAX_S is set: refusing to start, exit 0"
+  log "owner is pid 1 (a detached run) and no positive harnesses.antigravity.listen_max_s is set: refusing to start, exit 0"
   exit 0
 fi
 
@@ -207,7 +207,7 @@ trap 'cleanup; exit 0' EXIT
 find "$STATE" -maxdepth 1 -type f -name 'agy-run.*' -mtime +1 -exec rm -f {} + 2> /dev/null # left by a killed run (before the run directories)
 find "$STATE" -maxdepth 1 -type d -name 'agy-run.*' -mtime +1 -exec rm -rf {} + 2> /dev/null # a run directory left by a killed run
 
-lifetime_over() { # the A2A_LISTEN_MAX_S lifetime, else the silent safety cap, has run out
+lifetime_over() { # the listen_max_s lifetime, else the silent safety cap, has run out
   lo_el=$(( $(date +%s) - t_start ))
   if [ "$MAXS" -gt 0 ]; then [ "$lo_el" -ge "$MAXS" ]; else [ "$lo_el" -ge "$SAFETY" ]; fi
 }
@@ -253,7 +253,7 @@ while :; do
   # The key goes to curl on stdin as a config line: it never appears in argv, and this script does
   # not export it, so it is not in curl's environment either.
   curl -q -sS --proto '=http,https' --noproxy '*' -o "$TMP.body" -D "$TMP.hdr" -w '%{http_code}' \
-    --connect-timeout 10 --max-time "$((ROUND + 30))" -K - -X POST \
+    --connect-timeout "$CONNECT_T" --max-time "$((ROUND + GRACE))" -K - -X POST \
     -H "X-Coord-Session: $conv" -H "X-Coord-Wait: $ROUND" -H "X-Coord-Again: ${again}" \
     "$URL/wake/listen" > "$TMP.code" 2> "$TMP.err" << EOF &
 header = "Authorization: Bearer $KEY"
@@ -320,7 +320,7 @@ EOF
   # 429, 5xx, no answer: back off, never wake. A long call resets the backoff.
   [ "$dur" -ge "$RESET" ] && backoff=1
   ra=$(sed -n 's/^[Rr]etry-[Aa]fter:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$TMP.hdr" 2> /dev/null | head -n 1)
-  ra=$(num "$ra" 0 0 3600) # a leading zero or a huge value must not reach shell arithmetic
+  ra=$(ra_num "$ra") # a leading zero or a huge value must not reach shell arithmetic
   delay=$backoff
   [ -n "$ra" ] && [ "$ra" -gt "$delay" ] && delay=$ra
   [ "$delay" -gt "$BMAX" ] && delay=$BMAX

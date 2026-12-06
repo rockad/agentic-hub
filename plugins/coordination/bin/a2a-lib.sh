@@ -1,98 +1,353 @@
 # shellcheck shell=sh
-# a2a-lib.sh: the settings reader of the coordination plugin's hook scripts (decision Z21 item 5;
-# docs/specs/claude-hooks.md and agy-hooks.md). POSIX sh, sourced (`.`), never run. No shebang.
+# a2a-lib.sh: the config reader of the coordination plugin's hook scripts, the doctor and the MCP
+# headers helper (docs/specs/config.md, claude-hooks.md and agy-hooks.md). POSIX sh, sourced (`.`),
+# never run. No shebang.
 #
-#   . "${0%/*}/a2a-lib.sh" && a2a_load_config
+#   . "${0%/*}/a2a-lib.sh" && a2a_load_config claude-code      (or antigravity)
 #
-# The settings file is plain `KEY=value` lines, by default
-# ${XDG_CONFIG_HOME:-$HOME/.config}/a2a-coord/settings (A2A_SETTINGS_FILE names another one). It is read
-# line by line with `read -r` and is never sourced, evaluated or expanded: a value is only ever
-# assigned, so `$(cmd)`, a backtick and `$VAR` in it stay the characters they are.
+# The one source of every tunable is config.json, by default
+# ${XDG_CONFIG_HOME:-$HOME/.config}/a2a-coord/config/config.json (A2A_CONFIG_FILE names another one).
+# Its keys, types, bounds and defaults are the single schema
+# servers/coordination/src/coordination/config_schema.json, which ships with the plugin; the same schema
+# drives the server loader (coordination.configfile) and `a2a-coord config`. There is no settings file,
+# no bridge and no fallback: the hooks read no tunable from the environment (the two env-override keys of
+# the schema, server.log_level and client.a2a_route, are the server's and a reserved one with no consumer).
+# Only the bootstrap, per-job and test variables are read: A2A_CONFIG_FILE, A2A_STATE_DIR, A2A_PROC_DIR,
+# A2A_LISTEN_BACKGROUND, A2A_OWNER_PID, A2A_TEST_*. Any other A2A_* variable is ignored (the doctor lists it).
 #
-# Rules
-#   - Only these names are taken, any other line is ignored: A2A_SERVER_URL A2A_CARD A2A_AGY_CARD
-#     A2A_KEY_FILE A2A_AGY_KEY_FILE A2A_LISTEN_BACKGROUND (decision Z24: the lib only carries the
-#     value; the Claude scripts act on it only when it is exactly 1).
-#   - A blank line, a `#` comment, a line without `=`, an empty value and a CR at the end of a line
-#     (a file saved with CRLF) are ignored or dropped. Nothing else is trimmed: a name must start in
-#     column 1 and sit right before the `=`.
-#   - One optional pair of matching single or double quotes around the value is removed, nothing else
-#     (no escapes, no `$`, no backtick).
-#   - A value with a control character, or longer than 512 bytes, is dropped: the name stays unset.
-#   - An environment variable that is already set and not empty wins over the file.
-#   - A missing or unreadable file is ignored, silently.
-#   - A file that cannot be trusted is ignored too (S3-SEC m3): one that the user does not own, one
-#     whose mode has a group or other write bit, and a symlink whose TARGET is either (`test -O` and
-#     `find -L` look through the link). A permission slip on this file would otherwise let another
-#     account change A2A_SERVER_URL and collect the bearer key. The function then sets the constant
-#     A2A_CFG_NOTE (never a path or a value) for a script that has a log to write it to; the other
-#     scripts stay silent. The mode check is a positive one (`find ... -print` must name the file), so
-#     a missing or failing `find` means "not trusted", never "trusted".
+# a2a_load_config <harness> [<plugin bin dir>]
+#   Runs ONE jq call over (config file, schema file, harness name): the jq program below validates the
+#   whole document the way coordination.configfile.validate does and resolves the effective value of every
+#   `client.*` key and of the `harness.*` keys of the harness (harness value > client section > schema
+#   default; the environment is not a source). A key the schema marks `reserved` (no consumer yet) is not
+#   emitted and has no `case` branch below. It
+#   prints `NAME<TAB>value` lines, and the shell assigns each by an explicit `case` branch to A2A_C_<NAME>
+#   (A2A_C_SERVER_URL, A2A_C_LISTEN_ROUND_S, A2A_C_CARD, A2A_C_KEY_FILE, A2A_C_LISTEN_MAX_S ...). A
+#   `harness.*` key that has the name of a `client.*` key is called A2A_C_H_<NAME>
+#   (A2A_C_H_PENDING_CONNECT_TIMEOUT_S, the agy pending hook; A2A_C_PENDING_CONNECT_TIMEOUT_S is the
+#   Claude one). No eval, no `.` of file content, no indirect expansion: a value is only ever assigned.
+#   A null value (card, key_file) is the empty string. A number is printed normalised (an int has no
+#   leading zero, no fraction and no exponent; a float timeout goes to curl as printed).
+#   Returns 0 when every value is valid. Returns 1 when jq is missing, the file is missing, unreadable,
+#   untrusted or invalid; then no A2A_C_* name is set by this call and
+#     A2A_CFG_NOTE  is one of a few constant texts (never a path, a value or any file content)
+#     A2A_CFG_LOG   is the one log line a hook writes (the note, the file path and the fix; never any file
+#                   content or key)
+#   A script that has a log writes A2A_CFG_LOG and carries on or exits; a hook that prints a line prints
+#   the one constant A2A_CFG_HOOK_LINE below (identical in every hook).
+#   A file that cannot be trusted is refused as before (S3-SEC m3): one that the user does not own, one
+#   whose mode has a group or other write bit, and a symlink whose TARGET is either (`test -O` and
+#   `find -L` look through the link). A permission slip on this file would otherwise let another account
+#   change client.server_url and collect the bearer key. The mode check is positive (`find ... -print`
+#   must name the file), so a missing or failing `find` means "not trusted", never "trusted".
 #
-# The function prints nothing, changes no shell option, leaves no variable behind except the names
-# above and A2A_CFG_NOTE (its own are prefixed `a2a_cfg_` and unset at the end), and returns 0 whatever
-# happens. The names are set, not exported. A file that exists is checked with one `find`; with no
-# file the function starts no process.
+# a2a_config_path       sets A2A_CONFIG_PATH to the path of config.json (nothing is read)
+# a2a_jq_config <mode> <harness> <config file> <schema file>
+#                       the jq program: mode `load` (NAME<TAB>value), `validate` (one problem per line,
+#                       the whole document) or `effective` (key<TAB>source<TAB>value, the value last because it
+#                       can be empty; for the doctor)
+# a2a_schema_path [<plugin bin dir>]   sets A2A_SCHEMA_PATH to the schema file next to this plugin
+# a2a_validate_config <config file> [<plugin bin dir>]
+#                       prints one problem per line (the whole document, the way
+#                       coordination.configfile.validate does) and returns 1 when there is any, or when the
+#                       file is not JSON or jq or the schema is missing; 0 and no output when valid. No
+#                       trust check: the doctor does that on its own.
+# a2a_hook_log <hook> <text>   one line to $A2A_STATE_DIR/hooks.log (the log of the hooks without one)
+
+# The ONE line a hook prints when it cannot use config.json (missing, invalid, untrusted, jq absent).
+# Identical byte for byte in every hook that prints a line; the doctor says what is wrong.
+# shellcheck disable=SC2034 # read by the scripts that source this library
+A2A_CFG_HOOK_LINE='[a2a] config.json is missing or invalid: run bin/a2a-doctor'
+
+# The jq program of a2a_jq_config. Inputs: the config document, then the schema; arguments $mode and $h.
+# Exit status: 3 invalid document, 5 unknown harness.
+# shellcheck disable=SC2016 # a jq program: the dollar signs are jq variables
+A2A_JQ_PROG='
+input as $cfg | input as $sch |
+def show($v): (if ($v | type) == "string" then "\u0027" + $v + "\u0027" else ($v | tojson) end) as $t | if ($t | length) <= 60 then $t else $t[0:57] + "..." end;
+def numtext($n): if $n == ($n | floor) then ($n | floor | tostring) else ($n | tostring) end;
+def kfind($x): ($sch.keys | map(select(.key == $x)) | first);
+def bounds($k):
+  if $k.type == "enum" then ($k.enum | join("|"))
+  elif ($k.type == "int" or $k.type == "number") and $k.min != null and $k.max != null then "\(numtext($k.min))..\(numtext($k.max))"
+  elif $k.type == "bool" then "true|false"
+  elif $k.type == "list" then "list of strings" + (if $k.format == "cidr" then " (CIDR)" else "" end)
+  else ($k.format // "text") end;
+def v4($s): ($s | test("\\A(0|[1-9][0-9]{0,2})(\\.(0|[1-9][0-9]{0,2})){3}\\z")) and ($s | split(".") | map(tonumber) | all(. <= 255));
+def v4mask($s): v4($s) and ((reduce ($s | split(".") | map(tonumber))[] as $o (0; . * 256 + $o)) as $n | ([range(0; 33)] | any(. as $k | $n == (4294967296 - pow(2; $k)) or $n == (pow(2; $k) - 1))));
+def v6($x):
+  ($x | split("::")) as $s
+  | if ($s | length) > 2 or ($x | test("\\A[0-9A-Fa-f:.]+\\z") | not) then false
+    else
+      ($s | map(if . == "" then [] else split(":") end)) as $g
+      | ($g | add) as $all
+      | (if ($g[-1] | length) > 0 and ($all[-1] | contains(".")) then {h: $all[:-1], t: $all[-1]} else {h: $all, t: null} end) as $p
+      | (($p.h | length) + (if $p.t == null then 0 else 2 end)) as $n
+      | ($p.h | all(test("\\A[0-9A-Fa-f]{1,4}\\z"))) and ($p.t == null or v4($p.t))
+        and (if ($s | length) == 1 then $n == 8 else $n <= 7 end)
+    end;
+def cidr_ok:
+  split("/") as $p
+  | ($p | length) <= 2 and (($p | length) == 1 or ($p[1] | length) > 0) and (
+      if ($p[0] | contains(":")) then
+        ($p[0] | split("%")) as $q
+        | ($q | length) <= 2 and (($q | length) == 1 or ($q[1] | length) > 0) and v6($q[0])
+          and (($p | length) == 1 or ($p[1] | test("\\A[0-9]+\\z") and (tonumber <= 128)))
+      else
+        v4($p[0]) and (($p | length) == 1 or ($p[1] | test("\\A[0-9]+\\z") and (tonumber <= 32)) or v4mask($p[1]))
+      end);
+def cv($k; $v):
+  if $v == null then (if ($k.nullable // false) then null else "null is not allowed" end)
+  elif $k.type == "bool" then (if ($v | type) == "boolean" then null else "expected true or false, got \(show($v))" end)
+  elif $k.type == "int" or $k.type == "number" then
+    if ($v | type) != "number" then "expected a number, got \(show($v))"
+    elif $k.type == "int" and $v != ($v | floor) then "expected a whole number, got \(show($v))"
+    elif ($k.min != null and $v < $k.min) or ($k.max != null and $v > $k.max) then "\(show($v)) is outside \(bounds($k))"
+    else null end
+  elif $k.type == "enum" then
+    (if ($v | type) == "string" and ($k.enum | any(. == $v)) then null else "expected one of \($k.enum | join(", ")), got \(show($v))" end)
+  elif $k.type == "list" then
+    if ($v | type) != "array" or ($v | any(.[]; (type != "string") or (test("\\S") | not))) then "expected a list of non-empty strings"
+    elif $k.format == "cidr" and ($v | any(.[]; cidr_ok | not)) then "expected IP addresses or CIDR ranges, got \(show(first($v[] | select(cidr_ok | not))))"
+    else null end
+  elif ($v | type) != "string" then "expected text, got \(show($v))"
+  elif $k.format == "url" and ($v | test("\\Ahttps?://[A-Za-z0-9._~:/@%\\[\\]-]+\\z") | not) then "expected a plain http(s) URL, got \(show($v))"
+  elif $k.format == "card" and ($v | test("\\A[a-z0-9][a-z0-9-]{0,31}@[a-z0-9][a-z0-9-]{0,31}\\z") | not) then "expected a card like claude-code@host, got \(show($v))"
+  elif ($v | test("[\\x01-\\x1f\\x7f]")) or ($v | contains("\u0000")) or ($v | utf8bytelength) > 512 then "text has a control character or is longer than 512 bytes"
+  else null end;
+def sect_problems($s):
+  if ($cfg | has($s) | not) then []
+  elif ($cfg[$s] | type) != "object" then ["\($s): must be an object"]
+  else [$cfg[$s] | to_entries[] | .key as $n | .value as $v | kfind("\($s).\($n)") as $k
+      | if $k == null then "\($s).\($n): unknown key"
+        else (cv($k; $v) | if . != null then "\($k.key): \(.)" else empty end) end]
+  end;
+def harn_problems:
+  if ($cfg | has("harnesses") | not) then []
+  elif ($cfg.harnesses | type) != "object" then ["harnesses: must be an object"]
+  else [$cfg.harnesses | to_entries[] | .key as $hn | .value as $hb
+      | if ($sch.harnesses | any(. == $hn) | not) then "harnesses.\($hn): unknown harness (allowed: \($sch.harnesses | join(", ")))"
+        elif ($hb | type) != "object" then "harnesses.\($hn): must be an object"
+        else ($hb | to_entries[] | .key as $n | .value as $v
+          | kfind("harness.\($n)") as $hk
+          | (if $hk != null then (if ($hk.harnesses | any(. == $hn)) then $hk else "NOT" end)
+             else (kfind("client.\($n)") as $ck | if $ck != null and $ck.restart != "none" then $ck else null end) end) as $k
+          | if $k == "NOT" then "harnesses.\($hn).\($n): not a key of this harness"
+            elif $k == null then "harnesses.\($hn).\($n): unknown key"
+            else (cv($k; $v) | if . != null then "harnesses.\($hn).\($n): \(.)" else empty end) end)
+        end]
+  end;
+def secv($x): kfind($x) as $k | ($x | split(".")) as $p
+  | if ($cfg[$p[0]] | type) == "object" and ($cfg[$p[0]] | has($p[1])) then $cfg[$p[0]][$p[1]] else $k.default end;
+def hval($k; $hn): ((($cfg.harnesses // {})[$hn] // {}) | if has($k.key | split(".")[1]) then .[$k.key | split(".")[1]] else $k.default end);
+def cons_problems:
+  [($sch.constraints // [])[] | select(.rule == "le") | . as $r | kfind($r.a) as $ka | kfind($r.b) as $kb
+    | if ($ka.key | startswith("harness.")) or ($kb.key | startswith("harness.")) then
+        # a pair of per-harness keys is compared inside each harness that has both
+        ($sch.harnesses[] | . as $hn | select(($ka.harnesses // []) | any(. == $hn)) | select(($kb.harnesses // []) | any(. == $hn))
+          | hval($ka; $hn) as $va | hval($kb; $hn) as $vb
+          | select($va != null and $vb != null and $va > $vb) | "harnesses.\($hn): \($r.message)")
+      else
+        (secv($r.a) as $va | secv($r.b) as $vb | select($va != null and $vb != null and $va > $vb) | $r.message)
+      end];
+def validate:
+  if ($cfg | type) != "object" then ["the top level must be a JSON object"]
+  else
+    ([$cfg | keys_unsorted[] | select((. == "server" or . == "client" or . == "harnesses") | not)
+        | "unknown section \(show(.)) (allowed: server, client, harnesses)"]
+      + sect_problems("server") + sect_problems("client") + harn_problems) as $p
+    | if ($p | length) == 0 then cons_problems else $p end
+  end;
+def hbody: (($cfg.harnesses // {})[$h] // {});
+def effv($k):
+  ($k.key | split(".")) as $p
+  | {v: $k.default, s: "default"}
+  | if $p[0] != "harness" and (($cfg[$p[0]] // {}) | has($p[1])) then {v: $cfg[$p[0]][$p[1]], s: "section"} else . end
+  | if ($p[0] == "harness" or ($p[0] == "client" and $k.restart != "none")) and (hbody | has($p[1])) then {v: hbody[$p[1]], s: "harness"} else . end;
+def vtext($k; $v): if $v == null then "" elif ($v | type) == "number" then (if $k.type == "int" then ($v | floor | tostring) else (($v + 0) | tostring) end) else ($v | tostring) end;
+# the keys a hook reads: a reserved key (no consumer yet) is neither read nor assigned
+def hook_keys: $sch.keys[] | select(.reserved == null) | select((.key | startswith("client.")) or ((.key | startswith("harness.")) and (.harnesses | any(. == $h))));
+def lname($k): ($k.key | split(".")) as $p | ($p[1] | ascii_upcase) as $u
+  | if $p[0] == "harness" and ($sch.keys | any(.key == "client." + $p[1])) then "H_" + $u else $u end;
+validate as $problems
+| if $mode == "validate" then $problems[]
+  elif ($problems | length) > 0 then ("invalid" | halt_error(3))
+  elif ($sch.harnesses | any(. == $h) | not) then ("harness" | halt_error(5))
+  elif $mode == "effective" then (hook_keys as $k | effv($k) as $e | "\($k.key)\t\($e.s)\t\(vtext($k; $e.v))")
+  else (hook_keys as $k | effv($k) as $e | "\(lname($k))\t\(vtext($k; $e.v))")
+  end
+'
+
+a2a_config_path() {
+  A2A_CONFIG_PATH=${A2A_CONFIG_FILE:-${XDG_CONFIG_HOME:-${HOME:-/nonexistent}/.config}/a2a-coord/config/config.json}
+}
+
+a2a_jq_config() {
+  jq -rn --arg mode "$1" --arg h "$2" "$A2A_JQ_PROG" "$3" "$4"
+}
+
+# The constant texts of A2A_CFG_NOTE: one per reason, never a path or a value. a2a_cfg_fail <reason> sets A2A_CFG_NOTE and A2A_CFG_LOG and returns 1.
+a2a_cfg_fail() {
+  case $1 in
+    jq)
+      A2A_CFG_NOTE='jq is not installed (the hooks need it)'
+      a2a_cf_fix='install jq'
+      ;;
+    missing)
+      A2A_CFG_NOTE='config.json is missing'
+      a2a_cf_fix='bin/a2a-config init'
+      ;;
+    unreadable)
+      A2A_CFG_NOTE='config.json cannot be read'
+      a2a_cf_fix='fix the file permissions (chmod 600), then run bin/a2a-doctor'
+      ;;
+    untrusted)
+      A2A_CFG_NOTE='config.json is not trusted: not your own file, or group or other can write it'
+      a2a_cf_fix='chmod 600 the file (it must be yours), then run bin/a2a-doctor'
+      ;;
+    schema)
+      A2A_CFG_NOTE='the config schema file is missing (reinstall the plugin)'
+      a2a_cf_fix='reinstall the plugin'
+      ;;
+    *)
+      A2A_CFG_NOTE='config.json is invalid'
+      a2a_cf_fix='bin/a2a-config validate'
+      ;;
+  esac
+  # One line: the reason, the file (its path comes from the environment and the default, never from the file's
+  # content) and the fix. The hook prints A2A_CFG_HOOK_LINE instead, never this.
+  # shellcheck disable=SC2034 # read by the scripts that source this library
+  A2A_CFG_LOG="$A2A_CFG_NOTE (file ${A2A_CONFIG_PATH:-unknown}); fix: $a2a_cf_fix (bin/a2a-doctor names the problem); hook skipped"
+  unset a2a_cf_fix
+  return 1
+}
+
+# The schema file: the plugin bin directory is the directory of the running script ($0), or the argument.
+a2a_schema_path() {
+  case $0 in
+    */*) a2a_sp_dir=${0%/*} ;;
+    *) a2a_sp_dir=. ;;
+  esac
+  a2a_sp_dir=${1:-$a2a_sp_dir}
+  # shellcheck disable=SC2034 # read by the callers
+  A2A_SCHEMA_PATH=$a2a_sp_dir/../servers/coordination/src/coordination/config_schema.json
+  unset a2a_sp_dir
+}
+
+# One problem per line on stdout, return 1 when there is any (or the file is not JSON, jq or the schema is
+# missing). The same checks as `a2a_load_config`, which refuses to load a file with any problem.
+a2a_validate_config() {
+  a2a_schema_path "${2:-}"
+  if ! command -v jq > /dev/null 2>&1; then
+    printf '%s\n' "jq is not installed"
+    return 1
+  fi
+  if [ ! -r "$A2A_SCHEMA_PATH" ]; then
+    printf '%s\n' "the config schema file is missing"
+    return 1
+  fi
+  a2a_vc_out=$(a2a_jq_config validate "" "$1" "$A2A_SCHEMA_PATH" 2> /dev/null)
+  a2a_vc_rc=$?
+  if [ "$a2a_vc_rc" != 0 ]; then
+    printf '%s\n' "not valid JSON"
+    unset a2a_vc_out a2a_vc_rc
+    return 1
+  fi
+  if [ -n "$a2a_vc_out" ]; then
+    printf '%s\n' "$a2a_vc_out"
+    unset a2a_vc_out a2a_vc_rc
+    return 1
+  fi
+  unset a2a_vc_out a2a_vc_rc
+  return 0
+}
 
 a2a_load_config() {
-  a2a_cfg_file=${A2A_SETTINGS_FILE:-${XDG_CONFIG_HOME:-${HOME:-/nonexistent}/.config}/a2a-coord/settings}
   A2A_CFG_NOTE=
-  a2a_cfg_ok=0
-  a2a_cfg_find=$a2a_cfg_file
+  A2A_CFG_LOG=
+  a2a_cfg_h=${1:-}
+  a2a_config_path
+  a2a_schema_path "${2:-}"
+  a2a_cfg_schema=$A2A_SCHEMA_PATH
+  a2a_cfg_find=$A2A_CONFIG_PATH
   case $a2a_cfg_find in -*) a2a_cfg_find="./$a2a_cfg_find" ;; esac
+  a2a_cfg_out=
   # -O: a file the user does not own is not trusted (another local user could point the hooks at
   # their own listener and collect the bearer key).
   # shellcheck disable=SC3067 # -O is not in POSIX, but dash, bash and busybox all have it
-  if [ -f "$a2a_cfg_file" ] && [ -r "$a2a_cfg_file" ]; then
-    # shellcheck disable=SC3067
-    if [ -O "$a2a_cfg_file" ] &&
-      [ -n "$(find -L "$a2a_cfg_find" -maxdepth 0 ! -perm -020 ! -perm -002 -print 2>/dev/null)" ]; then
-      a2a_cfg_ok=1
-    else
-      # shellcheck disable=SC2034 # read by the scripts that source this library
-      A2A_CFG_NOTE="settings file ignored: group or other can write it, or it is not the user's own file"
+  if ! command -v jq > /dev/null 2>&1; then
+    a2a_cfg_fail jq
+  elif [ ! -e "$A2A_CONFIG_PATH" ]; then
+    a2a_cfg_fail missing
+  elif [ ! -f "$A2A_CONFIG_PATH" ] || [ ! -r "$A2A_CONFIG_PATH" ]; then
+    a2a_cfg_fail unreadable
+  elif [ ! -O "$A2A_CONFIG_PATH" ] ||
+    [ -z "$(find -L "$a2a_cfg_find" -maxdepth 0 ! -perm -020 ! -perm -002 -print 2> /dev/null)" ]; then
+    a2a_cfg_fail untrusted
+  elif [ ! -r "$a2a_cfg_schema" ]; then
+    a2a_cfg_fail schema
+  else
+    a2a_cfg_out=$(a2a_jq_config load "$a2a_cfg_h" "$A2A_CONFIG_PATH" "$a2a_cfg_schema" 2> /dev/null)
+    case $? in
+      0) a2a_cfg_rc=0 ;;
+      *) a2a_cfg_fail invalid ;;
+    esac
+  fi
+  if [ -n "$A2A_CFG_NOTE" ]; then
+    unset a2a_cfg_h a2a_cfg_schema a2a_cfg_find a2a_cfg_out a2a_cfg_rc
+    return 1
+  fi
+  a2a_cfg_tab=$(printf '\t')
+  # One explicit branch per name: no `eval`, no indirect expansion. A name with no branch is dropped
+  # (tests/test_hooks_config_lib.py fails when a client.* or harness.* key of the schema has none).
+  while IFS="$a2a_cfg_tab" read -r a2a_cfg_name a2a_cfg_val; do
+    case $a2a_cfg_name in
+      SERVER_URL) A2A_C_SERVER_URL=$a2a_cfg_val ;;
+      LISTEN_ROUND_S) A2A_C_LISTEN_ROUND_S=$a2a_cfg_val ;;
+      LISTEN_POLL_S) A2A_C_LISTEN_POLL_S=$a2a_cfg_val ;;
+      LISTEN_BACKOFF_MAX_S) A2A_C_LISTEN_BACKOFF_MAX_S=$a2a_cfg_val ;;
+      LISTEN_BACKOFF_RESET_S) A2A_C_LISTEN_BACKOFF_RESET_S=$a2a_cfg_val ;;
+      LISTEN_RETRY_410_S) A2A_C_LISTEN_RETRY_410_S=$a2a_cfg_val ;;
+      LISTEN_CONNECT_TIMEOUT_S) A2A_C_LISTEN_CONNECT_TIMEOUT_S=$a2a_cfg_val ;;
+      LISTEN_ROUND_GRACE_S) A2A_C_LISTEN_ROUND_GRACE_S=$a2a_cfg_val ;;
+      PENDING_CONNECT_TIMEOUT_S) A2A_C_PENDING_CONNECT_TIMEOUT_S=$a2a_cfg_val ;;
+      PENDING_MAX_TIME_S) A2A_C_PENDING_MAX_TIME_S=$a2a_cfg_val ;;
+      REGISTER_CONNECT_TIMEOUT_S) A2A_C_REGISTER_CONNECT_TIMEOUT_S=$a2a_cfg_val ;;
+      REGISTER_MAX_TIME_S) A2A_C_REGISTER_MAX_TIME_S=$a2a_cfg_val ;;
+      END_CONNECT_TIMEOUT_S) A2A_C_END_CONNECT_TIMEOUT_S=$a2a_cfg_val ;;
+      END_MAX_TIME_S) A2A_C_END_MAX_TIME_S=$a2a_cfg_val ;;
+      CLI_CONNECT_TIMEOUT_S) A2A_C_CLI_CONNECT_TIMEOUT_S=$a2a_cfg_val ;;
+      CLI_REPLY_TIMEOUT_S) A2A_C_CLI_REPLY_TIMEOUT_S=$a2a_cfg_val ;;
+      CARD) A2A_C_CARD=$a2a_cfg_val ;;
+      KEY_FILE) A2A_C_KEY_FILE=$a2a_cfg_val ;;
+      LISTEN_MAX_S) A2A_C_LISTEN_MAX_S=$a2a_cfg_val ;;
+      LISTEN_SAFETY_CAP_S) A2A_C_LISTEN_SAFETY_CAP_S=$a2a_cfg_val ;;
+      SESSION_CONNECT_TIMEOUT_S) A2A_C_SESSION_CONNECT_TIMEOUT_S=$a2a_cfg_val ;;
+      H_PENDING_CONNECT_TIMEOUT_S) A2A_C_H_PENDING_CONNECT_TIMEOUT_S=$a2a_cfg_val ;;
+      MAX_TIME_S) A2A_C_MAX_TIME_S=$a2a_cfg_val ;;
+    esac
+  done << A2ACFGEOF
+$a2a_cfg_out
+A2ACFGEOF
+  unset a2a_cfg_h a2a_cfg_schema a2a_cfg_find a2a_cfg_out a2a_cfg_rc a2a_cfg_tab a2a_cfg_name a2a_cfg_val
+  return 0
+}
+
+# a2a_hook_log <hook> <text>: one line (UTC time, pid, hook name, text) appended to hooks.log in the
+# state directory, for the hooks that have no log of their own. The directory must pass a2a_state_dir
+# (a real directory of the user, mode 0700); the file is made 0600 and capped at 256 KiB. Silent, always
+# returns 0. The text is a constant of the caller or A2A_CFG_LOG: never a value of the file, a key or any hook
+# input.
+a2a_hook_log() {
+  a2a_hl_dir=${A2A_STATE_DIR:-${XDG_STATE_HOME:-${HOME:-/nonexistent}/.local/state}/a2a-coord}
+  if a2a_state_dir "$a2a_hl_dir"; then
+    a2a_hl_file=$a2a_hl_dir/hooks.log
+    if [ -f "$a2a_hl_file" ] && [ "$(wc -c < "$a2a_hl_file" 2> /dev/null || echo 0)" -gt 262144 ]; then
+      (umask 077 && : > "$a2a_hl_file") 2> /dev/null
     fi
+    (umask 077 && printf '%s pid=%s hook=%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$$" "$1" "$2" >> "$a2a_hl_file") 2> /dev/null
   fi
-  if [ "$a2a_cfg_ok" = 1 ]; then
-    a2a_cfg_cr=$(printf '\r')
-    # The redirection comes after `2>/dev/null` so that a failed open prints nothing either.
-    while IFS= read -r a2a_cfg_line || [ -n "$a2a_cfg_line" ]; do
-      a2a_cfg_line=${a2a_cfg_line%"$a2a_cfg_cr"}
-      case $a2a_cfg_line in
-        '#'*) continue ;;
-        *=*) a2a_cfg_name=${a2a_cfg_line%%=*} ;;
-        *) continue ;; # blank, or no equals sign
-      esac
-      case $a2a_cfg_name in
-        A2A_SERVER_URL | A2A_CARD | A2A_AGY_CARD | A2A_KEY_FILE | A2A_AGY_KEY_FILE | A2A_LISTEN_BACKGROUND) ;;
-        *) continue ;;
-      esac
-      a2a_cfg_val=${a2a_cfg_line#*=}
-      case $a2a_cfg_val in
-        # one matching pair of quotes (at least the two quote characters): remove it
-        \"*\" | \'*\')
-          a2a_cfg_val=${a2a_cfg_val#?}
-          a2a_cfg_val=${a2a_cfg_val%?}
-          ;;
-      esac
-      [ -n "$a2a_cfg_val" ] || continue
-      [ "${#a2a_cfg_val}" -le 512 ] || continue
-      case $a2a_cfg_val in
-        *[[:cntrl:]]*) continue ;;
-      esac
-      # One explicit branch per name: no `eval`, no indirect expansion, and an environment variable
-      # that is set and not empty is left alone.
-      case $a2a_cfg_name in
-        A2A_SERVER_URL) [ -n "${A2A_SERVER_URL:-}" ] || A2A_SERVER_URL=$a2a_cfg_val ;;
-        A2A_CARD) [ -n "${A2A_CARD:-}" ] || A2A_CARD=$a2a_cfg_val ;;
-        A2A_AGY_CARD) [ -n "${A2A_AGY_CARD:-}" ] || A2A_AGY_CARD=$a2a_cfg_val ;;
-        A2A_KEY_FILE) [ -n "${A2A_KEY_FILE:-}" ] || A2A_KEY_FILE=$a2a_cfg_val ;;
-        A2A_AGY_KEY_FILE) [ -n "${A2A_AGY_KEY_FILE:-}" ] || A2A_AGY_KEY_FILE=$a2a_cfg_val ;;
-        A2A_LISTEN_BACKGROUND) [ -n "${A2A_LISTEN_BACKGROUND:-}" ] || A2A_LISTEN_BACKGROUND=$a2a_cfg_val ;;
-      esac
-    done 2>/dev/null < "$a2a_cfg_file"
-  fi
-  unset a2a_cfg_file a2a_cfg_find a2a_cfg_ok a2a_cfg_cr a2a_cfg_line a2a_cfg_name a2a_cfg_val
+  unset a2a_hl_dir a2a_hl_file
   return 0
 }
 
@@ -202,7 +457,7 @@ a2a_state_dir() {
 #
 # Sets A2A_AGY_KEY (not exported) to the key in <file>, or to the empty string, and returns 0 when
 # there is one. The file is read up to 64 KiB. Two shapes:
-#   - a bare key file (keys/antigravity.key, or any A2A_AGY_KEY_FILE that does not start with `{`):
+#   - a bare key file (keys/antigravity.key, or any harnesses.antigravity.key_file that does not start with `{`):
 #     the first a2ak_ token in it, as before;
 #   - the user's mcp_config.json (the text starts with `{`): ONLY the a2ak_ token inside the
 #     Authorization header of the `a2a-coord` server entry, `mcpServers` > `a2a-coord` > `headers` >
@@ -289,23 +544,23 @@ AWKEOF
 }
 
 # Per-harness key table and resolver helper (Z22, docs/specs/harness-keys.md):
-# | Harness id   | Card prefix      | Canonical key file                   | Settings override | One-release fallback source              |
-# | claude-code  | claude-code@     | $CFGDIR/keys/claude-code.key         | A2A_KEY_FILE      | $CFGDIR/api-key                          |
-# | antigravity  | antigravity@     | $CFGDIR/keys/antigravity.key         | A2A_AGY_KEY_FILE  | ~/.gemini/config/mcp_config.json         |
+# | Harness id   | Card prefix      | Canonical key file                   | Config key                       | One-release fallback source              |
+# | claude-code  | claude-code@     | $CFGDIR/keys/claude-code.key         | harnesses.claude-code.key_file   | $CFGDIR/api-key                          |
+# | antigravity  | antigravity@     | $CFGDIR/keys/antigravity.key         | harnesses.antigravity.key_file   | ~/.gemini/config/mcp_config.json         |
 #
 #   a2a_harness_table
 # Prints one pipe-delimited row per harness:
-#   harness_id|card_prefix|canonical_rel|override_var|fallback_spec
+#   harness_id|card_prefix|canonical_rel|config_key|fallback_spec
 a2a_harness_table() {
   printf '%s\n' \
-    'claude-code|claude-code@|keys/claude-code.key|A2A_KEY_FILE|cfg:api-key' \
-    'antigravity|antigravity@|keys/antigravity.key|A2A_AGY_KEY_FILE|home:.gemini/config/mcp_config.json'
+    'claude-code|claude-code@|keys/claude-code.key|harnesses.claude-code.key_file|cfg:api-key' \
+    'antigravity|antigravity@|keys/antigravity.key|harnesses.antigravity.key_file|home:.gemini/config/mcp_config.json'
 }
 #
 #   a2a_resolve_keyfile <harness_id>
-# Sets A2A_RESOLVED_KEYFILE to the resolved key file path with canonical-wins precedence,
-# override support, and one-release fallback.
-# No eval, no backticks, no extra subshell.
+# Sets A2A_RESOLVED_KEYFILE to the resolved key file path: harnesses.<harness>.key_file of config.json
+# (A2A_C_KEY_FILE, set by a2a_load_config <harness>) when it is not null, else the canonical file, else
+# the one-release fallback, else the canonical path. No eval, no backticks, no extra subshell.
 # shellcheck disable=SC2034 # A2A_RESOLVED_KEYFILE is set for the caller that sources this library
 a2a_resolve_keyfile() {
   a2a_rk_harness=$1
@@ -313,11 +568,16 @@ a2a_resolve_keyfile() {
 
   a2a_rk_cfgdir=${XDG_CONFIG_HOME:-${HOME:-/nonexistent}/.config}/a2a-coord
   A2A_RESOLVED_KEYFILE=""
+  # a leading ~/ of the configured path is the home directory (no other expansion happens)
+  a2a_rk_conf=${A2A_C_KEY_FILE:-}
+  case $a2a_rk_conf in
+    \~/*) a2a_rk_conf=${HOME:-/nonexistent}/${a2a_rk_conf#\~/} ;;
+  esac
 
   case $a2a_rk_harness in
     claude-code)
-      if [ -n "${A2A_KEY_FILE:-}" ]; then
-        A2A_RESOLVED_KEYFILE="${A2A_KEY_FILE}"
+      if [ -n "$a2a_rk_conf" ]; then
+        A2A_RESOLVED_KEYFILE="$a2a_rk_conf"
       elif [ -r "$a2a_rk_cfgdir/keys/claude-code.key" ]; then
         A2A_RESOLVED_KEYFILE="$a2a_rk_cfgdir/keys/claude-code.key"
       elif [ -r "$a2a_rk_cfgdir/api-key" ]; then
@@ -327,8 +587,8 @@ a2a_resolve_keyfile() {
       fi
       ;;
     antigravity)
-      if [ -n "${A2A_AGY_KEY_FILE:-}" ]; then
-        A2A_RESOLVED_KEYFILE="${A2A_AGY_KEY_FILE}"
+      if [ -n "$a2a_rk_conf" ]; then
+        A2A_RESOLVED_KEYFILE="$a2a_rk_conf"
       elif [ -r "$a2a_rk_cfgdir/keys/antigravity.key" ]; then
         A2A_RESOLVED_KEYFILE="$a2a_rk_cfgdir/keys/antigravity.key"
       elif [ -r "${HOME:-/nonexistent}/.gemini/config/mcp_config.json" ]; then
@@ -338,11 +598,11 @@ a2a_resolve_keyfile() {
       fi
       ;;
     *)
-      unset a2a_rk_harness a2a_rk_cfgdir
+      unset a2a_rk_harness a2a_rk_cfgdir a2a_rk_conf
       return 1
       ;;
   esac
 
-  unset a2a_rk_harness a2a_rk_cfgdir
+  unset a2a_rk_harness a2a_rk_cfgdir a2a_rk_conf
   return 0
 }

@@ -1,9 +1,9 @@
 #!/bin/sh
 # a2a-pending: the UserPromptSubmit command hook (S1-CLAUDE; BP5; spec: server-api.md 7.5, 11.1 and
-# docs/specs/claude-hooks.md). POSIX sh plus curl, nothing else.
+# docs/specs/claude-hooks.md). POSIX sh plus curl and jq, nothing else.
 #
 # It posts the session id to POST /wake/pending (and nothing else from the hook input: the prompt,
-# the working directory and the transcript path never leave the machine) with a 2 s limit, and prints
+# the working directory and the transcript path never leave the machine) with the client.pending_* limits (2 s by default), and prints
 # the UserPromptSubmit hook output when the server has something to announce:
 #
 #   {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
@@ -16,31 +16,25 @@
 # every failure. Exits 0 always, so a prompt is never held up (SP1 T11: the prompt proceeds on every
 # failure of a hook anyway).
 #
-# Configuration (environment, all optional): A2A_SERVER_URL (default http://127.0.0.1:8120),
-# A2A_KEY_FILE (default ~/.config/a2a-coord/keys/claude-code.key, falling back to
-# ~/.config/a2a-coord/api-key); both may also be set in
-# ${XDG_CONFIG_HOME:-~/.config}/a2a-coord/settings (KEY=value lines, bin/a2a-lib.sh; the environment wins). The key goes to curl on stdin (`curl -K -`),
+# When config.json (or jq) cannot be used (missing, invalid, not trusted, jq absent) the hook logs ONE
+# line (reason, file path, fix) to $A2A_STATE_DIR/hooks.log, prints the same UserPromptSubmit output with the constant
+# line of a2a-lib.sh (A2A_CFG_HOOK_LINE, identical in every hook) instead of a count, and exits 0.
+#
+# Configuration: config.json (bin/a2a-lib.sh a2a_load_config claude-code; docs/specs/config.md), keys
+# client.server_url, client.pending_connect_timeout_s, client.pending_max_time_s and
+# harnesses.claude-code.key_file (default ~/.config/a2a-coord/keys/claude-code.key, falling back to
+# ~/.config/a2a-coord/api-key). The only environment variables read: A2A_CONFIG_FILE and A2A_STATE_DIR;
+# any other A2A_* variable is ignored. The key goes to curl on stdin (`curl -K -`),
 # never in argv; A2A_API_KEY is never read, and is unset so curl does not inherit it.
 
 unset A2A_API_KEY
 umask 077
 exec 2>/dev/null # no shell error may reach the model (stderr of a hook does); this script exits 0 always
-# The settings file (docs/specs/claude-hooks.md): silent, never fails; the -r test because `.` of a
-# missing file would end a POSIX shell with status 2.
 LC_ALL=C # a plain assignment (children only see it if the caller already exported LC_ALL): the shell's own 512-byte limit and the control-character test of the lib count bytes
+# The library: silent, never fails; the -r test because `.` of a missing file would end a POSIX shell
+# with status 2. A missing lib leaves every function undefined, and the hook exits 0 at the config step.
 # shellcheck source=/dev/null
-if [ -r "${0%/*}/a2a-lib.sh" ]; then . "${0%/*}/a2a-lib.sh" && a2a_load_config; fi
-
-URL=${A2A_SERVER_URL:-http://127.0.0.1:8120}
-URL=${URL%/}
-# The URL can come from the settings file: only http(s) and plain URL characters (so a value can never
-# turn into a curl option, Opus review of PR #102), and plain http only to a loopback host (a2a-lib.sh
-# a2a_url_check, S3-SEC m3: the bearer key is never sent in cleartext to another host). Refusal is silent.
-# A missing lib leaves the function undefined, which also refuses.
-a2a_url_check "$URL" || exit 0
-KEYFILE=""
-a2a_resolve_keyfile claude-code && KEYFILE="$A2A_RESOLVED_KEYFILE"
-unset A2A_RESOLVED_KEYFILE
+if [ -r "${0%/*}/a2a-lib.sh" ]; then . "${0%/*}/a2a-lib.sh"; fi
 
 input=''
 if [ ! -t 0 ]; then input=$(head -c 1048576 2>/dev/null | tr '\n\r' '  '); fi
@@ -57,13 +51,29 @@ case $sid in
 esac
 [ "${#sid}" -le 128 ] || exit 0
 
+command -v a2a_load_config >/dev/null 2>&1 || exit 0
+if ! a2a_load_config claude-code; then
+  a2a_hook_log a2a-pending "$A2A_CFG_LOG"
+  printf '{"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "%s"}}\n' "$A2A_CFG_HOOK_LINE"
+  exit 0
+fi
+URL=${A2A_C_SERVER_URL%/}
+# The URL comes from config.json (already checked against the schema): http(s) and plain URL characters
+# only (so a value can never turn into a curl option, Opus review of PR #102), and plain http only to a
+# loopback host (a2a-lib.sh a2a_url_check, S3-SEC m3: the bearer key is never sent in cleartext to
+# another host). Refusal is silent.
+a2a_url_check "$URL" || exit 0
+KEYFILE=""
+a2a_resolve_keyfile claude-code && KEYFILE="$A2A_RESOLVED_KEYFILE"
+unset A2A_RESOLVED_KEYFILE
+
 KEY=''
 if [ -f "$KEYFILE" ] && [ -r "$KEYFILE" ]; then IFS= read -r KEY < "$KEYFILE" || :; fi
 case $KEY in
   ''|*[!A-Za-z0-9._~+/=-]*) exit 0 ;; # empty, or a character that could break out of the curl config line
 esac
 
-resp=$(curl -q -sS --proto '=http,https' --noproxy '*' --connect-timeout 1 --max-time 2 -K - -X POST \
+resp=$(curl -q -sS --proto '=http,https' --noproxy '*' --connect-timeout "$A2A_C_PENDING_CONNECT_TIMEOUT_S" --max-time "$A2A_C_PENDING_MAX_TIME_S" -K - -X POST \
   -H 'Content-Type: application/json' -H 'Accept: application/json' \
   --data "{\"session_id\":\"$sid\"}" -w '\n%{http_code}' "$URL/wake/pending" 2>/dev/null <<EOF
 header = "Authorization: Bearer $KEY"

@@ -19,22 +19,25 @@
 #   stderr   never written.
 #   exit     always 0, on every failure (plan 4.2: fast and silent when the server is unreachable).
 #
-# Environment (all optional)
-#   A2A_SERVER_URL              server base URL, default http://127.0.0.1:8120 [design: name]
-#   A2A_AGY_KEY_FILE            file that holds the local-harness API key as a literal, default
+# When config.json (or jq) cannot be used (missing, invalid, not trusted, jq absent) the hook logs ONE
+# line (reason, file path, fix) to $A2A_STATE_DIR/hooks.log and prints one injectSteps systemMessage with the constant
+# line of a2a-lib.sh (A2A_CFG_HOOK_LINE, identical in every hook); exit 0.
+#
+# Configuration: config.json (bin/a2a-lib.sh a2a_load_config antigravity; docs/specs/config.md), keys
+#   client.server_url                       server base URL, default http://127.0.0.1:8120
+#   harnesses.antigravity.key_file          file that holds the local-harness API key as a literal, default
 #                               ~/.config/a2a-coord/keys/antigravity.key, falling back to
 #                               $HOME/.gemini/config/mcp_config.json (the user's global agy MCP file,
 #                               mode 0600, outside the plugin, decisions Z20 and Z21; the a2a-coord
 #                               entry's Authorization header in mcp_config.json, or the first a2ak_
 #                               token in a bare key file)
-#   A2A_AGY_CARD                the card to register under, default antigravity@<machine> with the machine
-#                               taken from `uname -n` (first label, lowercased, reduced to a-z 0-9 and -)
-#                               [design: set it when the host name is not the card name]
-#   A2A_SERVER_URL, A2A_AGY_KEY_FILE and A2A_AGY_CARD may also be set in
-#   ${XDG_CONFIG_HOME:-$HOME/.config}/a2a-coord/settings as plain KEY=value lines, read by
-#   bin/a2a-lib.sh; an environment variable wins over the file.
-#   A2A_AGY_CONNECT_TIMEOUT     curl connect timeout in seconds, default 1
-#   A2A_AGY_MAX_TIME            curl total time limit per call in seconds, default 2
+#   harnesses.antigravity.card              the card to register under, default antigravity@<machine> with the
+#                               machine taken from `uname -n` (first label, lowercased, reduced to a-z 0-9
+#                               and -) [design: set it when the host name is not the card name]
+#   harnesses.antigravity.session_connect_timeout_s  curl connect timeout in seconds, default 1
+#   harnesses.antigravity.max_time_s        curl total time limit per call in seconds, default 2
+# The values are validated against the schema (bounds, types) before this script uses them. The only
+# environment variables read: A2A_CONFIG_FILE and A2A_STATE_DIR; any other A2A_* variable is ignored.
 #
 # The API key goes to curl on stdin (`curl -K -`), never in an argument or the environment.
 # A workspace whose root holds a file named .a2a-optout is skipped with no network call
@@ -42,50 +45,20 @@
 # Which keys SessionStart carries besides conversationId and workspacePaths is [design, open]: only
 # those two are read.
 #
-# POSIX sh plus curl, grep, sed, tr, head and uname. No jq and no other runtime.
+# POSIX sh plus curl, jq, grep, sed, tr, head and uname. No other runtime.
 
 exec 2>/dev/null
 LC_ALL=C
 export LC_ALL
 
-# The settings file (docs/specs/agy-hooks.md): silent, never fails; the -r test because `.` of a
-# missing file would end a POSIX shell with status 2. agy runs this script with the plugin folder as
-# its working directory, as `./bin/a2a-agy-session`, so ${0%/*} is `./bin`.
+# The library: silent, never fails; the -r test because `.` of a missing file would end a POSIX shell
+# with status 2. agy runs this script with the plugin folder as its working directory, as
+# `./bin/a2a-agy-session`, so ${0%/*} is `./bin`. A missing lib leaves every function undefined, and
+# the hook exits 0 at the config step.
 # shellcheck source=/dev/null
-if [ -r "${0%/*}/a2a-lib.sh" ]; then . "${0%/*}/a2a-lib.sh" && a2a_load_config; fi
-
-SERVER_URL=${A2A_SERVER_URL:-http://127.0.0.1:8120}
-KEY_FILE=""
-a2a_resolve_keyfile antigravity && KEY_FILE="$A2A_RESOLVED_KEYFILE"
-unset A2A_RESOLVED_KEYFILE
-CONNECT_T=${A2A_AGY_CONNECT_TIMEOUT:-1}
-MAX_T=${A2A_AGY_MAX_TIME:-2}
+if [ -r "${0%/*}/a2a-lib.sh" ]; then . "${0%/*}/a2a-lib.sh"; fi
 
 silent() { exit 0; }
-
-# A curl limit: digits with at most one dot, from 0.001 s up to just under 6 s. curl reads 0 as "no
-# limit" and rounds anything under 1 ms to 0.
-numeric() {
-  case $1 in
-    '' | *[!0-9.]* | .* | *. | *.*.*) return 1 ;;
-  esac
-  ip=${1%%.*}
-  { [ "${#ip}" -le 1 ] && [ "$ip" -le 5 ]; } || return 1
-  case $ip in
-    [1-9]) return 0 ;;
-  esac
-  case $1 in
-    *.*) frac=${1#*.} ;;
-    *) return 1 ;;
-  esac
-  f3=$(printf '%.3s' "$frac")
-  case $f3 in
-    *[1-9]*) return 0 ;;
-    *) return 1 ;;
-  esac
-}
-numeric "$CONNECT_T" || CONNECT_T=1
-numeric "$MAX_T" || MAX_T=2
 
 if [ -t 0 ]; then silent; fi
 
@@ -124,12 +97,27 @@ case $ws in
 esac
 
 command -v curl >/dev/null 2>&1 || silent
+# config.json (a2a-lib.sh a2a_load_config): when it cannot be used the hook logs ONE line (reason, file path, fix) and
+# injects the one constant line (the same in every hook); it never blocks a session. A missing lib leaves
+# the function undefined: silent.
+command -v a2a_load_config >/dev/null 2>&1 || silent
+if ! a2a_load_config antigravity; then
+  a2a_hook_log a2a-agy-session "$A2A_CFG_LOG"
+  printf '{"injectSteps":[{"systemMessage":{"systemMessage":"%s"}}]}\n' "$A2A_CFG_HOOK_LINE"
+  exit 0
+fi
+SERVER_URL=$A2A_C_SERVER_URL
+KEY_FILE=""
+a2a_resolve_keyfile antigravity && KEY_FILE="$A2A_RESOLVED_KEYFILE"
+unset A2A_RESOLVED_KEYFILE
+CONNECT_T=$A2A_C_SESSION_CONNECT_TIMEOUT_S
+MAX_T=$A2A_C_MAX_TIME_S
 # Plain http URL characters only, and plain http only to a loopback host (a2a-lib.sh a2a_url_check,
 # S3-SEC m3); a missing lib leaves the function undefined, which refuses too.
 a2a_url_check "$SERVER_URL" || silent
 
 # The card: harness@machine, the grammar of server-api.md 5.1.
-card=${A2A_AGY_CARD:-}
+card=$A2A_C_CARD
 if [ -z "$card" ]; then
   machine=$(uname -n 2>/dev/null | cut -d. -f1 | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9\n-' '-' | head -c 32)
   card="antigravity@$machine"

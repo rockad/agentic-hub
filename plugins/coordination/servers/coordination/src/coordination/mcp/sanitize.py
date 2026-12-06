@@ -34,7 +34,7 @@ _ESCAPE = re.compile(
     r"|\x9d[^\x07\x9c\n]*(?:\x07|\x9c)?"  # 8-bit OSC
     r"|[\x90\x98\x9e\x9f][^\x9c\n]*\x9c?"  # 8-bit DCS, SOS, PM, APC
 )
-_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f‪-‮⁦-⁩]")
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
 
 
 def strip_controls(text: str) -> str:

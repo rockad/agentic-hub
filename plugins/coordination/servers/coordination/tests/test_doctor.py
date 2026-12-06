@@ -973,6 +973,40 @@ def test_claude_headers_helper_and_mcp_json_checks(world):
     assert res_nohh.code == 1
 
 
+@pytest.mark.parametrize(
+    ("mode", "level", "words"),
+    [
+        (0o755, "OK", ("present and executable", "mode 755")),
+        (0o775, "WARN", ("mode 775 is group-writable, not 0755", "usually the umask of the checkout", "harmless on a single-user machine", "chmod g-w ")),
+        (0o777, "WARN", ("mode 777 is not 0755",)),
+        (0o700, "WARN", ("mode 700 is not 0755",)),
+    ],
+)
+def test_the_helper_mode_is_ok_at_755_and_actionable_when_only_group_write_differs(world, mode, level, words):
+    script = copy_plugin(world.tmp)
+    helper = script.parent / "a2a-mcp-headers"
+    helper.chmod(mode)
+    res = run_copy(world, script, "--no-network")
+    res.expect(level, "bin/a2a-mcp-headers", *words)
+    assert res.code == 0
+    if level == "WARN":
+        res.expect_none("OK", "bin/a2a-mcp-headers present and executable")
+    if mode == 0o775:
+        res.expect("WARN", f"chmod g-w {helper}")
+        res.expect_none("WARN", "bin/a2a-mcp-headers", "mode 775 is not 0755")
+    if mode == 0o777:
+        # world-writable stays a plain warning, never the harmless group-write advice
+        res.expect_none("WARN", "harmless on a single-user machine")
+
+
+def test_an_unreadable_helper_mode_is_ok_with_a_note_not_a_warning(world):
+    script = copy_plugin(world.tmp)
+    fake_tool(world.tmp / "nostat", "stat", "exit 1\n")
+    res = run_copy(world, script, "--no-network", path=f"{world.tmp / 'nostat'}:{os.environ['PATH']}")
+    res.expect("OK", "bin/a2a-mcp-headers present and executable (mode could not be read)")
+    res.expect_none("WARN", "bin/a2a-mcp-headers")
+
+
 def test_a_key_file_named_by_the_environment_is_the_one_checked(world):
     other = world.tmp / "elsewhere-key"
     other.write_text(world.claude_key + "\n")

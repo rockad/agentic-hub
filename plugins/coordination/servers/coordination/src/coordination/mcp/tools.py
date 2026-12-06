@@ -48,6 +48,8 @@ from coordination.audit import AuditLog
 from coordination.auth.records import LOCAL_HARNESS, Principal
 from coordination.clock import Clock
 from coordination.config import Config
+from coordination.identity import IdentityError, IdentityService
+from coordination.identity.handles import AGY_PARENT_KEY
 from coordination.mcp import schema
 from coordination.mcp.cursor import MAX_CURSOR_CHARS, Cursor, CursorCodec, CursorError
 from coordination.mcp.frame import (
@@ -64,8 +66,6 @@ from coordination.mcp.frame import (
     render_text,
     task_to_dict,
 )
-from coordination.identity import IdentityError, IdentityService
-from coordination.identity.handles import AGY_PARENT_KEY
 from coordination.mcp.sessions import (
     AGY_CONVERSATION_KEY,
     AGY_ROOT_KEY,
@@ -75,10 +75,23 @@ from coordination.mcp.sessions import (
     is_agy_card,
     valid_session_id,
 )
-from coordination.service import Caller, CoordinationService, ListenerView, NoListeners, SentResult
+from coordination.service import (
+    Caller,
+    CoordinationService,
+    ListenerView,
+    NoListeners,
+    SentResult,
+)
 from coordination.service import coord as C
 from coordination.service.errors import ServiceError, TaskNotFound
-from coordination.service.types import CARD_RE, HANDLE_RE, MAX_CONTEXT_ID, MAX_PAGES, InboxItem, card_of
+from coordination.service.types import (
+    CARD_RE,
+    HANDLE_RE,
+    MAX_CONTEXT_ID,
+    MAX_PAGES,
+    InboxItem,
+    card_of,
+)
 from coordination.text_sanitize import sanitize_preview
 
 log = logging.getLogger("coordination.mcp")
@@ -102,6 +115,9 @@ STALE_CURSOR_TEXT = "The result changed since its first page. Call again without
 #: sizing a page before its digest is known).
 _CURSOR_FIELD = len(",\"nextCursor\":\"\"")
 _SAMPLE_DIGEST = "5f3a9c1e7b2d4086a1c3e5f7"
+#: The time (2100-01-01 UTC) the reserve sample is encoded at: far enough ahead that its expiry has as many digits as a
+#: real one (a real expiry is now plus the TTL; at `now=0` it had three digits, so the sample was a few bytes short).
+_SAMPLE_NOW = 4_102_444_800
 
 
 def _round_up(n: int, step: int = 64) -> int:
@@ -559,9 +575,9 @@ class McpTools:
         number = cursor.page if cursor else 1
         now = int(self._clock.now().timestamp())
         # The reserve must be the SAME on every call that pages this result, or the pages are cut in other places
-        # and page 2 repeats or skips text: it comes from a sample encoded at a fixed time (the token length moves
+        # and page 2 repeats or skips text: it comes from a sample encoded at a fixed far-future time (the token length moves
         # with the expiry through zlib) and is rounded up, so a few bytes of drift do not change it.
-        sample = self._cursors.encode(tool=tool, handle=handle, page=MAX_PAGES, digest=_SAMPLE_DIGEST, state=state, now=0)
+        sample = self._cursors.encode(tool=tool, handle=handle, page=MAX_PAGES, digest=_SAMPLE_DIGEST, state=state, now=_SAMPLE_NOW)
         reserve = _round_up(_CURSOR_FIELD + len(sample) + 64)
         for _ in range(3):
             paged = build_paged_frame(tasks, page=number, incoming=incoming, reserve=reserve, **extra)

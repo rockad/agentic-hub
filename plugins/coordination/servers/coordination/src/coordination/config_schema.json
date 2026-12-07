@@ -144,7 +144,6 @@
     {"env": "A2A_PROC_DIR", "default": "/proc", "purpose": "Hooks: where the owner's /proc/<pid>/status is read (a test seam)."}
   ],
   "per_job_env": [
-    {"env": "A2A_LISTEN_BACKGROUND", "purpose": "Exactly 1 lets a background Claude job run the listener (claude --bg --settings '{\"env\":{...}}')."},
     {"env": "A2A_OWNER_PID", "purpose": "Pid whose death ends a listener; default CLAUDE_PID, else the parent pid."}
   ],
   "test_env": ["A2A_TEST_*", "A2A_TCK_*"],

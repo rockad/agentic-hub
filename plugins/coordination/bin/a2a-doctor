@@ -388,6 +388,7 @@ if [ "$HAVE_JQ" = 1 ] && [ -r "$SCHEMA" ]; then
         case $dr_name in
           A2A_SETTINGS_FILE) warn "$(clean "$dr_name") is set in the environment: ignored; the settings file is gone, use config.json" ;;
           A2A_API_KEY) warn "$(clean "$dr_name") is set in the environment: ignored; the key is read from the key file, never the environment" ;;
+          A2A_LISTEN_BACKGROUND) warn "$(clean "$dr_name") is set in the environment: ignored; a background Claude session now listens without it (it needs a numeric CLAUDE_PID or A2A_OWNER_PID above 1)" ;;
           *) warn "$(clean "$dr_name") is set in the environment: ignored; it is not a source of any setting" ;;
         esac
         ;;
@@ -413,7 +414,6 @@ if [ -e "$dr_sfile" ] || [ -L "$dr_sfile" ]; then
         A2A_AGY_CARD) dr_new="A2A_AGY_CARD -> harnesses.antigravity.card" ;;
         A2A_KEY_FILE) dr_new="A2A_KEY_FILE -> harnesses.claude-code.key_file" ;;
         A2A_AGY_KEY_FILE) dr_new="A2A_AGY_KEY_FILE -> harnesses.antigravity.key_file" ;;
-        A2A_LISTEN_BACKGROUND) dr_new="A2A_LISTEN_BACKGROUND -> now an environment variable per job only" ;;
         *) continue ;;
       esac
       case "; $dr_smap;" in *"; $dr_new;"*) ;; *) dr_smap="${dr_smap:+$dr_smap; }$dr_new" ;; esac
@@ -425,14 +425,6 @@ if [ -e "$dr_sfile" ] || [ -L "$dr_sfile" ]; then
     warn "leftover settings file $(clean "$dr_sfile"): the hooks no longer read it; it holds no setting that maps to config.json. Delete it"
   fi
 fi
-
-# Decision Z24: the opt-in background listener. Only the exact value 1 counts (as in the hooks); the
-# value is never echoed, and the line is INFO whatever it says. It is a per-job environment variable only.
-case ${A2A_LISTEN_BACKGROUND:-} in
-  1) info "A2A_LISTEN_BACKGROUND=1: a background Claude session (CLAUDE_CODE_SESSION_ATTENDED=0) runs the listener and registers like an attended one, if its environment has a numeric CLAUDE_PID; it is set per job (claude --bg --settings '{\"env\":{\"A2A_LISTEN_BACKGROUND\":\"1\"}}'), there is no file source" ;;
-  '') info "A2A_LISTEN_BACKGROUND is not set: a background Claude session is not woken (the default). To let one run the listener, set A2A_LISTEN_BACKGROUND=1 in that job's environment (a per-job variable, not a config.json key), then restart it" ;;
-  *) info "A2A_LISTEN_BACKGROUND is set but is not exactly 1, so it is off: a background Claude session is not woken. Use the value 1 in the job's environment" ;;
-esac
 
 # ---- 4. per-harness checks (table-driven from a2a-lib.sh) -------------------------------------
 

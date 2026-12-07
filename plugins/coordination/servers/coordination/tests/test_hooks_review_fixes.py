@@ -375,19 +375,20 @@ def test_six_listeners_failing_together_give_one_notice(listen, stub, hook_env):
 # ============================== 8. a2a-register and attended=0 =======================================
 
 
-@pytest.mark.parametrize("mode", ["start", "end"])
-def test_register_does_nothing_when_the_session_is_unattended(register, stub, hook_env, mode):
+def test_register_treats_an_unattended_session_like_an_attended_one(register, stub, hook_env):
+    """Decision Z39 (reverses Z21 item 4): CLAUDE_CODE_SESSION_ATTENDED=0 no longer ends `start` and `end` early."""
     stub.script("/sessions", session_reply())
     stub.script("/sessions/end", Reply(200, "{}"))
     env = hook_env(stub.url, CLAUDE_CODE_SESSION_ATTENDED="0")
-    r = run_script(register, [mode], stdin=hook_json("SessionStart", session_title="agents-52"), env=env)
-    assert r.returncode == 0 and r.stdout == "" and r.stderr == ""
-    assert stub.requests() == []
-    assert not hook_env.state.exists(), "no file or directory is made either"
+    start = run_script(register, ["start"], stdin=hook_json("SessionStart", session_title="agents-52"), env=env)
+    assert start.returncode == 0 and start.stderr == "" and "Your session handle is" in start.stdout
+    end = run_script(register, ["end"], stdin=hook_json("SessionEnd"), env=env)
+    assert (end.returncode, end.stdout, end.stderr) == (0, "", "")
+    assert len(stub.requests("/sessions")) == 1 and len(stub.requests("/sessions/end")) == 1
 
 
 @pytest.mark.parametrize("mode", ["start", "end"])
-def test_attended_0_is_checked_before_the_key_file_is_read(register, stub, hook_env, mode):
+def test_an_unattended_session_with_a_missing_key_file_still_exits_quietly(register, stub, hook_env, mode):
     env = hook_env(stub.url, CLAUDE_CODE_SESSION_ATTENDED="0", harness={"key_file": "/nonexistent/key"})
     r = run_script(register, [mode], stdin=hook_json("SessionStart"), env=env)
     assert r.returncode == 0 and r.stdout == "" and r.stderr == "" and stub.requests() == []

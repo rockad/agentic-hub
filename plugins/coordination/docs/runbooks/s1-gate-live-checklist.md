@@ -400,7 +400,7 @@ Status: `open`.
 
 These are live checks the field test did not settle. None is a hard gate item by the plan's text; the user decides at sign-off whether each must pass first. Labels are as in section 1.
 
-- **L8, a background job with `A2A_LISTEN_BACKGROUND=1`** (decision Z24 and Z28; USER). Does one background job have `CLAUDE_PID` and inherit the variable?
+- **L8, a background job with `A2A_LISTEN_BACKGROUND=1`** (decision Z24 and Z28; USER). **Z39 (2026-12-08, plugin 0.3.1): the opt-in is gone, so on 0.3.1 start a plain `claude --bg` job and expect `start` with `owner=<pid>` and no `background session:` line [unverified until run]; the text below is the 0.2.x procedure.** Does one background job have `CLAUDE_PID` and inherit the variable?
   1. `claude --bg --settings '{"env":{"A2A_LISTEN_BACKGROUND":"1"}}' "Reply ready and stop."` (the variable in that one job's settings: a variable set in the launching shell does not reach a background job's hooks, verified 2026-11-29).
   2. Read `~/.local/state/a2a-coord/listen.log`. A line `background session: A2A_LISTEN_BACKGROUND=1 ...` followed by `start event=SessionStart` and `round=1 http=...` means the job has a numeric owner pid and inherited the variable. A line `no numeric CLAUDE_PID or A2A_OWNER_PID` means the opt-in does nothing there.
   3. From another session `a2a_send` to its handle: it must wake within 10 seconds, and after the reply a new `start event=Stop` line must appear. End the job: the line `owner ... gone` appears and the session is `ended`.

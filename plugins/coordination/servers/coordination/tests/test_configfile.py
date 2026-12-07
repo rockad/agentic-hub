@@ -175,7 +175,8 @@ def test_ignored_env_names_the_key_each_old_variable_maps_to():
         "PATH": "/bin",
     }
     got = dict(cf.ignored_env(env))
-    assert set(got) == {"A2A_SESSION_IDLE_TTL_H", "A2A_SERVER_URL", "A2A_SETTINGS_FILE", "A2A_UNKNOWN_THING"}
+    assert set(got) == {"A2A_SESSION_IDLE_TTL_H", "A2A_SERVER_URL", "A2A_SETTINGS_FILE", "A2A_UNKNOWN_THING", "A2A_LISTEN_BACKGROUND"}
+    assert "numeric CLAUDE_PID" in got["A2A_LISTEN_BACKGROUND"]  # Z39: retired, a background session listens without it
     assert "server.session_idle_ttl_h" in got["A2A_SESSION_IDLE_TTL_H"]
     assert "client.server_url" in got["A2A_SERVER_URL"]
 

@@ -13,7 +13,7 @@
 # no bridge and no fallback: the hooks read no tunable from the environment (the two env-override keys of
 # the schema, server.log_level and client.a2a_route, are the server's and a reserved one with no consumer).
 # Only the bootstrap, per-job and test variables are read: A2A_CONFIG_FILE, A2A_STATE_DIR, A2A_PROC_DIR,
-# A2A_LISTEN_BACKGROUND, A2A_OWNER_PID, A2A_TEST_*. Any other A2A_* variable is ignored (the doctor lists it).
+# A2A_OWNER_PID, A2A_TEST_*. Any other A2A_* variable is ignored (the doctor lists it), A2A_LISTEN_BACKGROUND included.
 #
 # a2a_load_config <harness> [<plugin bin dir>]
 #   Runs ONE jq call over (config file, schema file, harness name): the jq program below validates the

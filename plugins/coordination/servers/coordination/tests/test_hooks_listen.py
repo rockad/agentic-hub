@@ -390,7 +390,7 @@ def test_no_answer_at_all_backs_off_and_keeps_listening_until_terminated(listen,
 
 def guard_cases():
     return [
-        ("attended-0", stop_input(), {"CLAUDE_CODE_SESSION_ATTENDED": "0"}),
+        ("attended-0-no-owner-pid", stop_input(), {"CLAUDE_CODE_SESSION_ATTENDED": "0"}),  # Z39: the owner-pid rule, not an attended guard
         ("compact", hook_json("SessionStart", source="compact"), {}),
         ("source-missing", hook_json("SessionStart"), {}),
         ("source-other", hook_json("SessionStart", source="other"), {}),
@@ -418,7 +418,7 @@ def test_guards_exit_0_at_once_with_no_request_and_no_output(listen, stub, hook_
     no_request(stub)
 
 
-def test_attended_0_is_checked_before_anything_else_even_with_a_bad_key_file(listen, stub, hook_env):
+def test_a_background_session_without_an_owner_pid_exits_before_the_key_file_is_read(listen, stub, hook_env):
     r = run_script(listen, stdin=stop_input(), env=hook_env(stub.url, CLAUDE_CODE_SESSION_ATTENDED="0", harness={"key_file": "/nonexistent/key"}))
     assert r.returncode == 0 and r.stderr == ""
 
@@ -509,7 +509,7 @@ def test_every_log_line_carries_the_session_tag_and_never_the_whole_id(listen, s
 @pytest.mark.parametrize(
     "stdin,extra,tag",
     [
-        (stop_input(), {"CLAUDE_CODE_SESSION_ATTENDED": "0"}, "sid=3f2a9c1d"),  # the background-session guard
+        (stop_input(), {"CLAUDE_CODE_SESSION_ATTENDED": "0"}, "sid=3f2a9c1d"),  # the background session without an owner pid (Z39)
         (hook_json("Stop", sid="abc"), {"CLAUDE_CODE_SESSION_ATTENDED": "0"}, "sid=abc"),  # shorter than 8
         (hook_json("Stop", sid="bad id!"), {}, "sid=-"),  # not a usable id: no part of it is logged
         ('{"hook_event_name": "Stop"}', {}, "sid=-"),

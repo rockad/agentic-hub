@@ -1,7 +1,7 @@
 """WS-C: what the environment can and cannot do to a hook (docs/specs/config.md section 4).
 
 The only variables a hook reads are the bootstrap ones (`A2A_CONFIG_FILE`, `A2A_STATE_DIR`, `A2A_PROC_DIR`), the
-two per-job ones (`A2A_LISTEN_BACKGROUND`, exactly `1`, and `A2A_OWNER_PID`) and the test seams. Every other
+per-job one (`A2A_OWNER_PID`; `A2A_LISTEN_BACKGROUND` is ignored since Z39) and the test seams. Every other
 `A2A_*` variable is ignored, and the doctor lists it with the config.json key it maps to. These tests run the hooks
 with a decoy server in the old variables and require:
 
@@ -169,15 +169,16 @@ def test_an_old_lifetime_variable_does_not_expire_the_agy_listener(name, stub, w
     assert "max=0s" in log and "safety=604800s" in log, log
 
 
-# ---- the two per-job variables, still honoured ---------------------------------------------------
+# ---- the per-job variable A2A_OWNER_PID is still honoured (A2A_LISTEN_BACKGROUND is not, Z39) ---------------------------------------------------
 
 BG = {"CLAUDE_CODE_SESSION_ATTENDED": "0"}
 
 
-def test_a2a_listen_background_1_still_lets_a_background_session_register_and_listen(stub, world):
+def test_a_background_session_with_an_owner_pid_registers_and_listens_without_a_variable(stub, world):
+    """Decision Z39: no A2A_LISTEN_BACKGROUND is needed (nor read); the owner pid is."""
     script_all(stub)
     reg, lis = NET[0], NET[3]
-    owner = {"A2A_LISTEN_BACKGROUND": "1", "A2A_OWNER_PID": str(os.getpid())}
+    owner = {"A2A_OWNER_PID": str(os.getpid())}
     start = go(reg, env_of(reg, world, stub.url, **BG, **owner))
     assert hh.HANDLE in start.stdout
     wake = go(lis, env_of(lis, world, stub.url, **BG, **owner))
@@ -185,13 +186,13 @@ def test_a2a_listen_background_1_still_lets_a_background_session_register_and_li
     assert stub.requests("/sessions") and stub.requests("/wake/listen")
 
 
-@pytest.mark.parametrize("value", ["0", "true", "yes", "11", " 1", ""], ids=lambda v: repr(v))
-def test_only_exactly_1_lifts_the_background_guard(value, stub, world):
+@pytest.mark.parametrize("value", ["0", "1", "true", ""], ids=lambda v: repr(v))
+def test_a2a_listen_background_has_no_effect_any_more(value, stub, world):
     script_all(stub)
     for net in (NET[0], NET[3]):
         res = go(net, env_of(net, world, stub.url, **BG, A2A_LISTEN_BACKGROUND=value, A2A_OWNER_PID=str(os.getpid())))
-        assert res.returncode == 0 and res.stdout == "" and res.stderr == ""
-    assert stub.requests() == []
+        assert res.returncode in (0, 2)
+    assert stub.requests("/sessions") and stub.requests("/wake/listen")
 
 
 def test_a2a_owner_pid_is_still_the_pid_whose_death_ends_a_background_listener(stub, world):
@@ -200,7 +201,7 @@ def test_a2a_owner_pid_is_still_the_pid_whose_death_ends_a_background_listener(s
     gone.kill()
     gone.wait()
     lis = NET[3]
-    res = go(lis, env_of(lis, world, stub.url, **BG, A2A_LISTEN_BACKGROUND="1", A2A_OWNER_PID=str(gone.pid)))
+    res = go(lis, env_of(lis, world, stub.url, **BG, A2A_OWNER_PID=str(gone.pid)))
     assert (res.returncode, res.stdout, res.stderr) == (0, "", "")
     assert stub.requests("/wake/listen") == [], "a gone owner ends the listener before any request"
 
@@ -209,7 +210,7 @@ def test_a_background_listener_needs_a_numeric_owner_pid_above_1(stub, world):
     script_all(stub)
     lis = NET[3]
     for pid in ("", "abc", "1", "0"):
-        res = go(lis, env_of(lis, world, stub.url, **BG, A2A_LISTEN_BACKGROUND="1", A2A_OWNER_PID=pid))
+        res = go(lis, env_of(lis, world, stub.url, **BG, A2A_OWNER_PID=pid))
         assert (res.returncode, res.stdout, res.stderr) == (0, "", ""), pid
     assert stub.requests() == []
 

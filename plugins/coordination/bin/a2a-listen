@@ -39,14 +39,12 @@
 # The only environment variables read, none of them a tunable:
 #   A2A_CONFIG_FILE     path of config.json (bootstrap)
 #   A2A_STATE_DIR       marker files and listen.log; default ${XDG_STATE_HOME:-~/.local/state}/a2a-coord
-#   A2A_LISTEN_BACKGROUND  exactly 1 lets a background session (CLAUDE_CODE_SESSION_ATTENDED=0) run
-#                       the listener (decision Z24); any other value keeps the guard. Per job: set it
-#                       in the job's environment, there is no file source. A background session also
-#                       needs a numeric CLAUDE_PID (or A2A_OWNER_PID) above 1, else the listener does
-#                       not start (a background listener without a real owner pid would outlive its job)
 #   A2A_OWNER_PID       pid whose death ends the listener; default $CLAUDE_PID, else the parent pid
 #   A2A_PROC_DIR        where the owner's /proc/<pid>/status is read; default /proc (a test seam)
-# Any other A2A_* variable is ignored (bin/a2a-doctor lists it with the config.json key it maps to).
+# Any other A2A_* variable is ignored (bin/a2a-doctor lists it with the config.json key it maps to), including
+# A2A_LISTEN_BACKGROUND (decision Z39: attended and background sessions take the same path; a background
+# session, CLAUDE_CODE_SESSION_ATTENDED=0, needs a numeric CLAUDE_PID or A2A_OWNER_PID above 1, else the
+# listener logs one line and exits 0, so no listener outlives its job).
 #
 # Exits 0 on every failure of its own (no key, no state directory, bad input). Only the two cases
 # above exit 2: each sets INTENDED2=1 just before its `exit 2`, and the EXIT trap turns any other
@@ -150,23 +148,16 @@ esac
 
 # ---- guards ------------------------------------------------------------------------------------
 
-# Decision Z24: the exact value A2A_LISTEN_BACKGROUND=1 (a per-job environment variable) lets a
-# background session run the listener; any other value, or none, keeps the guard.
+# Decision Z39 (reverses Z21 item 4 and Z24): attended and background sessions take the same path.
+# A background session (CLAUDE_CODE_SESSION_ATTENDED=0) needs a real owner pid: without CLAUDE_PID (or
+# A2A_OWNER_PID) the owner falls back to the hook's sh parent, which outlives a killed `claude`, so the
+# owner watch would never fire and the listener would run for ever. No owner pid, no listener.
+# The same choice as the owner section below: A2A_OWNER_PID when it is digits, else CLAUDE_PID.
 if [ "${CLAUDE_CODE_SESSION_ATTENDED:-}" = "0" ]; then
-  if [ "${A2A_LISTEN_BACKGROUND:-}" = "1" ]; then
-    # A background listener needs a real owner pid: without CLAUDE_PID (or A2A_OWNER_PID) the owner
-    # falls back to the hook's sh parent, which outlives a killed `claude`, so the owner watch would
-    # never fire and the listener would run for ever. No owner pid, no listener.
-    # The same choice as the owner section below: A2A_OWNER_PID when it is digits, else CLAUDE_PID.
-    case ${A2A_OWNER_PID:-} in ''|*[!0-9]*) bg_owner=${CLAUDE_PID:-} ;; *) bg_owner=$A2A_OWNER_PID ;; esac
-    case $bg_owner in ''|*[!0-9]*) bg_owner='' ;; esac
-    if [ -z "$bg_owner" ] || ! [ "$bg_owner" -gt 1 ] 2>/dev/null; then
-      log "guard: A2A_LISTEN_BACKGROUND=1 but no numeric CLAUDE_PID or A2A_OWNER_PID in a background session, exit 0"
-      exit 0
-    fi
-    log "background session: A2A_LISTEN_BACKGROUND=1, the attended guard does not apply"
-  else
-    log "guard: CLAUDE_CODE_SESSION_ATTENDED=0 (a non-interactive or background session), exit 0"
+  case ${A2A_OWNER_PID:-} in ''|*[!0-9]*) bg_owner=${CLAUDE_PID:-} ;; *) bg_owner=$A2A_OWNER_PID ;; esac
+  case $bg_owner in ''|*[!0-9]*) bg_owner='' ;; esac
+  if [ -z "$bg_owner" ] || ! [ "$bg_owner" -gt 1 ] 2>/dev/null; then
+    log "guard: no numeric CLAUDE_PID or A2A_OWNER_PID above 1 in a background session (CLAUDE_CODE_SESSION_ATTENDED=0), exit 0"
     exit 0
   fi
 fi

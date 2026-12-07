@@ -638,7 +638,7 @@ AW: agy idle wake (3.9)
 
 ### 4.8 AGY-CHECK (after agy quota resets)
 
-Anything that seemed off with agy is noted here and checked once agy has quota again. Every item that needs the user at the keyboard is the user's, and the PM and the Claude sessions never start, install or control agy. From 2026-12-06, on the user's explicit instruction, the other items are sent to a live agy session by the PM as a2a tasks (see below). Labels: verified, reported, unverified.
+Anything that seemed off with agy is noted here and checked once agy has quota again. Every item that needs the user at the keyboard is the user's, and the PM and the Claude sessions never start, install or control agy. From 2026-12-06, on the user's explicit instruction, the other items are sent to a live agy session by the PM as a2a tasks (see below). The rule that the PM never starts agy covers sessions only: the PM may run the static `agy plugin validate --strict`, which starts no session (the user approved on 2026-12-07: "run agy check, even in tmux if necessary" and "you can run agy plugin install when necessary for this work"). Labels: verified, reported, unverified.
 
 From 2026-12-06 agy is the executor of these checks, and the PM hands them over as an a2a task (decision of that date, section 1). This list stays the item list; how the PM hands items over and what agy answers with is in [`../runbooks/agy-handover.md`](../runbooks/agy-handover.md). The user starts and installs agy; the PM only sends tasks over a2a and never starts, installs or controls agy otherwise. The items that need the user at the keyboard (arming the listener, which is a request typed in the agy conversation, and the typed `review` phrases) stay the user's.
 

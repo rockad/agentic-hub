@@ -14,7 +14,7 @@
 #   - a tree without any key is OK
 #
 # Requires: bash, rg. Exits non-zero when any case fails.
-# shellcheck disable=SC2015  # `test && ok || bad`: ok never fails
+# shellcheck disable=SC2015,SC2016  # `test && ok || bad`: ok never fails; SC2016: the planted lines hold literal backticks
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -105,6 +105,25 @@ printf '%s\n' "example.txt:$planted" > "$d/scripts/public-leaks-allow.txt"
 run "$d"
 [ "$RC" = 1 ] && ok "allowlist entry does not excuse a key" || bad "allowlist: expected exit 1, got $RC"
 never_echoes "$SECRET43" && ok "allowlisted plant never echoed" || bad "allowlisted plant echoed"
+
+# 3b. Full conversation ids in the markdown form and in the listener log form fail; shortened and
+#     synthetic ids pass. The id is joined at run time from groups.
+CONV="b675af1a-a9f0-417a-9052-$(printf 'f4bdbd%s' 'e86abf')"
+for form in "- **Parent conversation ID:** \`$CONV\`" "2026-12-06T20:12:03Z pid=1 conv=$CONV start"; do
+  d="$(tree conv)"
+  printf '%s\n' "$form" > "$d/note.md"
+  run "$d"
+  [ "$RC" = 1 ] && ok "conversation id form fails: ${form%%"$CONV"*}" || bad "conversation id form: expected exit 1 for ${form%%"$CONV"*}, got $RC"
+done
+d="$(tree conv-ok)"
+{
+  echo '- **Parent conversation ID:** `b675af1a-…`'
+  echo '2026-12-06T20:12:03Z pid=1 conv=b675af1a-… start'
+  echo '- **Parent conversation ID:** `00000000-0000-4000-8000-000000000001`'
+  echo '2026-12-06T20:12:03Z pid=1 conv=00000000-0000-4000-8000-000000000001 start'
+} > "$d/note.md"
+run "$d"
+[ "$RC" = 0 ] && ok "shortened and synthetic conversation ids pass" || { bad "shortened ids: expected exit 0, got $RC"; printf '    %s\n' "$OUT"; }
 
 # 4. A clean tree is OK and the guard still catches the old rules.
 d="$(tree clean)"

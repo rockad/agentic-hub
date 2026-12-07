@@ -112,10 +112,12 @@ scan "real home path; use ~/ or /home/user" skip_placeholder_home \
 scan "real conversation id; use 00000000-0000-4000-8000-... style ids" skip_synthetic_uuid \
   -e "brain/$UUID"
 
-# 3. Full conversation ids: `--conversation <uuid>`, `conversation_id: <uuid>`, `conversationId="<uuid>"`.
+# 3. Full conversation ids: `--conversation <uuid>`, `conversation_id: <uuid>`, `conversationId="<uuid>"`,
+#    the markdown form `**Conversation ID:** `<uuid>``, and the listener log form `conv=<uuid>`.
 scan "real conversation id; use 00000000-0000-4000-8000-... style ids" skip_synthetic_uuid \
   -i -e "--conversation[ =]+$UUID" \
-  -e "conversation[ _-]?id[\"'\`]?[ \t]*[:=]?[ \t]*[\"'\`]?$UUID"
+  -e "conversation[ _-]?id[^0-9A-Za-z]{0,8}$UUID" \
+  -e "\\bconv=$UUID"
 
 # 4. Owner's plan tier.
 scan "plan tier; say 'Google AI subscription' or 'Claude subscription' instead" "" \

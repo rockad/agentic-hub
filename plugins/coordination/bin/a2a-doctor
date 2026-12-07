@@ -545,7 +545,7 @@ DREFF
   dr_p=$(clean "$dr_kfile")
   case $dr_src in
     none)
-      fail "$dr_hid canonical key file $(clean "$dr_canfile") is missing. Create it yourself (the doctor never does): mkdir -p -m 700 ~/.config/a2a-coord/keys, then a mode-0600 file whose first line is the API key issued by a2a-coord key create --scope local-harness --agent ${dr_cprefix}<machine> --expires 90d"
+      fail "$dr_hid canonical key file $(clean "$dr_canfile") is missing. Create it yourself (the doctor never does): mkdir -p -m 700 ~/.config/a2a-coord/keys, then a mode-0600 file whose first line is the API key issued by a2a-coord key create --scope local-harness --agent ${dr_cprefix}<machine> --expires 90d (or point harnesses.$dr_hid.key_file in config.json at another file)"
       ;;
     fallback)
       warn "$dr_hid canonical key file $(clean "$dr_canfile") is missing; using one-release fallback $dr_p. Migrate before the next release:"

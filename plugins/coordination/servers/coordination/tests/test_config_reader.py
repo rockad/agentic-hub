@@ -39,6 +39,8 @@ import agy_hook_helpers as agy
 import hook_helpers as hh
 import pytest
 
+from coordination import configfile
+
 pytestmark = pytest.mark.hooks
 from conftest import PLUGIN_DIR
 from hook_config import (
@@ -162,7 +164,8 @@ def sub(base: Path, name: str) -> Path:
 
 
 def _schema() -> dict[str, Any]:
-    return json.loads(SCHEMA.read_text())
+    # the packaged schema, so that collection also works in the image build, which has no plugin tree
+    return dict(configfile.schema().raw)
 
 
 def fmt(value: Any) -> str:

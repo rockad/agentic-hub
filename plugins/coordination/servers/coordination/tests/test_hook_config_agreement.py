@@ -30,11 +30,11 @@ from pathlib import Path
 
 import pytest
 from conftest import PLUGIN_DIR
-from hook_config import write_raw
+from hook_config import needs_plugin_tree, write_raw
 
 from coordination import configfile as cf
 
-pytestmark = pytest.mark.hooks
+pytestmark = [pytest.mark.hooks, needs_plugin_tree]
 
 BIN = PLUGIN_DIR / "bin"
 LIB = BIN / "a2a-lib.sh"
@@ -67,7 +67,7 @@ CORPUS: list[tuple[str, str, bool]] = [
     ("loopback-url-with-port", client(server_url="http://127.0.0.1:8120"), True),
     ("ipv6-loopback-url", client(server_url="http://[::1]:8120"), True),
     ("url-with-trailing-slash", client(server_url="http://localhost:8120/"), True),
-    ("card-and-key-file", harness("claude-code", card="claude-code@box", key_file="/home/u/.config/a2a-coord/keys/claude.key"), True),
+    ("card-and-key-file", harness("claude-code", card="claude-code@box", key_file="/home/user/.config/a2a-coord/keys/claude.key"), True),
     ("both-harnesses", doc(harnesses={"claude-code": {"card": "claude-code@box"}, "antigravity": {"card": "antigravity@box"}}), True),
     ("float-timeout", client(pending_connect_timeout_s=0.5, pending_max_time_s=1.5), True),
     ("whole-number-as-float", client(listen_round_s=900.0), True),

@@ -6,12 +6,13 @@ import re
 
 import pytest
 from conftest import PLUGIN_DIR
+from hook_config import needs_plugin_tree
 
 from coordination import config_docs
 from coordination import configfile as cf
 
 SPEC = PLUGIN_DIR / "docs" / "specs" / "config.md"
-pytestmark = pytest.mark.hooks
+pytestmark = [pytest.mark.hooks, needs_plugin_tree]
 
 
 def block(text: str, name: str) -> str:

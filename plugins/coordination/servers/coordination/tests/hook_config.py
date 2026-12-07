@@ -30,6 +30,9 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+import pytest
+from conftest import PLUGIN_DIR
+
 from coordination import configfile as cf
 
 #: The path of config.json under a HOME (docs/specs/config.md section 1).
@@ -165,3 +168,11 @@ def path_without(directory: Path, *names: str) -> str:
             link.symlink_to(full)
     assert not any((directory / n).exists() for n in names)
     return str(directory)
+
+
+#: The image build runs the suite with only src/ and tests/: a module that reads bin/, docs/ or the
+#: schema through the plugin tree skips as a whole there (and runs everywhere the repository is).
+needs_plugin_tree = pytest.mark.skipif(
+    not (PLUGIN_DIR / "bin" / "a2a-lib.sh").is_file(),
+    reason="the plugin tree is not in this tree: the image build runs the suite with only src/ and tests/",
+)

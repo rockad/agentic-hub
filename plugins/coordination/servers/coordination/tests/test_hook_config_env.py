@@ -29,12 +29,12 @@ import agy_hook_helpers as agy
 import hook_helpers as hh
 import pytest
 from conftest import PLUGIN_DIR
-from hook_config import write_config
+from hook_config import needs_plugin_tree, write_config
 from hook_helpers import Reply, hook_json, listen_reply, session_reply, stub  # noqa: F401  (fixture)
 
 from coordination import configfile as cf
 
-pytestmark = pytest.mark.hooks
+pytestmark = [pytest.mark.hooks, needs_plugin_tree]
 
 BIN = PLUGIN_DIR / "bin"
 LIB = BIN / "a2a-lib.sh"

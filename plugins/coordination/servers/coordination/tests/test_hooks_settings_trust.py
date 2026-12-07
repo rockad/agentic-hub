@@ -184,7 +184,7 @@ def curl_urls(log: Path) -> list[str]:
 
 def claude_env(tmp: Path, key_file: Path, fakebin: Path) -> dict[str, str]:
     """No A2A_CONFIG_FILE and no URL anywhere in the environment: the file is at the DEFAULT path under HOME
-    (`tmp/home/.config/a2a-coord/config/config.json`) and is written by the test."""
+    (`.config/a2a-coord/config/config.json` under the temporary home) and is written by the test."""
     return {
         "PATH": hh.path_with(fakebin),
         "HOME": str(tmp / "home"),

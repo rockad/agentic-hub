@@ -24,9 +24,9 @@ import subprocess
 
 import pytest
 from conftest import PLUGIN_DIR
-from hook_config import CONSTANT_LINE, write_raw
+from hook_config import CONSTANT_LINE, needs_plugin_tree, write_raw
 
-pytestmark = pytest.mark.hooks
+pytestmark = [pytest.mark.hooks, needs_plugin_tree]
 
 BIN = PLUGIN_DIR / "bin"
 LIB = BIN / "a2a-lib.sh"

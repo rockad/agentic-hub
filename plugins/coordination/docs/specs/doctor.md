@@ -58,7 +58,7 @@ The server URL (`client.server_url`, as claude-code sees it) is checked once, as
 | `../skills/a2a-wake/SKILL.md` exists (AW4, Z23: the skill that arms the opt-in agy idle wake) | `OK`, else `WARN` (a missing skill does not break the hooks) |
 | version from `../plugin.json` (`jq` when present, else `sed`) | `INFO plugin version X`, else `WARN` |
 
-[verified: `test_all_scripts_are_found_and_the_version_is_printed`, `test_a_missing_script_is_a_fail`, `test_a_script_that_is_not_executable_is_a_fail`, `test_the_version_is_read_with_and_without_jq`, `test_an_unreadable_plugin_json_is_a_warning` for the rows that did not change.] **[unverified]** the `jq` row and the `bin/` mode row: no test yet (WS-C test rewrite pending); both ran by hand on 2026-12-07 (jq hidden from PATH gives the `FAIL`; the shipped files are 0755 and `a2a-lib.sh` 0644, which gives the `OK`).
+[verified: `test_all_scripts_are_found_and_the_version_is_printed`, `test_a_missing_script_is_a_fail`, `test_a_script_that_is_not_executable_is_a_fail`, `test_the_version_is_read_with_and_without_jq`, `test_an_unreadable_plugin_json_is_a_warning` for the rows that did not change.] **[unverified]** the `jq` row and the `bin/` mode row are pinned by `tests/test_doctor.py::test_without_jq_the_doctor_fails_with_the_jq_text_and_prints_no_config_content` and `::test_a_group_writable_script_is_a_warning_with_its_fix_and_the_clean_tree_is_ok` (passed in the hooks half of the 2026-12-07 run).
 
 ### 4.3 Config file (`config.json`)
 
@@ -142,7 +142,7 @@ The pattern is the brief's `^a2ak_[A-Za-z0-9._~+/=-]*$` with at least one charac
 | `claude/mcp.json` does not declare a `headersHelper` ending in `bin/a2a-mcp-headers` (`jq`, else a text match) | `FAIL`; otherwise `OK` |
 | `bin/a2a-mcp-headers` missing or not executable | `FAIL`; otherwise `OK bin/a2a-mcp-headers present and executable` |
 
-The mode of `bin/a2a-mcp-headers` is no longer compared with 0755 here: every script of `bin/` is checked for a group or other write bit in section 4.2 (the old 755 and 775 rows are gone). The key and directory checks have their own stricter rules (a group or other bit on a key file is a `FAIL`). The old row that warned when `A2A_KEY_FILE` in the shell differed from the settings file is gone with the variable: the key file path is `harnesses.claude-code.key_file` of config.json, which `bin/a2a-mcp-headers` reads too. **[unverified]** as tests: the rows that changed have no test yet (WS-C test rewrite pending).
+The mode of `bin/a2a-mcp-headers` is no longer compared with 0755 here: every script of `bin/` is checked for a group or other write bit in section 4.2 (the old 755 and 775 rows are gone). The key and directory checks have their own stricter rules (a group or other bit on a key file is a `FAIL`). The old row that warned when `A2A_KEY_FILE` in the shell differed from the settings file is gone with the variable: the key file path is `harnesses.claude-code.key_file` of config.json, which `bin/a2a-mcp-headers` reads too. [verified: `tests/test_doctor.py` (the ignored-variable, leftover-settings, jq-missing and group-writable-script tests) and `tests/test_hook_config_failures.py`, hooks half of the 2026-12-07 run.]
 
 ### 4.5 Antigravity (agy)
 

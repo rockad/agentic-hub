@@ -59,11 +59,11 @@
 # shellcheck disable=SC2034 # read by the scripts that source this library
 A2A_CFG_HOOK_LINE='[a2a] config.json is missing or invalid: run bin/a2a-doctor'
 
-# The jq program of a2a_jq_config. Inputs: the config document, then the schema; arguments $mode and $h.
+# The jq program of a2a_jq_config. Inputs: $cfgs (--slurpfile of the config: exactly one JSON document) and $schs (the schema); arguments $mode and $h.
 # Exit status: 3 invalid document, 5 unknown harness.
 # shellcheck disable=SC2016 # a jq program: the dollar signs are jq variables
 A2A_JQ_PROG='
-input as $cfg | input as $sch |
+if ($cfgs | length) != 1 then ("not one JSON document" | halt_error(3)) else . end | $cfgs[0] as $cfg | $schs[0] as $sch |
 def show($v): (if ($v | type) == "string" then "\u0027" + $v + "\u0027" else ($v | tojson) end) as $t | if ($t | length) <= 60 then $t else $t[0:57] + "..." end;
 def numtext($n): if $n == ($n | floor) then ($n | floor | tostring) else ($n | tostring) end;
 def kfind($x): ($sch.keys | map(select(.key == $x)) | first);
@@ -183,7 +183,7 @@ a2a_config_path() {
 }
 
 a2a_jq_config() {
-  jq -rn --arg mode "$1" --arg h "$2" "$A2A_JQ_PROG" "$3" "$4"
+  jq -rn --arg mode "$1" --arg h "$2" --slurpfile cfgs "$3" --slurpfile schs "$4" "$A2A_JQ_PROG"
 }
 
 # The constant texts of A2A_CFG_NOTE: one per reason, never a path or a value. a2a_cfg_fail <reason> sets A2A_CFG_NOTE and A2A_CFG_LOG and returns 1.

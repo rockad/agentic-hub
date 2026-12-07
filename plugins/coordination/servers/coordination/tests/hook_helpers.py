@@ -79,7 +79,7 @@ def base_env(
     with the antigravity block, card `antigravity@box`). Every tunable is a key of a fresh config.json (WS-C): the server
     URL, the card and the key file of `claude-code`, plus `client` (keys of the `client` section) and
     `harness` (more keys of `harnesses.claude-code`). `extra` is environment only (PATH, A2A_STATE_DIR,
-    CLAUDE_*, A2A_OWNER_PID, A2A_LISTEN_BACKGROUND ...); the file is named by `A2A_CONFIG_FILE`."""
+    CLAUDE_*, A2A_OWNER_PID ...; A2A_LISTEN_BACKGROUND is not read since Z39); the file is named by `A2A_CONFIG_FILE`."""
     (tmp / "home").mkdir(exist_ok=True)
     body: dict[str, object] = {"card": CARD if harness_name == "claude-code" else "antigravity@box"}
     if key_file is not None:

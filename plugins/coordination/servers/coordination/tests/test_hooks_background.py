@@ -139,6 +139,22 @@ def test_an_explicit_a2a_owner_pid_also_satisfies_the_background_owner_rule(list
     assert r.returncode == 2 and r.stderr == WAKE.format(n=3)
 
 
+def test_a_non_numeric_a2a_owner_pid_falls_back_to_claude_pid_and_the_session_listens(listen, stub, hook_env):
+    stub.script("/wake/listen", listen_reply(200, "3"))
+    r = run_script(listen, stdin=stop(), env=hook_env(stub.url, A2A_OWNER_PID="abc", **BG_OWNER))
+    assert r.returncode == 2 and r.stderr == WAKE.format(n=3)
+
+
+@pytest.mark.parametrize("pid", ["0", "1"])
+def test_a_numeric_a2a_owner_pid_at_or_below_1_is_refused_even_with_a_valid_claude_pid(listen, stub, hook_env, pid):
+    """A numeric A2A_OWNER_PID wins over CLAUDE_PID (section 4), so 0 or 1 leaves no real owner: no listener and
+    the one log line. Falling back to CLAUDE_PID here would pass the guard but watch the hook's parent."""
+    stub.script("/wake/listen", listen_reply(200, "3"))
+    r = run_script(listen, stdin=stop(), env=hook_env(stub.url, A2A_OWNER_PID=pid, **BG_OWNER))
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+    assert stub.requests() == [] and NO_OWNER_LINE in log_text(hook_env)
+
+
 def test_the_owner_rule_does_not_touch_an_attended_session(listen, stub, hook_env):
     """Attended sessions keep the PPID fallback of section 4: no CLAUDE_PID is fine there."""
     stub.script("/wake/listen", listen_reply(200, "3"))

@@ -11,7 +11,7 @@ a Stop without a marker) and are named as such.
 - 5  a SessionStart removes the session's own marker;
 - 6  a count of `0` or with a leading zero is not a count (listener: server error; pending: nothing);
 - 7  the marker is created exclusively: of six listeners failing together one tells the notice;
-- 8  `a2a-register` does nothing when CLAUDE_CODE_SESSION_ATTENDED is 0;
+- 8  `a2a-register` treats CLAUDE_CODE_SESSION_ATTENDED=0 like an attended session (Z39, 0.3.1; it did nothing there before);
 - 9  `a2a-register end` writes its marker only in the user's own state directory, never through a symlink;
 - 10 `a2a-pending` never lets a shell error reach stderr.
 """

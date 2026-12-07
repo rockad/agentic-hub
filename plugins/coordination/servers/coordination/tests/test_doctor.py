@@ -4,8 +4,9 @@ It prints one line per check (`OK`, `WARN`, `FAIL`, `INFO`) in sections, ends wi
 WARN` and exits 0 (no FAIL), 1 (a FAIL) or 2 (usage). What these tests pin, each against the real script
 under dash (and under `bash --posix`), a stub HTTP server and a throwaway HOME:
 
-- every check, green and red: the plugin files, the settings file and its directory, the Claude key file,
-  `A2A_API_KEY`, the agy file (entry, url, header, key, orphans, with and without `jq`), the server
+- every check, green and red: the plugin files and the modes of `bin/`, config.json (missing, invalid, mode, owner, symlink,
+  no `jq`, the effective values) and its directory, the ignored `A2A_*` variables and a leftover settings file, the
+  Claude key file, `A2A_API_KEY`, the agy file (entry, url, header, key, orphans, with and without `jq`), the server
   (`/healthz` 200, 500, refused, slow; the probe session 201, 401, 403, 410, a bad handle, a handle of
   another card; the probe is ended again), the URL guard, `--no-network`, the exit statuses;
 - every run, through the `World.run` wrapper: the output is well formed and ASCII, the summary counts match
@@ -20,6 +21,8 @@ under dash (and under `bash --posix`), a stub HTTP server and a throwaway HOME:
 No Docker, no agy, no claude. The script is outside `src/` and `tests/`, which the image build runs alone:
 every test skips when it is absent, and nothing here raises at import.
 """
+
+# ruff: noqa: F811  (the fixtures stub and hook_env are imported by name, so a test parameter shadows the import)
 
 from __future__ import annotations
 
@@ -40,6 +43,13 @@ import pytest
 
 pytestmark = pytest.mark.hooks
 from conftest import PLUGIN_DIR, free_port
+from hook_config import (
+    default_config_path,
+    foreign_file,
+    update_config,
+    write_config,
+    write_raw,
+)
 from hook_helpers import (
     DASH,
     Reply,
@@ -176,6 +186,7 @@ class World:
         self.agy_dir = self.home / ".gemini" / "config"
         self.agy_file = self.agy_dir / "mcp_config.json"
         self.tmpdir = tmp / "tmpdir"
+        self.config_file = default_config_path(self.home)
         self.cwd = tmp / "cwd"
         self.fakebin = tmp / "fakebin"
         self.markers = tmp / "markers"
@@ -191,6 +202,13 @@ class World:
         self.agy_key_file.write_text(self.agy_key + "\n")
         self.agy_key_file.chmod(0o600)
         self.write_agy("http://127.0.0.1:8120")
+        # the config.json of the install (WS-C): the server URL and the two cards the old A2A_SERVER_URL, A2A_CARD and
+        # A2A_AGY_CARD carried; every other key is at its default, the key files are the canonical ones
+        write_config(
+            self.home,
+            client={"server_url": "http://127.0.0.1:8120"},
+            harnesses={"claude-code": {"card": CLAUDE_CARD}, "antigravity": {"card": AGY_CARD}},
+        )
         # a fake `agy` and `claude`: if the doctor ever started one, it leaves a marker
         for name in ("agy", "claude"):
             fake_tool(self.fakebin, name, f'echo "$0 $*" >> "{self.markers}/{name}"\nexit 0\n')
@@ -199,15 +217,37 @@ class World:
         self.agy_file.write_text(json.dumps(agy_config(url, key or self.agy_key, **kw)))
         self.agy_file.chmod(0o600)
 
-    def env(self, url: str, **extra: str | None) -> dict[str, str]:
+    # -- config.json of the install: the one source of every setting (docs/specs/config.md) --------
+
+    def set_url(self, url: str) -> None:
+        """client.server_url (a valid URL: a test of a bad one uses `edit`)."""
+        update_config(self.config_file, client={"server_url": url})
+
+    def set_card(self, harness: str, card: str | None) -> None:
+        update_config(self.config_file, harnesses={harness: {"card": card}})
+
+    def set_key_file(self, harness: str, path: Path | str | None) -> None:
+        update_config(self.config_file, harnesses={harness: {"key_file": None if path is None else str(path)}})
+
+    def document(self) -> dict:
+        return json.loads(self.config_file.read_text())
+
+    def edit(self, change) -> None:
+        """Change the document with `change(doc)` and write it back as it is, valid or not, mode 0600."""
+        doc = self.document()
+        change(doc)
+        write_raw(self.config_file, json.dumps(doc, indent=2) + "\n")
+
+    def env(self, url: str | None = None, **extra: str | None) -> dict[str, str]:
+        """The environment of a doctor run: no A2A_* variable at all (a variable is a test's extra). `url`, when given,
+        is written to config.json first."""
+        if url is not None:
+            self.set_url(url)
         env = {
             "PATH": f"{self.fakebin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
             "HOME": str(self.home),
             "LANG": "C",
             "TMPDIR": str(self.tmpdir),
-            "A2A_SERVER_URL": url,
-            "A2A_CARD": CLAUDE_CARD,
-            "A2A_AGY_CARD": AGY_CARD,
         }
         for name, value in extra.items():
             if value is None:
@@ -219,7 +259,7 @@ class World:
     def run(
         self,
         *args: str,
-        url: str = "http://127.0.0.1:1",
+        url: str | None = "http://127.0.0.1:1",
         runner: list[str] | None = None,
         snap: bool = True,
         extra_secrets: tuple[str, ...] = (),
@@ -326,7 +366,7 @@ def test_the_output_has_the_documented_sections_in_order(world, stub):
     assert heads == [
         "== Install commands ==",
         "== Plugin files ==",
-        "== Settings file ==",
+        "== Config file ==",
         "== Harness: claude-code ==",
         "== Harness: antigravity ==",
         "== Server ==",
@@ -414,10 +454,11 @@ def test_no_network_also_runs_when_nothing_listens(world):
 )
 def test_a_bad_server_url_is_a_fail_with_the_reason_and_skips_the_network(world, stub, bad):
     ready(stub)
-    res = world.run(url=bad)
+    world.edit(lambda d: d["client"].__setitem__("server_url", bad))  # the schema refuses it: the file is invalid
+    res = world.run(url=None)
     assert res.code == 1
-    assert res.has("FAIL", "A2A_SERVER_URL") and res.has("FAIL", "network checks are skipped"), res.out
-    assert bad == "http://" or not any(bad.strip() in m for m in res.of("FAIL")), "the bad value is not echoed"
+    assert res.has("FAIL", "client.server_url") and res.has("FAIL", "config.json is invalid"), res.out
+    res.expect("INFO", "server checks skipped: config.json is not usable")
     assert stub.seen == []
     assert "REPLACE_WITH_YOUR_KEY" in res.out  # the snippet still prints, with the default url
     res.expect("INFO", "http://127.0.0.1:8120/mcp")
@@ -429,7 +470,7 @@ def test_plain_http_to_a_host_that_is_not_loopback_is_a_fail_and_skips_the_netwo
     ready(stub)
     res = world.run(url=bad)
     assert res.code == 1
-    res.expect("FAIL", "A2A_SERVER_URL is plain http to a host that is not loopback", "use https://")
+    res.expect("FAIL", "client.server_url is plain http to a host that is not loopback", "use https://")
     res.expect("FAIL", "network checks are skipped")
     assert not any(bad in m for m in res.of("FAIL")), "the value is not echoed"
     assert stub.seen == []
@@ -438,7 +479,7 @@ def test_plain_http_to_a_host_that_is_not_loopback_is_a_fail_and_skips_the_netwo
 @pytest.mark.parametrize("good", ["http://localhost:8120", "http://[::1]:8120", "https://coord.example.test"])
 def test_a_loopback_http_or_any_https_url_is_accepted_by_the_url_check(world, good):
     res = world.run("--no-network", url=good)
-    res.expect_none("FAIL", "A2A_SERVER_URL")
+    res.expect_none("FAIL", "client.server_url")
 
 
 def test_a_server_url_with_a_trailing_slash_is_accepted(world, stub):
@@ -448,27 +489,23 @@ def test_a_server_url_with_a_trailing_slash_is_accepted(world, stub):
     assert [s.path for s in stub.requests("/healthz")] == ["/healthz"]
 
 
-def test_the_server_url_can_come_from_the_settings_file(world, stub):
+def test_the_server_url_comes_from_config_json_and_the_environment_is_not_a_source(world, stub):
     ready(stub)
-    settings = world.cfg / "settings"
-    settings.write_text(f"A2A_SERVER_URL={stub.url}\n")
-    settings.chmod(0o600)
-    res = world.run(url=stub.url, A2A_SERVER_URL=None)
+    res = world.run(url=stub.url, A2A_SERVER_URL="http://127.0.0.1:1")
     res.expect("OK", "/healthz answered 200")
     assert stub.requests("/healthz")
+    res.expect("WARN", "A2A_SERVER_URL is set in the environment: ignored; set client.server_url in config.json")
 
 
-def test_the_key_and_card_settings_are_read_through_the_lib(world, stub):
-    """A key file named only in the settings file is the one checked and used."""
+def test_the_key_file_and_card_of_config_json_are_the_ones_checked_and_used(world, stub):
+    """A key file named only in config.json (harnesses.claude-code.key_file) is the one checked and used."""
     ready(stub)
     other = world.tmp / "other-key"
     other.write_text(world.claude_key + "\n")
     other.chmod(0o640)
     world.key_file.unlink()
-    settings = world.cfg / "settings"
-    settings.write_text(f"A2A_KEY_FILE={other}\nA2A_CARD={CLAUDE_CARD}\n")
-    settings.chmod(0o600)
-    res = world.run(url=stub.url, A2A_KEY_FILE=None, A2A_CARD=None)
+    world.set_key_file("claude-code", other)
+    res = world.run(url=stub.url)
     res.expect("FAIL", str(other), "lets group or other access it")
     res.expect_none("FAIL", "missing")
     assert json.loads(stub.requests("/sessions")[0].body)["card"] == CLAUDE_CARD
@@ -483,6 +520,10 @@ def copy_plugin(tmp: Path) -> Path:
     shutil.copytree(PLUGIN_DIR / "bin", plug / "bin")
     shutil.copytree(PLUGIN_DIR / "claude", plug / "claude")
     shutil.copy2(PLUGIN_DIR / "plugin.json", plug / "plugin.json")
+    # the schema the doctor validates config.json against (the real one: a copy of the doctor needs it to read the file)
+    schema = Path("servers") / "coordination" / "src" / "coordination" / "config_schema.json"
+    (plug / schema).parent.mkdir(parents=True)
+    shutil.copy2(PLUGIN_DIR / schema, plug / schema)
     return plug / "bin" / "a2a-doctor"
 
 
@@ -560,67 +601,170 @@ def test_the_doctor_finds_the_lib_whatever_way_it_is_started(world):
         res.expect("OK", "a2a-lib.sh found next to a2a-doctor")
 
 
-# ---- the settings file and the config directory -----------------------------------------------
+# ---- config.json and the config directory -----------------------------------------------------
 
 
-def test_a_missing_settings_file_is_info_because_settings_are_optional(world):
-    res = world.run("--no-network")
-    res.expect("INFO", "no settings file at", str(world.cfg / "settings"), "optional")
-    assert res.count("FAIL") == 0 or not res.has("FAIL", "settings")
+def test_a_missing_config_json_is_a_fail_that_says_how_to_create_it_and_the_server_checks_are_skipped(world):
+    world.config_file.unlink()
+    res = world.run("--no-network", url=None)
+    res.expect("FAIL", "config.json is missing at", str(world.config_file), "the hooks do nothing until it exists", "bin/a2a-config init")
+    res.expect("INFO", "server checks skipped: config.json is not usable")
+    assert res.code == 1 and not world.config_file.exists(), "the doctor creates nothing"
 
 
-def test_a_directory_at_the_settings_path_is_a_fail(world):
-    (world.cfg / "settings").mkdir()
-    res = world.run("--no-network")
-    res.expect("FAIL", "is a directory; the hooks ignore it")
+def test_a_directory_at_the_config_path_is_a_fail(world):
+    world.config_file.unlink()
+    world.config_file.mkdir()
+    res = world.run("--no-network", url=None)
+    res.expect("FAIL", "is a directory; the hooks do nothing")
     assert res.code == 1
 
 
 @pytest.mark.parametrize(
     ("mode", "level", "words"),
     [
-        (0o600, None, ()),
-        (0o400, None, ()),
+        (0o600, "OK", ("config.json mode 600",)),
+        (0o400, "OK", ("config.json mode 400",)),
         (0o700, "WARN", ("wider than 600",)),
-        (0o644, "FAIL", ("lets group or other access it",)),
-        (0o640, "FAIL", ("lets group or other access it",)),
-        (0o604, "FAIL", ("lets group or other access it",)),
-        (0o666, "FAIL", ("lets group or other write it", "the hooks ignore it")),
-        (0o620, "FAIL", ("lets group or other write it", "the hooks ignore it")),
+        (0o644, "WARN", ("lets group or other read it",)),
+        (0o640, "WARN", ("lets group or other read it",)),
+        (0o604, "WARN", ("lets group or other read it",)),
+        (0o666, "FAIL", ("lets group or other write it", "the hooks refuse it")),
+        (0o620, "FAIL", ("lets group or other write it", "the hooks refuse it")),
+        (0o602, "FAIL", ("lets group or other write it", "the hooks refuse it")),
     ],
 )
-def test_the_settings_file_mode_is_checked_against_0600(world, mode, level, words):
-    wide = level is not None
-    settings = world.cfg / "settings"
-    settings.write_text("A2A_CARD=claude-code@box\n")
-    settings.chmod(mode)
-    res = world.run("--no-network")
-    if wide:
-        res.expect(level, "settings file mode", f"{mode:o}", *words)
+def test_the_config_json_mode_is_checked_and_a_write_bit_is_a_fail_that_ends_the_validation(world, mode, level, words):
+    world.config_file.chmod(mode)
+    res = world.run("--no-network", url=None)
+    res.expect(level, *words) if level != "OK" else res.expect("OK", *words)
+    if level == "FAIL":
+        res.expect_none("OK", "config.json is valid")  # an untrusted file is not read: the hooks would not read it either
+        assert res.code == 1
     else:
-        res.expect_none("WARN", "settings file")
-        res.expect("OK", f"settings file mode {mode:o}")
+        res.expect("OK", "config.json is valid")
+        assert not res.has("FAIL", "config.json")
 
 
-@need_non_root
-def test_a_settings_file_the_user_does_not_own_is_a_warning(world):
-    foreign = Path("/etc/passwd")
-    if not foreign.exists() or foreign.stat().st_uid == os.geteuid():
-        pytest.skip("no root-owned file to point at")
-    res = world.run("--no-network", A2A_SETTINGS_FILE=str(foreign))
-    res.expect("WARN", "not owned by you", "the hooks ignore a file you do not own")
+def test_a_symlink_to_a_private_target_is_trusted_and_to_a_group_writable_target_is_not(world, tmp_path):
+    real = tmp_path / "dotfiles" / "config.json"
+    real.parent.mkdir()
+    real.write_text(world.config_file.read_text())
+    real.chmod(0o600)
+    world.config_file.unlink()
+    world.config_file.symlink_to(real)
+    res = world.run("--no-network", url=None)
+    res.expect("OK", "config.json mode 600")
+    res.expect("OK", "config.json is valid")
+    real.chmod(0o664)
+    res = world.run("--no-network", url=None)
+    res.expect("FAIL", "mode 664", "lets group or other write it", "the hooks refuse it")
 
 
-@need_non_root
-def test_an_unreadable_settings_file_is_a_warning(world):
-    settings = world.cfg / "settings"
-    settings.write_text("A2A_CARD=claude-code@box\n")
-    settings.chmod(0o000)
+def test_a_config_json_the_user_does_not_own_is_a_fail(world):
+    res = world.run("--no-network", url=None, A2A_CONFIG_FILE=str(foreign_file(world.tmp)))
+    res.expect("FAIL", "not owned by you", "the hooks refuse a file you do not own")
+    res.expect_none("OK", "config.json is valid")
+    assert res.code == 1
+
+
+def test_an_unreadable_config_json_is_a_fail(world):
+    world.config_file.chmod(0o000)
     try:
-        res = world.run("--no-network")
+        res = world.run("--no-network", url=None)
     finally:
-        settings.chmod(0o600)
-    res.expect("WARN", "not readable")
+        world.config_file.chmod(0o600)
+    if IS_ROOT:  # root reads a mode-000 file: the same install is then healthy
+        res.expect("OK", "config.json is valid")
+    else:
+        res.expect("FAIL", "not readable", "the hooks do nothing")
+        assert res.code == 1
+
+
+def test_a_valid_config_json_is_ok_and_every_effective_value_is_listed_with_its_source(world):
+    res = world.run("--no-network", url="http://127.0.0.1:8120")
+    res.expect("OK", "config.json", str(world.config_file), "exists")
+    res.expect("OK", "config.json is valid: every key is checked against config_schema.json")
+    res.expect("INFO", "claude-code effective client.server_url = http://127.0.0.1:8120 (section)")
+    res.expect("INFO", "claude-code effective harness.card = claude-code@box (harness)")
+    res.expect("INFO", "antigravity effective harness.card = antigravity@box (harness)")
+    res.expect("INFO", "claude-code effective client.listen_round_s = 900 (default)")
+    assert not res.has("INFO", "claude-code effective harness.listen_max_s"), "an agy-only key is not a claude-code key"
+    res.expect("INFO", "antigravity effective harness.listen_max_s = 0 (default)")
+    assert not any("effective client.cli_" in m for m in res.of("INFO")), "the CLI-only keys are not hook keys"
+    assert res.count("FAIL") == 0 and res.code == 0
+
+
+def test_the_not_valid_json_message_names_the_fix_and_prints_nothing_of_the_file(world):
+    write_raw(world.config_file, '{"client": {"server_url": "http://SECRET-VALUE-77"')
+    res = world.run("--no-network", url=None)
+    res.expect("FAIL", "config.json is not valid JSON", "the hooks do nothing until it is fixed", "bin/a2a-config validate")
+    assert "SECRET-VALUE-77" not in res.out and res.code == 1
+
+
+INVALID_CONFIGS = {
+    "unknown-key": ('{"client": {"nope": 1}}', "client.nope: unknown key"),
+    "unknown-section": ('{"extra": {}}', "unknown section"),
+    "unknown-server-key": ('{"server": {"nope": 1}}', "server.nope: unknown key"),
+    "unknown-harness": ('{"harnesses": {"opencode": {}}}', "harnesses.opencode: unknown harness"),
+    "harness-key-of-another-harness": ('{"harnesses": {"claude-code": {"listen_max_s": 5}}}', "harnesses.claude-code.listen_max_s: not a key of this harness"),
+    "bad-type": ('{"client": {"listen_round_s": "fast"}}', "client.listen_round_s: expected a number"),
+    "out-of-bounds": ('{"client": {"listen_round_s": 99999}}', "client.listen_round_s:"),
+    "fraction": ('{"client": {"listen_poll_s": 1.5}}', "client.listen_poll_s: expected a whole number"),
+    "null": ('{"client": {"listen_poll_s": null}}', "client.listen_poll_s: null is not allowed"),
+    "bad-card": ('{"harnesses": {"claude-code": {"card": "Not A Card"}}}', "harnesses.claude-code.card: expected a card"),
+    "bad-url": ('{"client": {"server_url": "ftp://x"}}', "client.server_url: expected a plain http(s) URL"),
+    "constraint": (
+        '{"harnesses": {"antigravity": {"listen_max_s": 7200, "listen_safety_cap_s": 3600}}}',
+        "harnesses.antigravity: harness.listen_max_s must not exceed harness.listen_safety_cap_s",
+    ),
+    "top-level-list": ("[1]", "the top level must be a JSON object"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(INVALID_CONFIGS))
+def test_an_invalid_config_json_is_a_fail_naming_the_key_the_hooks_do_nothing_and_the_network_is_skipped(world, stub, name):
+    text, expected = INVALID_CONFIGS[name]
+    ready(stub)
+    write_raw(world.config_file, text)
+    res = world.run(url=None)
+    res.expect("FAIL", "config.json is invalid:", expected)
+    res.expect("INFO", "the hooks do nothing until config.json is valid", "bin/a2a-config validate")
+    res.expect("INFO", "server checks skipped: config.json is not usable")
+    assert res.code == 1 and stub.seen == []
+    assert not any("effective" in m for m in res.of("INFO")), "no effective value of an invalid file"
+    res.expect_none("OK", "config.json is valid")
+
+
+def test_every_problem_of_the_file_is_a_line_not_only_the_first(world):
+    write_raw(world.config_file, '{"client": {"nope": 1, "listen_round_s": 0}, "extra": {}}')
+    res = world.run("--no-network", url=None)
+    assert [m for m in res.of("FAIL") if m.startswith("config.json is invalid:")] == [
+        "config.json is invalid: unknown section 'extra' (allowed: server, client, harnesses)",
+        "config.json is invalid: client.nope: unknown key",
+        "config.json is invalid: client.listen_round_s: 0 is outside 1..900",
+    ]
+
+
+def test_without_jq_the_doctor_fails_with_the_jq_text_and_prints_no_config_content(world):
+    marker = "SECRET-VALUE-4711"
+    world.edit(lambda d: d["harnesses"]["claude-code"].__setitem__("key_file", f"/k/{marker}.key"))
+    path = nojq_path(world.tmp / "nojq")
+    res = world.run("--no-network", url=None, PATH=f"{world.fakebin}:{path}")
+    res.expect("FAIL", "jq not found", "the hooks need it to read config.json", "apt install jq", "brew install jq")
+    res.expect("INFO", "config.json is not validated: jq is not installed")
+    assert res.code == 1
+    assert marker not in res.out and "effective" not in res.out and "client.server_url" not in res.out
+    assert "http://127.0.0.1:8120" not in res.out.replace("http://127.0.0.1:8120/mcp", "")
+    res.expect_none("OK", "config.json is valid")
+    res.expect("INFO", "server checks skipped: config.json is not usable")
+
+
+def test_a_missing_schema_is_a_fail_that_says_reinstall(world):
+    script = copy_plugin(world.tmp)
+    (script.parents[1] / "servers" / "coordination" / "src" / "coordination" / "config_schema.json").unlink()
+    res = run_copy(world, script, "--no-network")
+    res.expect("FAIL", "config_schema.json is missing", "reinstall the plugin")
 
 
 @pytest.mark.parametrize(("mode", "wide"), [(0o700, False), (0o500, False), (0o755, True), (0o750, True), (0o710, True), (0o777, True)])
@@ -636,10 +780,151 @@ def test_the_config_directory_mode_is_checked_against_0700(world, mode, wide):
         res.expect("OK", "config directory", f"{mode:o}")
 
 
-def test_a_missing_config_directory_is_info(world):
+def test_a_missing_config_directory_is_info_and_config_json_is_missing_with_it(world):
     shutil.rmtree(world.cfg)
-    res = world.run("--no-network")
+    res = world.run("--no-network", url=None)
     res.expect("INFO", "no config directory at")
+    res.expect("FAIL", "config.json is missing at")
+
+
+def test_the_config_path_follows_a2a_config_file_and_xdg_config_home(world):
+    other = world.tmp / "elsewhere.json"
+    write_config(other, client={"listen_round_s": 321}, mode=0o666)
+    res = world.run("--no-network", url=None, A2A_CONFIG_FILE=str(other))
+    res.expect("FAIL", str(other), "lets group or other write it")
+    xdg = world.tmp / "xdg"
+    write_config(xdg / "a2a-coord" / "config" / "config.json", client={"listen_round_s": 123})
+    (xdg / "a2a-coord").chmod(0o755)
+    res = world.run("--no-network", url=None, XDG_CONFIG_HOME=str(xdg))
+    res.expect("OK", str(xdg / "a2a-coord" / "config" / "config.json"), "exists")
+    res.expect("INFO", "claude-code effective client.listen_round_s = 123 (section)")
+    res.expect("WARN", "config directory", str(xdg / "a2a-coord"), "wider than 700")
+    res = world.run("--no-network", url=None, A2A_CONFIG_FILE="")
+    res.expect("OK", str(world.config_file), "exists")
+
+
+# ---- environment variables that are no longer a source, and the leftover settings file ---------
+
+
+def test_an_old_tunable_in_the_environment_is_a_warning_naming_the_variable_and_the_key_to_set_never_its_value(world):
+    res = world.run("--no-network", A2A_SERVER_URL="http://SECRETVAL.example:1", A2A_KEY_FILE="/SECRETVAL/k", A2A_CARD="claude-code@SECRETVAL")
+    res.expect("WARN", "A2A_SERVER_URL is set in the environment: ignored; set client.server_url in config.json")
+    res.expect("WARN", "A2A_KEY_FILE is set in the environment: ignored; set harnesses.<harness>.key_file in config.json")
+    res.expect("WARN", "A2A_CARD is set in the environment: ignored; set harnesses.<harness>.card in config.json")
+    assert "SECRETVAL" not in res.out
+    assert res.count("FAIL") == 0 and res.code == 0, "a warning is not a failure"
+
+
+def test_the_ignored_variables_are_those_the_python_reader_lists_with_the_same_key(world):
+    from coordination import configfile as cf
+
+    names = ["A2A_SERVER_URL", "A2A_CARD", "A2A_AGY_CARD", "A2A_KEY_FILE", "A2A_AGY_KEY_FILE", "A2A_ROUND_S", "A2A_POLL_S",
+             "A2A_LISTEN_MAX_S", "A2A_LISTEN_SAFETY_CAP_S", "A2A_SETTINGS_FILE", "A2A_NOT_A_THING"]  # fmt: skip
+    env = dict.fromkeys(names, "x")
+    res = world.run("--no-network", **env)
+    for name, text in cf.ignored_env(env):
+        if text.endswith("not a source of any setting"):  # the doctor words the unmapped case as "it is not a source ..."
+            res.expect("WARN", f"{name} is set in the environment: ignored;", "not a source of any setting")
+        else:
+            res.expect("WARN", f"{name} is set in the environment: {text}")
+    assert len([m for m in res.of("WARN") if "is set in the environment" in m]) == len(names), res.out
+
+
+def test_bootstrap_per_job_and_test_variables_are_not_ignored_variables(world):
+    res = world.run(
+        "--no-network",
+        url=None,
+        A2A_STATE_DIR=str(world.tmp / "state"),
+        A2A_PROC_DIR="/proc",
+        A2A_OWNER_PID="1",
+        A2A_CONFIG_FILE=str(world.config_file),
+        A2A_TEST_ANYTHING="1",
+        A2A_TCK_ANYTHING="1",
+    )
+    res.expect("OK", "no ignored A2A_* environment variable is set")
+    assert not res.has("WARN", "is set in the environment")
+
+
+def test_the_env_override_variables_of_the_schema_are_not_listed_as_ignored(world):
+    res = world.run("--no-network", A2A_LOG_LEVEL="debug", A2A_ROUTE="shortest")
+    assert not res.has("WARN", "A2A_LOG_LEVEL") and not res.has("WARN", "A2A_ROUTE")
+
+
+def test_a_clean_environment_says_so(world):
+    res = world.run("--no-network")
+    res.expect("OK", "no ignored A2A_* environment variable is set")
+
+
+def test_a_leftover_settings_file_is_a_warning_with_the_mapped_keys_and_no_value(world):
+    settings = world.cfg / "settings"
+    settings.write_text(
+        "# the machine's settings\n"
+        "A2A_SERVER_URL=http://SECRETVAL.example:1\n"
+        "A2A_CARD=claude-code@box\n"
+        "A2A_AGY_CARD=antigravity@box\n"
+        "A2A_KEY_FILE=/SECRETVAL/claude\n"
+        "A2A_AGY_KEY_FILE=/SECRETVAL/agy\n"
+        "A2A_LISTEN_BACKGROUND=1\n"
+        "A2A_SERVER_URL=http://duplicate.example:1\n"
+        "OTHER=1\n"
+    )
+    settings.chmod(0o600)
+    res = world.run("--no-network")
+    res.expect(
+        "WARN",
+        f"leftover settings file {settings}",
+        "the hooks no longer read it",
+        "A2A_SERVER_URL -> client.server_url",
+        "A2A_CARD -> harnesses.claude-code.card",
+        "A2A_AGY_CARD -> harnesses.antigravity.card",
+        "A2A_KEY_FILE -> harnesses.claude-code.key_file",
+        "A2A_AGY_KEY_FILE -> harnesses.antigravity.key_file",
+        "A2A_LISTEN_BACKGROUND -> now an environment variable per job only",
+    )
+    assert "SECRETVAL" not in res.out and "duplicate.example" not in res.out
+    (line,) = [m for m in res.of("WARN") if "leftover settings file" in m]
+    assert line.count("A2A_SERVER_URL ->") == 1, "a name listed twice in the file is mapped once"
+    assert res.code == 0, "a leftover file is a warning"
+
+
+def test_a_leftover_settings_file_with_no_known_line_says_it_holds_nothing_to_move(world):
+    settings = world.cfg / "settings"
+    settings.write_text("# nothing useful\nOTHER=1\n")
+    res = world.run("--no-network")
+    res.expect("WARN", "leftover settings file", "holds no setting that maps to config.json", "Delete it")
+
+
+@pytest.mark.parametrize("kind", ["directory", "symlink"])
+def test_a_leftover_settings_directory_or_symlink_is_a_warning_too(world, kind):
+    settings = world.cfg / "settings"
+    if kind == "directory":
+        settings.mkdir()
+    else:
+        settings.symlink_to(world.tmp / "nowhere")
+    res = world.run("--no-network")
+    res.expect("WARN", "leftover settings file", str(settings))
+    assert res.code == 0
+
+
+def test_no_settings_file_means_no_settings_line(world):
+    res = world.run("--no-network")
+    assert not res.has("WARN", "leftover settings file") and not res.has("INFO", "settings file")
+
+
+def test_a_group_writable_script_is_a_warning_with_its_fix_and_the_clean_tree_is_ok(world):
+    script = copy_plugin(world.tmp)
+    for path in script.parent.iterdir():
+        path.chmod(0o755 if path.name != "a2a-lib.sh" else 0o644)
+    res = run_copy(world, script, "--no-network")
+    res.expect("OK", "no script in bin/ is writable by group or other")
+    assert not res.has("WARN", "group or other can write it")
+    (script.parent / "a2a-register").chmod(0o775)
+    (script.parent / "a2a-lib.sh").chmod(0o666)
+    res = run_copy(world, script, "--no-network")
+    res.expect("WARN", "bin/a2a-register has mode 775: group or other can write it", "chmod g-w,o-w")
+    res.expect("WARN", "bin/a2a-lib.sh has mode 666: group or other can write it")
+    res.expect_none("OK", "no script in bin/ is writable by group or other")
+    assert res.code == 0
 
 
 # ---- decision Z24: the opt-in background listener line -----------------------------------------
@@ -647,15 +932,16 @@ def test_a_missing_config_directory_is_info(world):
 
 def test_the_background_listener_line_says_off_and_how_to_set_it_when_unset(world):
     res = world.run("--no-network", A2A_LISTEN_BACKGROUND=None)
-    res.expect("INFO", "A2A_LISTEN_BACKGROUND is not set", "A2A_LISTEN_BACKGROUND=1", "settings file")
+    res.expect("INFO", "A2A_LISTEN_BACKGROUND is not set", "A2A_LISTEN_BACKGROUND=1", "per-job variable, not a config.json key")
     res.expect_none("WARN", "A2A_LISTEN_BACKGROUND")
     res.expect_none("FAIL", "A2A_LISTEN_BACKGROUND")
 
 
 def test_the_background_listener_line_says_on_for_the_value_1(world):
     res = world.run("--no-network", A2A_LISTEN_BACKGROUND="1")
-    res.expect("INFO", "A2A_LISTEN_BACKGROUND=1:", "runs the listener")
+    res.expect("INFO", "A2A_LISTEN_BACKGROUND=1:", "runs the listener", "there is no file source")
     res.expect_none("INFO", "is not set")
+    res.expect_none("WARN", "A2A_LISTEN_BACKGROUND")  # a per-job variable, not an ignored one
 
 
 @pytest.mark.parametrize("value", ["0", "true", "yes", "11"])
@@ -667,30 +953,14 @@ def test_the_background_listener_line_says_off_for_any_other_value_without_echoi
     assert bg_lines and not any(f"={value}" in line for line in bg_lines)
     if value in ("true", "yes"):
         assert not any(value in line for line in bg_lines), "the value must not appear anywhere in the line"
+    assert res.count("FAIL") == 0
 
 
-def test_the_background_listener_line_reads_the_settings_file_like_the_hooks(world):
-    settings = world.cfg / "settings"
-    settings.write_text("A2A_LISTEN_BACKGROUND=1\n")
-    settings.chmod(0o600)
-    res = world.run("--no-network", A2A_LISTEN_BACKGROUND=None)
-    res.expect("INFO", "A2A_LISTEN_BACKGROUND=1:", "runs the listener")
-
-
-def test_the_settings_path_follows_a2a_settings_file_and_xdg_config_home(world):
-    other = world.tmp / "elsewhere"
-    other.write_text("")
-    other.chmod(0o644)
-    res = world.run("--no-network", A2A_SETTINGS_FILE=str(other))
-    res.expect("FAIL", str(other), "lets group or other access it")
-    xdg = world.tmp / "xdg"
-    (xdg / "a2a-coord").mkdir(parents=True)
-    (xdg / "a2a-coord").chmod(0o755)
-    (xdg / "a2a-coord" / "settings").write_text("")
-    (xdg / "a2a-coord" / "settings").chmod(0o666)
-    res = world.run("--no-network", XDG_CONFIG_HOME=str(xdg))
-    res.expect("FAIL", str(xdg / "a2a-coord" / "settings"), "lets group or other write it")
-    res.expect("WARN", "config directory", str(xdg / "a2a-coord"), "wider than 700")
+def test_a_listen_background_line_in_config_json_is_an_unknown_key_not_a_source(world):
+    write_raw(world.config_file, '{"client": {"listen_background": 1}}')
+    res = world.run("--no-network", url=None)
+    res.expect("FAIL", "config.json is invalid:", "client.listen_background: unknown key")
+    res.expect("INFO", "A2A_LISTEN_BACKGROUND is not set")
 
 
 def test_the_mode_falls_back_to_the_bsd_stat_form(world):
@@ -756,7 +1026,8 @@ def test_a_fifo_at_the_key_path_fails_fast_as_not_a_regular_file(world):
     world.key_file.chmod(0o600)
     fifo_override = world.tmp / "override.fifo"
     os.mkfifo(fifo_override, 0o600)
-    res_ov = world.run("--no-network", timeout=5, A2A_KEY_FILE=str(fifo_override))
+    world.set_key_file("claude-code", fifo_override)
+    res_ov = world.run("--no-network", timeout=5)
     res_ov.expect("FAIL", "claude-code key file", "is not a regular file")
     assert res_ov.code == 1
 
@@ -890,16 +1161,14 @@ def test_multiline_fallback_agy_and_override_key_files_all_fail(world, stub):
     res_agy.expect("OK", "claude-code key file first line looks like an a2a key")
     assert res_agy.code == 1
 
-    # A2A_KEY_FILE override with 2nd line -> FAIL
+    # harnesses.claude-code.key_file override with 2nd line -> FAIL
     world.agy_key_file.write_text(world.agy_key + "\n")
     world.agy_key_file.chmod(0o600)
     override = world.tmp / "override-multiline.key"
     override.write_text(world.claude_key + "\n# rotated 2026-11\n")
     override.chmod(0o600)
-    settings = world.cfg / "settings"
-    settings.write_text(f"A2A_KEY_FILE={override}\n")
-    settings.chmod(0o600)
-    res_ov = world.run("--no-network", A2A_KEY_FILE=str(override))
+    world.set_key_file("claude-code", override)
+    res_ov = world.run("--no-network")
     res_ov.expect("FAIL", "claude-code key file", "has more than one line")
     assert res_ov.code == 1
 
@@ -946,12 +1215,9 @@ def test_claude_headers_helper_and_mcp_json_checks(world):
     res.expect("OK", "claude/mcp.json declares headersHelper pointing to bin/a2a-mcp-headers")
     res.expect("OK", "bin/a2a-mcp-headers present and executable")
 
-    # Executable but not 0755 -> WARN
+    # (the mode of the helper is no longer compared with 0755: a group or other write bit on any script is the WARN
+    # of the "bin/ is writable" check, tested in test_a_group_writable_script_is_a_warning_with_its_fix_and_the_clean_tree_is_ok)
     helper = script.parent / "a2a-mcp-headers"
-    helper.chmod(0o750)
-    res_mode = run_copy(world, script, "--no-network")
-    res_mode.expect("WARN", "bin/a2a-mcp-headers is executable but mode 750 is not 0755")
-    assert res_mode.code == 0
 
     # Non-executable helper -> FAIL
     helper.chmod(0o644)
@@ -973,87 +1239,36 @@ def test_claude_headers_helper_and_mcp_json_checks(world):
     assert res_nohh.code == 1
 
 
-@pytest.mark.parametrize(
-    ("mode", "level", "words"),
-    [
-        (0o755, "OK", ("present and executable", "mode 755")),
-        (0o775, "WARN", ("mode 775 is group-writable, not 0755", "usually the umask of the checkout", "harmless on a single-user machine", "chmod g-w ")),
-        (0o777, "WARN", ("mode 777 is not 0755",)),
-        (0o700, "WARN", ("mode 700 is not 0755",)),
-    ],
-)
-def test_the_helper_mode_is_ok_at_755_and_actionable_when_only_group_write_differs(world, mode, level, words):
-    script = copy_plugin(world.tmp)
-    helper = script.parent / "a2a-mcp-headers"
-    helper.chmod(mode)
-    res = run_copy(world, script, "--no-network")
-    res.expect(level, "bin/a2a-mcp-headers", *words)
-    assert res.code == 0
-    if level == "WARN":
-        res.expect_none("OK", "bin/a2a-mcp-headers present and executable")
-    if mode == 0o775:
-        res.expect("WARN", f"chmod g-w {helper}")
-        res.expect_none("WARN", "bin/a2a-mcp-headers", "mode 775 is not 0755")
-    if mode == 0o777:
-        # world-writable stays a plain warning, never the harmless group-write advice
-        res.expect_none("WARN", "harmless on a single-user machine")
-
-
-def test_an_unreadable_helper_mode_is_ok_with_a_note_not_a_warning(world):
-    script = copy_plugin(world.tmp)
-    fake_tool(world.tmp / "nostat", "stat", "exit 1\n")
-    res = run_copy(world, script, "--no-network", path=f"{world.tmp / 'nostat'}:{os.environ['PATH']}")
-    res.expect("OK", "bin/a2a-mcp-headers present and executable (mode could not be read)")
-    res.expect_none("WARN", "bin/a2a-mcp-headers")
-
-
-def test_a_key_file_named_by_the_environment_is_the_one_checked(world):
+def test_a_key_file_named_in_config_json_is_the_one_checked(world):
     other = world.tmp / "elsewhere-key"
     other.write_text(world.claude_key + "\n")
     other.chmod(0o666)
     world.key_file.unlink()
-    res = world.run("--no-network", A2A_KEY_FILE=str(other))
+    world.set_key_file("claude-code", other)
+    res = world.run("--no-network")
     res.expect("FAIL", str(other), "lets group or other access it")
     res.expect_none("FAIL", "missing")
 
 
-def test_a2a_key_file_env_without_matching_settings_emits_warn_and_no_warn_when_matching(world):
+def test_a_key_file_named_by_the_environment_is_ignored_and_listed_never_checked(world):
+    """A2A_KEY_FILE (and A2A_AGY_KEY_FILE) name nothing since WS-C: the canonical file is the one checked, the variable
+    is a WARN that says which key to set, and a bad file behind it is never looked at."""
     other = world.tmp / "env-override.key"
     other.write_text(world.claude_key + "\n")
-    other.chmod(0o600)
+    other.chmod(0o666)
+    res = world.run("--no-network", A2A_KEY_FILE=str(other), A2A_AGY_KEY_FILE=str(other))
+    res.expect("WARN", "A2A_KEY_FILE is set in the environment: ignored; set harnesses.<harness>.key_file in config.json")
+    res.expect("WARN", "A2A_AGY_KEY_FILE is set in the environment: ignored; set harnesses.<harness>.key_file in config.json")
+    assert not res.has("FAIL", str(other)) and res.count("FAIL") == 0
+    res.expect("OK", f"claude-code key file {world.key_file} mode 600")
 
-    # 1. Set in shell env only (no settings file) -> WARN about *KEY* stripping
-    res_noset = world.run("--no-network", url="http://127.0.0.1:8120", A2A_KEY_FILE=str(other))
-    res_noset.expect("WARN", "A2A_KEY_FILE", "*KEY*", "headersHelper", "~/.config/a2a-coord/settings")
-    assert res_noset.code == 0
 
-    # 2. Set in shell env with a different value in settings -> WARN
-    settings = world.cfg / "settings"
-    settings.write_text(f"A2A_KEY_FILE={world.key_file}\n")
-    settings.chmod(0o600)
-    res_diff = world.run("--no-network", url="http://127.0.0.1:8120", A2A_KEY_FILE=str(other))
-    res_diff.expect("WARN", "A2A_KEY_FILE", "*KEY*", "headersHelper", "~/.config/a2a-coord/settings")
-    assert res_diff.code == 0
-
-    # 3. Set in shell env AND matching value in settings -> no WARN
-    settings.write_text(f"A2A_KEY_FILE={other}\n")
-    settings.chmod(0o600)
-    res_match = world.run("--no-network", url="http://127.0.0.1:8120", A2A_KEY_FILE=str(other))
-    res_match.expect_none("WARN", "A2A_KEY_FILE")
-    res_match.expect_none("WARN", "*KEY*")
-    assert (res_match.count("FAIL"), res_match.count("WARN")) == (0, 0), res_match.out
-
-    # 4. Quoted matching value in settings -> no WARN
-    settings.write_text(f'A2A_KEY_FILE="{other}"\n')
-    res_quoted = world.run("--no-network", url="http://127.0.0.1:8120", A2A_KEY_FILE=str(other))
-    res_quoted.expect_none("WARN", "A2A_KEY_FILE")
-    assert (res_quoted.count("FAIL"), res_quoted.count("WARN")) == (0, 0), res_quoted.out
-
-    # 5. Also verify claude/mcp.json headersHelper check passes without jq
+def test_the_mcp_json_check_passes_without_jq_and_the_key_file_is_still_resolved(world):
     path = nojq_path(world.tmp / "nojq-mcp")
-    res_nojq = world.run("--no-network", url="http://127.0.0.1:8120", PATH=f"{world.fakebin}:{path}", A2A_KEY_FILE=str(other))
-    res_nojq.expect("OK", "claude/mcp.json declares headersHelper pointing to bin/a2a-mcp-headers")
-    res_nojq.expect_none("WARN", "A2A_KEY_FILE")
+    res = world.run("--no-network", url="http://127.0.0.1:8120", PATH=f"{world.fakebin}:{path}")
+    res.expect("OK", "claude/mcp.json declares headersHelper pointing to bin/a2a-mcp-headers")
+    res.expect("FAIL", "jq not found")
+    res.expect("OK", f"claude-code key file {world.key_file} mode 600")
 
 
 # ---- agy ---------------------------------------------------------------------------------------
@@ -1083,7 +1298,8 @@ def test_the_agy_snippet_is_printed_with_the_placeholder_and_the_effective_url(w
 
 
 def test_the_snippet_url_is_the_default_when_none_is_set(world):
-    res = world.run("--no-network", A2A_SERVER_URL=None)
+    write_raw(world.config_file, "{}\n")  # valid, and it sets no server_url
+    res = world.run("--no-network", url=None)
     assert any("http://127.0.0.1:8120/mcp" in m for m in res.of("INFO"))
 
 
@@ -1226,12 +1442,13 @@ def test_an_unreadable_agy_file_is_a_warning(world):
     assert res.count("FAIL") == 0
 
 
-def test_the_agy_key_file_named_by_the_environment_is_the_one_checked(world):
+def test_the_agy_key_file_named_in_config_json_is_the_one_checked(world):
     other = world.tmp / "elsewhere-agy.key"
     other.write_text(world.agy_key + "\n")
     other.chmod(0o666)
     world.agy_key_file.unlink()
-    res = world.run("--no-network", A2A_AGY_KEY_FILE=str(other))
+    world.set_key_file("antigravity", other)
+    res = world.run("--no-network")
     res.expect("FAIL", str(other), "lets group or other access it")
     res.expect("OK", "antigravity key file first line looks like an a2a key")
     res.expect("OK", "antigravity key file and mcp_config.json literal match")
@@ -1473,7 +1690,7 @@ def test_a_registration_without_a_valid_handle_for_this_card_is_a_fail_and_print
     ready(stub, claude=reply)
     res = world.run(url=stub.url, extra_secrets=("SERVERTEXT", "alert(1)"))
     res.expect("FAIL", "not with a valid handle for card")
-    assert "<script>" not in res.out and "other" not in res.out.replace("another", "")
+    assert "<script>" not in res.out and "other" not in res.out.replace("another", "").replace("group or other", ""), res.out
     assert res.code == 1
 
 
@@ -1501,26 +1718,51 @@ def test_the_default_cards_are_computed_from_the_host_name_like_the_hook_scripts
 
 
 def test_a_host_name_with_odd_characters_is_reduced_like_the_hooks_do(world, stub):
+    """With no card in config.json (null) the card is derived from `uname -n`, reduced to the card grammar."""
     fake_tool(world.tmp / "host", "uname", 'echo "My_Box.local"\n')
     ready(stub, claude=session_reply("claude-code@my-box/doctor-1~3f2a9c1d"), agy_reply=session_reply("antigravity@my-box/doctor-2~3f2a9c1e"))
-    res = world.run(url=stub.url, A2A_CARD=None, A2A_AGY_CARD=None, PATH=f"{world.tmp / 'host'}:{world.fakebin}:{os.environ['PATH']}")
+    world.set_card("claude-code", None)
+    world.set_card("antigravity", None)
+    res = world.run(url=stub.url, PATH=f"{world.tmp / 'host'}:{world.fakebin}:{os.environ['PATH']}")
     assert [json.loads(r.body)["card"] for r in stub.requests("/sessions")] == ["claude-code@my-box", "antigravity@my-box"], res.out
 
 
 @pytest.mark.parametrize("card", ["Claude-Code@box", "claude-code", "claude-code@", "@box", "claude code@box", "-x@box", "claude-code@bo_x", "a" * 40 + "@box"])
-def test_an_invalid_claude_card_is_a_fail_and_not_probed(world, stub, card):
+def test_an_invalid_claude_card_makes_the_file_invalid_and_nothing_is_probed(world, stub, card):
+    """The schema checks the card (the same pattern the doctor used for the probe), so a bad card is a config.json problem
+    that names the key: the whole file is refused and no probe is made at all (both harnesses read the same file)."""
     ready(stub)
-    res = world.run(url=stub.url, A2A_CARD=card)
-    res.expect("FAIL", "claude-code card", "not a valid card", "set A2A_CARD")
-    assert len(stub.requests("/sessions")) == 1  # antigravity's only
+    world.edit(lambda d: d["harnesses"]["claude-code"].__setitem__("card", card))
+    res = world.run(url=None)
+    res.expect("FAIL", "config.json is invalid:", "harnesses.claude-code.card: expected a card")
+    assert stub.requests("/sessions") == []
+    assert res.code == 1
 
 
 @pytest.mark.parametrize("card", ["claude-code@box", "antigravity", "antigravity@", "antigravity@Box", "antigravity@-x", "antigravity@bo_x", "antigravity@" + "a" * 33])
-def test_an_invalid_agy_card_is_a_fail_and_not_probed(world, stub, card):
+def test_an_invalid_agy_card_makes_the_file_invalid_and_nothing_is_probed(world, stub, card):
     ready(stub)
-    res = world.run(url=stub.url, A2A_AGY_CARD=card)
-    res.expect("FAIL", "antigravity card", "not a valid card", "set A2A_AGY_CARD")
-    assert len(stub.requests("/sessions")) == 1  # claude-code's only
+    world.set_url(stub.url)
+    world.edit(lambda d: d["harnesses"]["antigravity"].__setitem__("card", card))
+    res = world.run(url=None)
+    if card == "claude-code@box":  # a well-formed card of the wrong harness: the schema accepts it, the probe does not
+        res.expect("FAIL", "antigravity card claude-code@box is not a valid card", "set harnesses.antigravity.card in config.json")
+        assert len(stub.requests("/sessions")) == 1  # claude-code's only
+    else:
+        res.expect("FAIL", "config.json is invalid:", "harnesses.antigravity.card: expected a card")
+        assert stub.requests("/sessions") == []
+    assert res.code == 1
+
+
+@pytest.mark.parametrize("harness", ["claude-code", "antigravity"])
+def test_a_host_name_that_gives_no_valid_card_is_a_fail_naming_the_key_and_that_harness_is_not_probed(world, stub, harness):
+    fake_tool(world.tmp / "host", "uname", 'echo ""\n')
+    ready(stub)
+    world.set_card("claude-code", None)
+    world.set_card("antigravity", None)
+    res = world.run(url=stub.url, PATH=f"{world.tmp / 'host'}:{world.fakebin}:{os.environ['PATH']}")
+    res.expect("FAIL", f"{harness} card", "is not a valid card", f"set harnesses.{harness}.card in config.json")
+    assert stub.requests("/sessions") == []
 
 
 def test_with_no_usable_claude_key_only_the_agy_probe_runs(world, stub):
@@ -1643,11 +1885,12 @@ def test_the_doctor_writes_nothing_and_changes_nothing_under_the_temporary_tree(
     old.parent.mkdir(parents=True)
     old.write_text("{}")
     (world.cfg / "settings").mkdir()
-    url = stub.url
+    url: str | None = stub.url
     if scenario == "no-key":
         world.key_file.unlink()
     elif scenario == "bad-url":
-        url = "ftp://nope"
+        world.edit(lambda d: d["client"].__setitem__("server_url", "ftp://nope"))  # the schema refuses it
+        url = None
     elif scenario == "refused":
         url = f"http://127.0.0.1:{free_port()}"
     elif scenario == "rejected":
@@ -1755,9 +1998,58 @@ def code() -> str:
 
 
 def code_without_strings() -> str:
-    text = re.sub(r"'[^']*'", "''", code())
-    text = re.sub(r'"[^"]*"', '""', text)
-    return text
+    """The code with every quoted string emptied (`''` and `""`), by a small shell-aware scan: a quote of the other kind
+    inside a string (an apostrophe in a message, a double quote in a jq program) does not start a new string."""
+    text = code()
+
+    def skip_double(i: int) -> int:  # `i` is after the opening quote; returns the index after the closing one
+        while i < len(text):
+            if text[i] == "\\":
+                i += 2
+            elif text[i] == '"':
+                return i + 1
+            elif text.startswith("$(", i) and not text.startswith("$((", i):
+                i = skip_command(i + 2)
+            else:
+                i += 1
+        return i
+
+    def skip_command(i: int) -> int:  # `i` is after `$(`; quoting starts afresh inside it
+        depth = 1
+        while i < len(text):
+            ch = text[i]
+            if ch == "'":
+                i = text.find("'", i + 1) + 1 or len(text)
+            elif ch == '"':
+                i = skip_double(i + 1)
+            elif ch == "\\":
+                i += 2
+            else:
+                depth += (ch == "(") - (ch == ")")
+                i += 1
+                if depth == 0:
+                    return i
+        return i
+
+    out: list[str] = []
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "'":
+            out.append("''")
+            i = text.find("'", i + 1) + 1 or len(text)
+        elif ch == '"':
+            out.append('""')
+            i = skip_double(i + 1)
+        elif ch == "\\" and i + 1 < len(text):
+            out.append(text[i : i + 2])
+            i += 2
+        elif ch == "#" and (i == 0 or text[i - 1] in " \t\n;"):  # a trailing comment may hold an apostrophe
+            i = text.find("\n", i) if "\n" in text[i:] else len(text)
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
 
 
 def test_the_doctor_is_posix_sh_executable_and_not_a_hook_script():
@@ -1787,17 +2079,23 @@ def test_the_doctor_has_no_bashism():
     assert not re.search(r"(?<!:)\]\]", text)
 
 
-def test_the_doctor_reads_settings_like_the_hooks_do():
+def test_the_doctor_reads_config_json_the_way_the_hooks_do():
+    """The doctor sources the same lib, validates with its `a2a_validate_config` and reads effective values with its
+    `a2a_jq_config` (the one jq program of the hooks); it reads no tunable from the environment."""
     text = code()
     assert "LC_ALL=C" in text
-    assert re.search(r'\. "\$DIR/a2a-lib\.sh"', text) and "a2a_load_config" in text
+    assert re.search(r'\. "\$DIR/a2a-lib\.sh"', text)
+    lines = text.splitlines()
+    sourced = next(i for i, line in enumerate(lines) if re.search(r'\. "\$DIR/a2a-lib\.sh"', line))
+    validated = next(i for i, line in enumerate(lines) if "a2a_validate_config" in line)
+    effective = next(i for i, line in enumerate(lines) if "a2a_jq_config effective" in line)
+    assert sourced < validated < effective
     assert "unset A2A_API_KEY" in text
     assert "export" not in re.sub(r"export LC_ALL", "", code_without_strings()), "only LC_ALL is exported"
-    names = ("A2A_SERVER_URL", "A2A_KEY_FILE", "A2A_CARD", "A2A_AGY_KEY_FILE", "A2A_AGY_CARD")
-    lines = text.splitlines()
-    loaded = next(i for i, line in enumerate(lines) if "a2a_load_config" in line)
-    first_read = next(i for i, line in enumerate(lines) if any(f"${{{n}:-" in line for n in names))
-    assert loaded < first_read
+    for old in ("A2A_SERVER_URL", "A2A_KEY_FILE", "A2A_CARD", "A2A_AGY_KEY_FILE", "A2A_AGY_CARD"):
+        assert f"${{{old}" not in text and f"${old}" not in text, f"{old} is read from the environment"
+    for name in ("A2A_C_SERVER_URL", "A2A_C_CARD", "A2A_C_KEY_FILE"):
+        assert name not in text, "the doctor takes its values from `a2a_jq_config effective`, not from a2a_load_config"
 
 
 def curl_calls() -> list[str]:

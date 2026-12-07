@@ -41,6 +41,8 @@ AGY_LISTEN = "a2a-agy-listen"
 CLAUDE_ONLY = {"a2a-register", "a2a-listen", "a2a-pending"}
 # The doctor is run by hand, never as a hook: it is in neither hooks file (docs/specs/doctor.md).
 DOCTOR = "a2a-doctor"
+# The host wrapper of `a2a-coord config ...`, run by hand, never as a hook (docs/specs/config.md section 4).
+CONFIG_CLI = "a2a-config"
 # The Claude Code MCP headersHelper is run by Claude Code via claude/mcp.json, never as a hook.
 MCP_HELPER = "a2a-mcp-headers"
 CLAUDE_ROOT_PREFIX = "${CLAUDE_PLUGIN_ROOT}/bin/"
@@ -167,10 +169,11 @@ def test_the_agy_only_scripts_are_listed_in_the_agy_hooks_only():
         assert name not in json.dumps(load(PLUGIN_DIR / "hooks.json")), f"{name} is Claude-only"
 
 
-def test_the_bin_directory_holds_exactly_the_known_scripts_the_doctor_and_the_settings_lib():
+def test_the_bin_directory_holds_exactly_the_known_scripts_the_doctor_the_config_cli_and_the_lib():
     bin_dir = PLUGIN_DIR / "bin"
-    assert {p.name for p in bin_dir.iterdir()} == AGY_ONLY | CLAUDE_ONLY | {DOCTOR, MCP_HELPER, AGY_LISTEN, "a2a-lib.sh"}
+    assert {p.name for p in bin_dir.iterdir()} == AGY_ONLY | CLAUDE_ONLY | {DOCTOR, MCP_HELPER, AGY_LISTEN, CONFIG_CLI, "a2a-lib.sh"}
     assert not is_executable(bin_dir / "a2a-lib.sh"), "the lib is sourced, never run"
+    assert is_executable(bin_dir / CONFIG_CLI), "the config CLI is run by hand: it must be executable"
     assert is_executable(bin_dir / DOCTOR), "the doctor is run by hand: it must be executable"
     assert is_executable(bin_dir / MCP_HELPER), "the MCP headers helper is run by Claude Code: it must be executable"
 
@@ -182,18 +185,44 @@ def test_neither_hooks_file_names_the_doctor_or_mcp_helper():
         text = path.read_text()
         assert DOCTOR not in text, f"{path.name} names the doctor"
         assert MCP_HELPER not in text, f"{path.name} names the MCP helper"
+        assert CONFIG_CLI not in text, f"{path.name} names the config CLI"
     assert DOCTOR not in {Path(c).name for _e, c, _t in agy_commands()}
     assert DOCTOR not in {re.search(r"/bin/([a-z0-9-]+)", c).group(1) for _e, c in claude_commands()}  # type: ignore[union-attr]
 
 
-def test_every_script_that_reads_a_setting_sources_the_lib_before_it_reads_one():
-    names = ("A2A_SERVER_URL", "A2A_KEY_FILE", "A2A_CARD", "A2A_AGY_KEY_FILE", "A2A_AGY_CARD")
-    for name in sorted(AGY_ONLY | CLAUDE_ONLY | {DOCTOR, MCP_HELPER, AGY_LISTEN}):
+def test_every_hook_loads_config_json_before_it_reads_a_setting_and_no_script_reads_an_old_tunable():
+    """A hook calls `a2a_load_config` before its first `$A2A_C_*` (the settings of config.json), and the only
+    `A2A_*` names the scripts use are the bootstrap, per-job and library-internal ones: an old tunable
+    (A2A_SERVER_URL, A2A_KEY_FILE, A2A_CARD, A2A_ROUND_S, ...) is read by no script."""
+    allowed = {
+        "A2A_CONFIG_FILE", "A2A_STATE_DIR", "A2A_PROC_DIR", "A2A_LISTEN_BACKGROUND", "A2A_OWNER_PID",
+        "A2A_RESOLVED_KEYFILE", "A2A_AGY_KEY", "A2A_JQ_PROG", "A2A_CONFIG_PATH", "A2A_SCHEMA_PATH", "A2A_API_KEY",
+    }  # fmt: skip
+    for name in sorted(AGY_ONLY | CLAUDE_ONLY | {MCP_HELPER, AGY_LISTEN}):
         code = [line for line in (PLUGIN_DIR / "bin" / name).read_text().splitlines() if not line.lstrip().startswith("#")]
         source = next((i for i, line in enumerate(code) if "a2a_load_config" in line), None)
-        assert source is not None, f"{name} never loads the settings file"
-        first_read = next((i for i, line in enumerate(code) if any(f"${{{n}:-" in line for n in names)), None)
-        assert first_read is None or source < first_read, f"{name} reads a setting before the lib is sourced"
+        assert source is not None, f"{name} never loads config.json"
+        first_read = next((i for i, line in enumerate(code) if "A2A_C_" in line), None)
+        assert first_read is None or source < first_read, f"{name} reads a setting before config.json is loaded"
+    for name in sorted(AGY_ONLY | CLAUDE_ONLY | {MCP_HELPER, AGY_LISTEN, "a2a-lib.sh"}):
+        for line in (PLUGIN_DIR / "bin" / name).read_text().splitlines():
+            if line.lstrip().startswith("#"):
+                continue
+            for var in re.findall(r"A2A_[A-Z0-9_]+", line):
+                if var.startswith(("A2A_C_", "A2A_CFG_")) or var in allowed:
+                    assert var != "A2A_API_KEY" or line.lstrip().startswith("unset"), f"{name} reads A2A_API_KEY: {line}"
+                    continue
+                raise AssertionError(f"{name} uses {var}, which is neither config.json, a bootstrap nor a per-job variable: {line}")
+
+
+def test_the_doctor_loads_the_lib_and_the_config_cli_is_a_uv_wrapper():
+    doctor = [line for line in (PLUGIN_DIR / "bin" / DOCTOR).read_text().splitlines() if not line.lstrip().startswith("#")]
+    sourced = next((i for i, line in enumerate(doctor) if "a2a-lib.sh" in line and ". " in line), None)
+    validated = next((i for i, line in enumerate(doctor) if "a2a_validate_config" in line), None)
+    assert sourced is not None and validated is not None and sourced < validated
+    cli = (PLUGIN_DIR / "bin" / CONFIG_CLI).read_text()
+    assert cli.startswith("#!/bin/sh\n")
+    assert 'exec uv run --quiet --project "$DIR/../servers/coordination" a2a-coord config "$@"' in cli
 
 
 # MCP entries --------------------------------------------------------------------------------

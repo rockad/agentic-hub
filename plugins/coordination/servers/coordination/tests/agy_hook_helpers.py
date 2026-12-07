@@ -24,6 +24,7 @@ from pathlib import Path
 
 import pytest
 from conftest import PLUGIN_DIR, free_port
+from hook_config import config_env, unique_config_path, write_config
 
 from coordination.mcp.frame import SESSION_START_RULE
 
@@ -108,11 +109,25 @@ class Result:
     seconds: float
 
 
-def hook_env(base: Path, *, url: str, key_file: Path | None, **extra: str) -> dict[str, str]:
-    """A scratch environment: PATH and nothing of the real one, so no real A2A_* setting leaks in."""
-    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(base), "A2A_SERVER_URL": url, "A2A_AGY_CARD": CARD}
+def hook_env(
+    base: Path,
+    *,
+    url: str,
+    key_file: Path | None,
+    client: dict[str, object] | None = None,
+    harness: dict[str, object] | None = None,
+    **extra: str,
+) -> dict[str, str]:
+    """A scratch environment: PATH and nothing of the real one, so no real A2A_* variable leaks in. Every
+    tunable is a key of a fresh config.json (WS-C): `client.server_url`, `harnesses.antigravity.card` and
+    `.key_file`, plus `client` (more `client` keys) and `harness` (more `harnesses.antigravity` keys, for
+    example `listen_max_s`). `extra` is environment only; the file is named by `A2A_CONFIG_FILE`."""
+    agy_body: dict[str, object] = {"card": CARD}
     if key_file is not None:
-        env["A2A_AGY_KEY_FILE"] = str(key_file)
+        agy_body["key_file"] = str(key_file)
+    agy_body.update(harness or {})
+    cfg = write_config(unique_config_path(base), client={"server_url": url, **(client or {})}, harnesses={"antigravity": agy_body})
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(base), **config_env(cfg)}
     env.update(extra)
     return env
 

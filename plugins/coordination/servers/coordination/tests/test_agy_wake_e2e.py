@@ -28,6 +28,7 @@ import time
 import httpx
 from agy_hook_helpers import PENDING, SESSION, hook_env, hook_input, run_hook, write_key_file
 from auth_helpers import bearer
+from hook_config import update_config
 from hook_helpers import DASH, kill_quietly, plugin_file, wait_for
 from mcp_helpers import CARD_AGY, CARD_CLAUDE, H_CLAUDE, local_caller
 from test_wake_e2e import served  # noqa: F401  (the fixture: real uvicorn + real Postgres)
@@ -42,7 +43,7 @@ REARM = "[a2a] listener not armed: re-arm it (skill a2a-wake)."
 @pytest.fixture
 def agy_env(served, tmp_path):  # noqa: F811
     key_file = write_key_file(tmp_path, served.env.keys.agy)
-    env = hook_env(tmp_path, url=served.url, key_file=key_file, A2A_AGY_CARD=CARD_AGY)
+    env = hook_env(tmp_path, url=served.url, key_file=key_file, harness={"card": CARD_AGY})
     env["A2A_STATE_DIR"] = str(tmp_path / "state")
     return env
 
@@ -60,9 +61,11 @@ def view(served) -> dict:  # noqa: F811
     return r.json()
 
 
-def start_listener(agy_env, conv: str = CONV, **extra: str) -> subprocess.Popen[str]:
+def start_listener(agy_env, conv: str = CONV, **client: object) -> subprocess.Popen[str]:
+    """The listener with `client` keys (a 30 s round unless one is given) written into the environment's config.json."""
     script = plugin_file("bin/a2a-agy-listen")
-    env = {**agy_env, "A2A_ROUND_S": "30", **extra}
+    update_config(agy_env["A2A_CONFIG_FILE"], client={"listen_round_s": 30, **client})
+    env = dict(agy_env)
     return subprocess.Popen(
         [DASH, str(script), conv], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env
     )
@@ -107,7 +110,7 @@ def test_a_park_after_a_refused_first_attempt_still_opts_the_session_in(served, 
     """Both halves joined: the listener's first attempt is a 410 (the conversation is not registered yet, inside
     the start window), then the registration lands and it parks. That park is still round 1 on the wire, so the
     server records the opt-in and, once the listener is gone, asks for a re-arm."""
-    proc = start_listener(agy_env, A2A_410_RETRY_S="60", A2A_ROUND_S="1")
+    proc = start_listener(agy_env, listen_retry_410_s=60, listen_round_s=1)
     try:
         time.sleep(1.5)  # at least one 410 answered, the listener is retrying
         assert proc.poll() is None
@@ -138,7 +141,7 @@ def test_a_session_that_never_parked_is_never_asked_to_rearm(served, agy_env):  
 
 
 def test_a_listener_under_an_unknown_conversation_leaves_silently(served, agy_env):  # noqa: F811
-    proc = start_listener(agy_env, conv="00000000-0000-4000-8000-0000000000ff", A2A_410_RETRY_S="1")
+    proc = start_listener(agy_env, conv="00000000-0000-4000-8000-0000000000ff", listen_retry_410_s=1)
     try:
         out, err = proc.communicate(timeout=30)
     finally:

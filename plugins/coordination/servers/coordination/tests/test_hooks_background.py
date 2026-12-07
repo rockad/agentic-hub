@@ -1,5 +1,5 @@
-"""Decision Z24 (WS1b): the opt-in background listener. `A2A_LISTEN_BACKGROUND=1` (environment or the
-settings file) lets a Claude session with `CLAUDE_CODE_SESSION_ATTENDED=0` run `a2a-listen` and be
+"""Decision Z24 (WS1b): the opt-in background listener. `A2A_LISTEN_BACKGROUND=1` (a per-job environment
+variable; since WS-C there is no file source) lets a Claude session with `CLAUDE_CODE_SESSION_ATTENDED=0` run `a2a-listen` and be
 registered by `a2a-register`; any other value, or none, keeps the attended guard of Z21 item 4. Stub
 server, no Docker, scripts run under dash as a hook would run them.
 
@@ -9,7 +9,8 @@ What each test pins:
   request, a guard line in the log);
 - with the setting, a background listener parks, a 200 wakes it with the same constant text and exit 2
   (Stop, UserPromptSubmit and SessionStart alike), and a 408 round loops;
-- the setting comes from the settings file as well, and a non-empty environment value beats it;
+- the setting has no file source: a leftover settings file, an `A2A_SETTINGS_FILE` and a `listen_background`
+  key in config.json (an unknown key, so an invalid file) change nothing;
 - every other guard still holds in a background session (no key, bad session id, an owner that is
   gone, a 409, the 410 notice with its marker, stderr carries only the constant lines);
 - `a2a-register` registers and ends a background session only with the setting; `a2a-pending` has no
@@ -28,8 +29,8 @@ import signal
 import subprocess
 import time
 
+from hook_config import write_raw
 from hook_helpers import (
-    CARD,
     HANDLE,
     SID,
     Reply,
@@ -123,7 +124,7 @@ def test_with_the_setting_a_background_listener_parks_until_the_wake(listen, stu
     same loop as an attended one, so a 408 round is followed by the next round."""
     stub.script("/wake/listen", listen_reply(408), Reply(200, "2", delay=1.5))
     t0 = time.monotonic()
-    r = run_script(listen, stdin=stop(), env=hook_env(stub.url, A2A_ROUND_S="1", **BG_ON))
+    r = run_script(listen, stdin=stop(), env=hook_env(stub.url, client={"listen_round_s": 1}, **BG_ON))
     assert r.returncode == 2 and r.stderr == WAKE.format(n=2) and r.stdout == ""
     assert time.monotonic() - t0 >= 1.4
     assert [q.headers["x-coord-again"] for q in stub.requests("/wake/listen")] == ["1", "2"]
@@ -136,29 +137,40 @@ def test_the_setting_changes_nothing_for_an_attended_session(listen, stub, hook_
     assert "background session" not in log_text(hook_env)
 
 
-def test_the_setting_comes_from_the_settings_file(listen, stub, hook_env):
+def test_a_leftover_settings_file_with_the_setting_is_not_read(listen, stub, hook_env):
+    """Since WS-C the setting has no file source. The old settings file (named by A2A_SETTINGS_FILE, or at the
+    default path under HOME) is not read: the background session keeps the attended guard."""
     stub.script("/wake/listen", listen_reply(200, "4"))
     path = settings_file(hook_env, "# background listener", "A2A_LISTEN_BACKGROUND=1")
+    default = hook_env.tmp / "home" / ".config" / "a2a-coord"
+    default.mkdir(parents=True)
+    (default / "settings").write_text("A2A_LISTEN_BACKGROUND=1\n")
+    (default / "settings").chmod(0o600)
     r = run_script(listen, stdin=stop(), env=hook_env(stub.url, A2A_SETTINGS_FILE=str(path), CLAUDE_PID=str(os.getpid()), **BG))
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+    assert stub.requests() == []
+    assert "guard: CLAUDE_CODE_SESSION_ATTENDED=0" in log_text(hook_env)
+
+
+def test_a_listen_background_key_in_config_json_is_an_unknown_key_and_refuses_the_file(listen, stub, hook_env):
+    """There is no file source of the setting, so a `listen_background` key is a typo of a key that does not
+    exist: the file is invalid, the listener makes no request and says why in its log."""
+    stub.script("/wake/listen", listen_reply(200, "4"))
+    env = hook_env(stub.url, CLAUDE_PID=str(os.getpid()), **BG)
+    write_raw(hook_env.config, '{"client": {"listen_background": true}}')
+    r = run_script(listen, stdin=stop(), env=env)
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+    assert stub.requests() == []
+    assert "config.json is invalid" in log_text(hook_env)
+
+
+def test_the_variable_is_per_job_the_environment_is_the_only_source(listen, stub, hook_env):
+    """The setting still works from the environment (the per-job route, claude --bg --settings): with
+    exactly 1 the session is woken, with a leftover settings file saying 0 the file changes nothing."""
+    stub.script("/wake/listen", listen_reply(200, "4"))
+    path = settings_file(hook_env, "A2A_LISTEN_BACKGROUND=0")
+    r = run_script(listen, stdin=stop(), env=hook_env(stub.url, A2A_SETTINGS_FILE=str(path), **BG_ON))
     assert r.returncode == 2 and r.stderr == WAKE.format(n=4)
-
-
-@pytest.mark.parametrize("line", ["A2A_LISTEN_BACKGROUND=true", "A2A_LISTEN_BACKGROUND=0", "A2A_LISTEN_BACKGROUND=", "A2A_LISTEN_BACKGROUND=11"])
-def test_a_settings_file_value_other_than_1_keeps_the_guard(listen, stub, hook_env, line):
-    stub.script("/wake/listen", listen_reply(200, "4"))
-    path = settings_file(hook_env, line)
-    r = run_script(listen, stdin=stop(), env=hook_env(stub.url, A2A_SETTINGS_FILE=str(path), **BG))
-    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
-    assert stub.requests() == []
-
-
-def test_a_non_empty_environment_value_beats_the_settings_file(listen, stub, hook_env):
-    """A session can opt out of a global opt-in: the environment wins, as for every other setting."""
-    stub.script("/wake/listen", listen_reply(200, "4"))
-    path = settings_file(hook_env, "A2A_LISTEN_BACKGROUND=1")
-    r = run_script(listen, stdin=stop(), env=hook_env(stub.url, A2A_SETTINGS_FILE=str(path), A2A_LISTEN_BACKGROUND="0", **BG))
-    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
-    assert stub.requests() == []
 
 
 # ---- every other guard still holds in a background session ------------------------------------
@@ -168,20 +180,20 @@ BYPASS_LINE = "background session: A2A_LISTEN_BACKGROUND=1, the attended guard d
 
 
 @pytest.mark.parametrize(
-    ("stdin", "extra", "guard_line"),
+    ("stdin", "harness", "guard_line"),
     [
         (hook_json("Stop", sid="bad id!"), {}, "guard: session_id missing or fails"),
         (hook_json("SessionEnd"), {}, "guard: event is not Stop, UserPromptSubmit or SessionStart"),
         (hook_json("SessionStart", source="compact"), {}, "guard: SessionStart source is not startup, resume or clear"),
-        (stop(), {"A2A_KEY_FILE": "/nonexistent/key"}, "no usable API key in the key file"),
+        (stop(), {"key_file": "/nonexistent/key"}, "no usable API key in the key file"),
     ],
     ids=["bad-session-id", "wrong-event", "compact", "no-key"],
 )
-def test_the_other_guards_still_apply_with_the_setting(listen, stub, hook_env, stdin, extra, guard_line):
+def test_the_other_guards_still_apply_with_the_setting(listen, stub, hook_env, stdin, harness, guard_line):
     """The log shows that the attended guard was passed (the bypass line) and that the named guard,
     not the old attended one, ended the run: with the old scripts this fails on the bypass line."""
     stub.script("/wake/listen", listen_reply(200, "1"))
-    r = run_script(listen, stdin=stdin, env=hook_env(stub.url, **BG_ON, **extra))
+    r = run_script(listen, stdin=stdin, env=hook_env(stub.url, harness=harness, **BG_ON))
     assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
     log = log_text(hook_env)
     assert BYPASS_LINE in log and guard_line in log
@@ -207,7 +219,7 @@ def test_the_owner_dying_while_a_background_listener_is_parked_ends_it_and_posts
     parent = subprocess.Popen(["sleep", "600"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     stub.script("/wake/listen", Reply(408, "", delay=60.0))
     stub.script("/sessions/end", Reply(200, "{}"))
-    env = hook_env(stub.url, A2A_ROUND_S="900", **{**BG_ON, "CLAUDE_PID": str(parent.pid)})
+    env = hook_env(stub.url, client={"listen_round_s": 900}, **{**BG_ON, "CLAUDE_PID": str(parent.pid)})
     proc = start_script(listen, stdin=stop(), env=env)
     try:
         wait_for(lambda: stub.requests("/wake/listen"), 10, "the background listener to park")
@@ -323,11 +335,13 @@ def test_register_registers_and_ends_a_background_session_with_the_setting(regis
     assert (hook_env.state / f"notice-{SID}").exists(), "the end marker, so the listener leaves silently"
 
 
-def test_register_takes_the_setting_from_the_settings_file(register, stub, hook_env):
+def test_register_does_not_take_the_setting_from_a_leftover_settings_file(register, stub, hook_env):
+    """The old test read the setting from the settings file; the file is gone as a source (WS-C)."""
     stub.script("/sessions", session_reply())
     path = settings_file(hook_env, "A2A_LISTEN_BACKGROUND=1")
     r = run_script(register, ["start"], stdin=hook_json("SessionStart"), env=hook_env(stub.url, A2A_SETTINGS_FILE=str(path), **BG))
-    assert r.returncode == 0 and CARD in r.stdout and len(stub.requests("/sessions")) == 1
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+    assert stub.requests() == []
 
 
 def test_pending_has_no_attended_guard_with_or_without_the_setting(pending, stub, hook_env):

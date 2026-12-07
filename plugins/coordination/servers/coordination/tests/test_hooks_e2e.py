@@ -62,9 +62,8 @@ def real(served, tmp_path):
     (tmp_path / "home").mkdir()
     key_file, key = make_key_file(tmp_path, served.env.keys.claude)
 
-    def make(**extra: str) -> dict[str, str]:
-        extra.setdefault("A2A_CARD", CARD_CLAUDE)
-        return base_env(tmp_path, served.url, key_file, **extra)
+    def make(*, client: dict[str, object] | None = None, harness: dict[str, object] | None = None, **extra: str) -> dict[str, str]:
+        return base_env(tmp_path, served.url, key_file, client=client, harness={"card": CARD_CLAUDE, **(harness or {})}, **extra)
 
     make.key = key  # type: ignore[attr-defined]
     make.key_file = key_file  # type: ignore[attr-defined]
@@ -157,7 +156,7 @@ def test_register_end_ends_the_session_on_the_server(scripts, real):
 
 def test_a_key_of_another_card_cannot_register_a_claude_session(scripts, real):
     r = run_script(
-        scripts["a2a-register"], ["start"], stdin=hook_json("SessionStart"), env=real(A2A_CARD=CARD_AGY)
+        scripts["a2a-register"], ["start"], stdin=hook_json("SessionStart"), env=real(harness={"card": CARD_AGY})
     )
     assert r.returncode == 0 and r.stdout == "" and r.stderr == "", "403 wrong_card: nothing is printed"
     assert sessions(real) == []
@@ -186,7 +185,7 @@ def test_a_task_wakes_the_parked_listener_with_the_constant_stub_and_exit_2(scri
 
 def test_408_rounds_loop_against_the_real_server_until_a_task_arrives(scripts, real):
     handle = register(scripts, real, session_title="rounds")
-    proc = start_script(scripts["a2a-listen"], stdin=STOP, env=real(A2A_ROUND_S="1", CLAUDE_PID=str(os.getpid())))
+    proc = start_script(scripts["a2a-listen"], stdin=STOP, env=real(client={"listen_round_s": 1}, CLAUDE_PID=str(os.getpid())))
     try:
         wait_listening(real, handle)
         time.sleep(3.5)  # at least two 408 rounds
@@ -271,7 +270,7 @@ def test_410_unregistered_is_retried_until_the_parallel_registration_lands(scrip
 
 
 def test_410_unregistered_that_never_resolves_is_final_after_the_window(scripts, real):
-    r = run_script(scripts["a2a-listen"], stdin=hook_json("SessionStart", source="startup"), env=real(A2A_410_RETRY_S="2", CLAUDE_PID=str(os.getpid())), timeout=30)
+    r = run_script(scripts["a2a-listen"], stdin=hook_json("SessionStart", source="startup"), env=real(client={"listen_retry_410_s": 2}, CLAUDE_PID=str(os.getpid())), timeout=30)
     assert r.returncode == 2 and r.stderr == stopped_text(410)
 
 
@@ -279,14 +278,14 @@ def test_an_unknown_key_is_401_and_a_wrong_scope_key_is_403_each_told_once(scrip
     register(scripts, real)
     # 401: a well-formed key the server does not know
     bad_file, _ = make_key_file(real.tmp / "home")
-    env401 = real(A2A_KEY_FILE=str(bad_file), CLAUDE_PID=str(os.getpid()), A2A_STATE_DIR=str(real.tmp / "s401"))
+    env401 = real(harness={"key_file": str(bad_file)}, CLAUDE_PID=str(os.getpid()), A2A_STATE_DIR=str(real.tmp / "s401"))
     first = run_script(scripts["a2a-listen"], stdin=STOP, env=env401)
     assert first.returncode == 2 and first.stderr == stopped_text(401)
     second = run_script(scripts["a2a-listen"], stdin=STOP, env=env401)
     assert second.returncode == 0 and second.stderr == ""
     # 403: a remote-peer key never reaches /wake/*
     peer_file, _ = make_key_file(real.tmp / "home", real.served.env.keys.peer)
-    env403 = real(A2A_KEY_FILE=str(peer_file), CLAUDE_PID=str(os.getpid()), A2A_STATE_DIR=str(real.tmp / "s403"))
+    env403 = real(harness={"key_file": str(peer_file)}, CLAUDE_PID=str(os.getpid()), A2A_STATE_DIR=str(real.tmp / "s403"))
     first = run_script(scripts["a2a-listen"], stdin=STOP, env=env403)
     assert first.returncode == 2 and first.stderr == stopped_text(403)
     second = run_script(scripts["a2a-listen"], stdin=STOP, env=env403)
@@ -355,7 +354,7 @@ def test_pending_for_an_unregistered_session_is_silent_and_a_bad_key_does_not_bl
     r = run_script(scripts["a2a-pending"], stdin=hook_json("UserPromptSubmit", sid="not-registered-anywhere"), env=real())
     assert r.returncode == 0 and r.stdout == "" and r.stderr == ""
     bad_file, _ = make_key_file(real.tmp / "home")
-    r = run_script(scripts["a2a-pending"], stdin=hook_json("UserPromptSubmit"), env=real(A2A_KEY_FILE=str(bad_file)))
+    r = run_script(scripts["a2a-pending"], stdin=hook_json("UserPromptSubmit"), env=real(harness={"key_file": str(bad_file)}))
     assert r.returncode == 0 and r.stdout == ""
 
 

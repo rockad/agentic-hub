@@ -30,8 +30,9 @@ from pathlib import Path
 
 import pytest
 from conftest import PLUGIN_DIR, free_port
+from hook_config import config_env, unique_config_path, write_config
 
-SID = "3f2a9c1d-0000-4000-8000-00000000abcd"
+SID ="3f2a9c1d-0000-4000-8000-00000000abcd"
 SID8 = "3f2a9c1d"
 CARD = "claude-code@box"
 HANDLE = f"{CARD}/agents-52~{SID8}"
@@ -64,14 +65,32 @@ def hook_json(event: str, sid: str = SID, **extra: object) -> str:
     return json.dumps({"session_id": sid, "hook_event_name": event, **extra})
 
 
-def base_env(tmp: Path, url: str, key_file: Path, **extra: str) -> dict[str, str]:
+def base_env(
+    tmp: Path,
+    url: str,
+    key_file: Path | None,
+    *,
+    client: dict[str, object] | None = None,
+    harness: dict[str, object] | None = None,
+    harness_name: str = "claude-code",
+    **extra: str,
+) -> dict[str, str]:
+    """The environment of a Claude hook run (`harness_name="antigravity"` for the agy listener: the same file
+    with the antigravity block, card `antigravity@box`). Every tunable is a key of a fresh config.json (WS-C): the server
+    URL, the card and the key file of `claude-code`, plus `client` (keys of the `client` section) and
+    `harness` (more keys of `harnesses.claude-code`). `extra` is environment only (PATH, A2A_STATE_DIR,
+    CLAUDE_*, A2A_OWNER_PID, A2A_LISTEN_BACKGROUND ...); the file is named by `A2A_CONFIG_FILE`."""
+    (tmp / "home").mkdir(exist_ok=True)
+    body: dict[str, object] = {"card": CARD if harness_name == "claude-code" else "antigravity@box"}
+    if key_file is not None:
+        body["key_file"] = str(key_file)
+    body.update(harness or {})
+    cfg = write_config(unique_config_path(tmp), client={"server_url": url, **(client or {})}, harnesses={harness_name: body})
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "HOME": str(tmp / "home"),
         "LANG": "C",
-        "A2A_KEY_FILE": str(key_file),
-        "A2A_SERVER_URL": url,
-        "A2A_CARD": CARD,
+        **config_env(cfg),
         "A2A_STATE_DIR": str(tmp / "state"),
         "CLAUDE_CODE_SESSION_ATTENDED": "1",
     }
@@ -328,8 +347,17 @@ def hook_env(tmp_path):
     (tmp_path / "home").mkdir()
     key_file, key = make_key_file(tmp_path)
 
-    def make(url: str, **extra: str) -> dict[str, str]:
-        return base_env(tmp_path, url, key_file, **extra)
+    def make(
+        url: str,
+        *,
+        client: dict[str, object] | None = None,
+        harness: dict[str, object] | None = None,
+        harness_name: str = "claude-code",
+        **extra: str,
+    ) -> dict[str, str]:
+        env = base_env(tmp_path, url, key_file, client=client, harness=harness, harness_name=harness_name, **extra)
+        make.config = Path(env["A2A_CONFIG_FILE"])  # type: ignore[attr-defined]
+        return env
 
     make.key = key  # type: ignore[attr-defined]
     make.key_file = key_file  # type: ignore[attr-defined]

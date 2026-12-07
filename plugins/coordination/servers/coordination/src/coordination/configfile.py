@@ -322,8 +322,9 @@ def _section_value(data: Mapping[str, Any], key: Key) -> Any:
 
 
 def trust_problem(mode: int, uid: int, euid: int) -> str | None:
-    """Why a config file cannot be trusted, or None. The rule of the hooks (bin/a2a-lib.sh): nobody but its
-    owner may write it, and the owner is the account that runs the reader or root.
+    """Why a config file cannot be trusted, or None. This is the SERVER's rule, which is looser than the
+    hooks' (bin/a2a-lib.sh): the hooks need the file owned by the user who runs them, the server accepts the
+    running user or root. Both refuse a group or other write bit.
 
     - Group or other write bit (`mode & 0o022`): another account could change `allow_writes`, `exposure_stage`,
       `allowed_hosts` or `client.server_url`, so it is refused whatever the owner is.

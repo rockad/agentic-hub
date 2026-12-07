@@ -109,7 +109,7 @@ install -d -m 700 ~/.local/share/a2a-coord/dumps
 
 ## 6. The cards file, `config.json` and `A2A_CONFIG_DIR`
 
-The server reads its Agent Card definitions from `/config/cards.yaml`, which compose mounts read-only from the host directory `A2A_CONFIG_DIR`. The repository's `config/cards.yaml` is an empty placeholder (`cards: []`): with it the server starts, but no key can be issued for a card that does not exist.
+The server reads its Agent Card definitions from `/config/cards.yaml`, which compose mounts read-only from the host directory `A2A_CONFIG_DIR`. The repository's `config/cards.yaml` is an empty placeholder (`cards: []`): with it the server starts, but no key can be issued for a card that does not exist. The repository's `config/config.json` is a valid defaults file, so a plain checkout starts too, but run `chmod 600 config/config.json` first if your umask left it group-writable (umask 002 gives 0664, and the server refuses a file that group or others can write; under umask 022 it is 0644 and the server accepts it; [`../specs/config.md`](../specs/config.md) section 5).
 
 Create your own cards directory, outside the repo:
 

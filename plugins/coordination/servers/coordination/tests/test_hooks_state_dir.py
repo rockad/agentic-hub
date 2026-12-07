@@ -34,6 +34,8 @@ from hook_helpers import hook_env, stub  # noqa: F401  (fixtures)
 pytestmark = pytest.mark.hooks
 
 LISTENERS = [("bin/a2a-listen", "run"), ("bin/a2a-agy-listen", "agy-run")]
+# the listener runs one-second rounds with a one-second owner-watch tick (the old A2A_ROUND_S=1, A2A_POLL_S=1)
+SHORT_ROUND = {"listen_round_s": 1, "listen_poll_s": 1}
 
 
 def listener_args(name: str) -> tuple[list[str], str]:
@@ -66,7 +68,7 @@ def run_listener(name: str, tmp: Path, env: dict[str, str], *, seconds: float = 
     args, stdin = listener_args(name)
     owner = subprocess.Popen(["sleep", str(seconds)])
     try:
-        env = {**env, "A2A_OWNER_PID": str(owner.pid), "A2A_POLL_S": "1", "A2A_ROUND_S": "1"}
+        env = {**env, "A2A_OWNER_PID": str(owner.pid)}
         return hh.run_script(hh.plugin_file(name), args, stdin=stdin, env=env, timeout=30)
     finally:
         owner.kill()
@@ -76,9 +78,9 @@ def run_listener(name: str, tmp: Path, env: dict[str, str], *, seconds: float = 
 def make_env(name: str, tmp: Path, stub_url: str, fakebin: Path, state: Path) -> dict[str, str]:
     if name == "bin/a2a-agy-listen":
         key_file = agy.write_key_file(tmp, agy.throwaway_key())
-        return agy.hook_env(tmp, url=stub_url, key_file=key_file, PATH=hh.path_with(fakebin), A2A_STATE_DIR=str(state))
+        return agy.hook_env(tmp, url=stub_url, key_file=key_file, client=SHORT_ROUND, PATH=hh.path_with(fakebin), A2A_STATE_DIR=str(state))
     key_file, _ = hh.make_key_file(tmp)
-    return hh.base_env(tmp, stub_url, key_file, PATH=hh.path_with(fakebin), A2A_STATE_DIR=str(state))
+    return hh.base_env(tmp, stub_url, key_file, client=SHORT_ROUND, PATH=hh.path_with(fakebin), A2A_STATE_DIR=str(state))
 
 
 @pytest.fixture
@@ -139,7 +141,7 @@ def test_a_symlink_planted_at_the_old_predictable_names_is_never_touched_or_foll
     plant = "; ".join(f"ln -s '{v}' '{state}/{prefix}.'$$'.{s}'" for s, v in victims.items())
     owner = subprocess.Popen(["sleep", "2"])
     try:
-        env = {**env, "A2A_OWNER_PID": str(owner.pid), "A2A_POLL_S": "1", "A2A_ROUND_S": "1"}
+        env = {**env, "A2A_OWNER_PID": str(owner.pid)}
         script = hh.plugin_file(name)
         proc = subprocess.run(
             ["sh", "-c", f'{plant}; exec "$0" "$@"', hh.DASH, str(script), *args],

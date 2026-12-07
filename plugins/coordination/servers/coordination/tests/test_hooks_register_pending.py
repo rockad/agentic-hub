@@ -12,6 +12,7 @@ Acceptance covered (plan S1-CLAUDE, api 11.1, BP5):
 - the key reaches curl on stdin only: never in argv, never in curl's environment.
 """
 
+
 from __future__ import annotations
 
 import pytest
@@ -24,19 +25,18 @@ import time
 
 import pytest
 from coordination.mcp.frame import SESSION_START_RULE
+from hook_config import CONSTANT_LINE, write_raw
 from hook_helpers import (
     CARD,
     HANDLE,
     SID,
     Reply,
-    hook_env,  # noqa: F401  (fixture)
     hook_json,
     plugin_file,
     processes_with_bytes_in_cmdline,
     run_script,
     session_reply,
     start_script,
-    stub,  # noqa: F401  (fixture)
     cmdline_of,
     environ_of,
     find_curl_child,
@@ -232,7 +232,7 @@ def test_register_with_an_unknown_mode_does_nothing(register, stub, hook_env):
 @pytest.mark.parametrize("script_name,args", [("bin/a2a-register", ["start"]), ("bin/a2a-register", ["end"]), ("bin/a2a-pending", [])])
 def test_no_key_file_means_no_request(stub, hook_env, script_name, args):
     script = plugin_file(script_name)
-    env = hook_env(stub.url, A2A_KEY_FILE=str(hook_env.tmp / "missing"), A2A_API_KEY="a2ak_test_fromenv_secretvalue")
+    env = hook_env(stub.url, harness={"key_file": str(hook_env.tmp / "missing")}, A2A_API_KEY="a2ak_test_fromenv_secretvalue")
     r = run_script(script, args, stdin=hook_json("UserPromptSubmit"), env=env)
     assert r.returncode == 0 and r.stdout == ""
     assert stub.requests() == [], "the key is read from the file only, never from A2A_API_KEY"
@@ -436,7 +436,22 @@ def test_pending_handles_a_multiline_prompt_and_a_large_input(pending, stub, hoo
 
 
 @pytest.mark.parametrize("url", ["http://", "notaurl", "file:///nonexistent"])
-def test_odd_server_urls_are_a_silent_exit_0(register, pending, stub, hook_env, url):
+def test_odd_server_urls_make_the_config_invalid_and_no_request_is_made(register, pending, stub, hook_env, url):
+    """A server URL the schema refuses (no host, no scheme, a file: scheme) makes the whole file invalid:
+    each script exits 0, makes no request, and the two that print a line print the constant one."""
+    env = hook_env(stub.url)
+    write_raw(hook_env.config, json.dumps({"client": {"server_url": url}}))
+    for script, args in ((register, ["start"]), (register, ["end"]), (pending, [])):
+        r = run_script(script, args, stdin=hook_json("UserPromptSubmit"), env=env)
+        assert r.returncode == 0 and r.stderr == ""
+        assert (CONSTANT_LINE in r.stdout) == (args != ["end"]), (args, r.stdout)
+    assert stub.requests() == []
+
+
+@pytest.mark.parametrize("url", ["http://[::2]:8120", "http://127.1", "http://localhost.evil.test"])
+def test_a_schema_valid_url_the_hook_refuses_is_a_silent_exit_0(register, pending, stub, hook_env, url):
+    """The second layer: the schema accepts the URL, `a2a_url_check` refuses plain http to a host that is not
+    loopback (and a bracket other than [::1]): silent exit 0, nothing printed, no request."""
     for script, args in ((register, ["start"]), (register, ["end"]), (pending, [])):
         r = run_script(script, args, stdin=hook_json("UserPromptSubmit"), env=hook_env(url))
-        assert r.returncode == 0 and r.stdout == ""
+        assert (r.returncode, r.stdout, r.stderr) == (0, "", "")

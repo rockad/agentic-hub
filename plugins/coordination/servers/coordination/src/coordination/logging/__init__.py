@@ -1,7 +1,7 @@
 """Structured logging for the coordination server (S1-OBS).
 
 `configure_logging(level)` is called once, from `app.main`. Every record then goes out as one
-JSON line with credentials scrubbed (`redact`). The level is `A2A_LOG_LEVEL` (spec 1.5).
+JSON line with credentials scrubbed (`redact`). The level is `server.log_level` (spec 1.5).
 
 This package is named `logging` because the S1-OBS scope names it so. It never shadows the
 standard library: every module in the project imports with absolute names.

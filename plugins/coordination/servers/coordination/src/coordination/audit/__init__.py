@@ -9,7 +9,6 @@ from coordination.audit.events import (
     validate,
 )
 from coordination.audit.log import (
-    DEFAULT_AUTH_FAILURE_WINDOW_S,
     SYSTEM_ACTOR,
     TASK_STATES,
     AuditLog,
@@ -19,7 +18,6 @@ from coordination.audit.protocol import AuditStore, TransactionalAuditStore
 from coordination.audit.sql import SqlAuditStore, insert_audit
 
 __all__ = [
-    "DEFAULT_AUTH_FAILURE_WINDOW_S",
     "REQUIRED_DETAIL",
     "SYSTEM_ACTOR",
     "TASK_STATES",

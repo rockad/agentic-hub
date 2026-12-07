@@ -105,7 +105,7 @@ class WakeEndpoint:
     # -- POST /wake/listen -----------------------------------------------------------------
 
     def _round(self, request: Request) -> float | Response:
-        """`X-Coord-Wait`: the requested round in seconds, at most `A2A_WAKE_ROUND_S`."""
+        """`X-Coord-Wait`: the requested round in seconds, at most `server.wake_round_s`."""
         raw = request.headers.get("x-coord-wait")
         if raw is None:
             return float(self._round_s)

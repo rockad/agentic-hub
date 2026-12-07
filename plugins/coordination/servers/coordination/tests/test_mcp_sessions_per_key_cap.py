@@ -2,21 +2,24 @@
 recently used out), so one local key sending 4096 `initialize` calls evicted every other key's binding.
 Recovery is transparent (404, re-initialise, "Not bound"), but two cards could be made to churn.
 
-Now each key holds at most `MAX_MCP_SESSIONS_PER_KEY` sessions; when a key goes over, ITS OWN least
+Now each key holds at most `server.max_mcp_sessions_per_key` sessions; when a key goes over, ITS OWN least
 recently used session is dropped, never another key's. The global bound stays as the backstop.
 """
 
 from __future__ import annotations
 
 from auth_helpers import FixedClock
+from tdefaults import D
+
+from coordination.config import Config
 from coordination.mcp import build_endpoint
-from coordination.mcp.sessions import MAX_MCP_SESSIONS, MAX_MCP_SESSIONS_PER_KEY, McpSessions
+from coordination.mcp.sessions import McpSessions
 
 CARD = "claude-code@box"
 
 
-def test_the_default_cap_is_a_constant_below_the_global_bound():
-    assert 1 <= MAX_MCP_SESSIONS_PER_KEY < MAX_MCP_SESSIONS
+def test_the_default_cap_is_below_the_global_bound():
+    assert 1 <= D.max_mcp_sessions_per_key < D.max_mcp_sessions
 
 
 def test_one_key_flooding_evicts_only_its_own_oldest_sessions_never_another_keys():
@@ -72,4 +75,28 @@ def test_the_real_endpoint_is_built_with_the_default_cap(config):
         async with service_env(config) as env:
             return build_endpoint(config, env.service, env.engine, env.clock, audit=env.audit_log).sessions.max_per_key
 
-    assert run(go()) == MAX_MCP_SESSIONS_PER_KEY
+    assert run(go()) == D.max_mcp_sessions_per_key
+
+
+def test_the_caps_are_the_config_keys_when_not_given():
+    from coordination import tunables
+
+    tunables.install(Config.from_data({"server": {"max_mcp_sessions": 32, "max_mcp_sessions_per_key": 2}}))
+    sessions = McpSessions(FixedClock(), idle_ttl_s=3600)
+    assert sessions.max_per_key == 2
+    for i in range(5):
+        sessions.create(f"s{i}", "k1", CARD)
+    assert len(sessions) == 2 and sessions.get("s4") is not None and sessions.get("s0") is None
+
+
+def test_the_real_endpoint_is_built_with_the_configured_cap(pg_db):
+    from conftest import run
+    from service_helpers import service_env
+
+    config = pg_db(max_mcp_sessions_per_key=7, max_mcp_sessions=70)
+
+    async def go():
+        async with service_env(config) as env:
+            return build_endpoint(config, env.service, env.engine, env.clock, audit=env.audit_log).sessions.max_per_key
+
+    assert run(go()) == 7

@@ -13,17 +13,19 @@ from __future__ import annotations
 
 from collections import deque
 
+from coordination import tunables
 from coordination.clock import Clock
-
-MAX_HELD_PER_PEER = 20
-SENDS_PER_WINDOW = 10
-WINDOW_S = 60.0
 
 
 class SlidingWindowLimiter:
-    """`limit` hits per `window_s` seconds per key, on the monotonic clock."""
+    """`limit` hits per `window_s` seconds per key, on the monotonic clock. Unset, they are
+    `server.sends_per_window` and `server.send_window_s` of the installed config; the held-task cap is
+    `server.held_per_peer_max`."""
 
-    def __init__(self, clock: Clock, limit: int = SENDS_PER_WINDOW, window_s: float = WINDOW_S) -> None:
+    def __init__(self, clock: Clock, limit: int | None = None, window_s: float | None = None) -> None:
+        cfg = tunables.get()
+        limit = cfg.sends_per_window if limit is None else limit
+        window_s = float(cfg.send_window_s) if window_s is None else window_s
         if limit < 1 or window_s <= 0:
             raise ValueError("limit and window must be positive")
         self._clock = clock

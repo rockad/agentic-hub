@@ -36,6 +36,7 @@ from agy_hook_helpers import (
     write_key_file,
 )
 from auth_helpers import bearer
+from hook_config import update_config
 from mcp_helpers import CARD_AGY, CARD_CLAUDE, H_CLAUDE, local_caller
 from test_wake_e2e import served  # noqa: F401  (the fixture: real uvicorn + real Postgres)
 from wake_helpers import message
@@ -48,7 +49,7 @@ HANDLE_A = f"{CARD_AGY}/00000000~00000000"
 @pytest.fixture
 def agy_env(served, tmp_path):  # noqa: F811
     key_file = write_key_file(tmp_path, served.env.keys.agy)
-    return hook_env(tmp_path, url=served.url, key_file=key_file, A2A_AGY_CARD=CARD_AGY)
+    return hook_env(tmp_path, url=served.url, key_file=key_file, harness={"card": CARD_AGY})
 
 
 def send_to_agy(served, handle: str, text: str) -> None:  # noqa: F811
@@ -154,7 +155,8 @@ def test_an_unregistered_conversation_is_answered_410_and_the_hook_stays_quiet(s
 def test_a_key_of_another_card_is_refused_by_the_server_and_the_scripts_stay_quiet(served, agy_env, tmp_path):  # noqa: F811
     other = tmp_path / "other"
     other.mkdir()
-    env = {**agy_env, "A2A_AGY_KEY_FILE": str(write_key_file(other, served.env.keys.claude))}
+    env = {**agy_env}
+    update_config(env["A2A_CONFIG_FILE"], harnesses={"antigravity": {"key_file": str(write_key_file(other, served.env.keys.claude))}})
     session = run_hook(SESSION, hook_input(CONV_A, event="SessionStart"), env)  # claude key, antigravity card: 403
     pending = run_hook(PENDING, hook_input(CONV_A), env)
     assert (session.code, session.out, session.err) == (0, "", "")
@@ -165,7 +167,8 @@ def test_a_key_of_another_card_is_refused_by_the_server_and_the_scripts_stay_qui
 def test_a_wrong_key_is_refused_with_401_and_the_scripts_stay_quiet(served, agy_env, tmp_path):  # noqa: F811
     forged = tmp_path / "forged"
     forged.mkdir()
-    env = {**agy_env, "A2A_AGY_KEY_FILE": str(write_key_file(forged, "a2ak_test_deadbeef_" + "A" * 43))}
+    env = {**agy_env}
+    update_config(env["A2A_CONFIG_FILE"], harnesses={"antigravity": {"key_file": str(write_key_file(forged, "a2ak_test_deadbeef_" + "A" * 43))}})
     assert run_hook(SESSION, hook_input(CONV_A, event="SessionStart"), env).out == ""
     assert run_hook(PENDING, hook_input(CONV_A), env).out == "{}\n"
 

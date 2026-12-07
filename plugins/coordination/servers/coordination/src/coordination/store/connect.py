@@ -151,12 +151,12 @@ def _describe(exc: BaseException, password: str) -> str:
     return text.replace(password, "***") if password else text
 
 
-async def _migrate(params: ConnectParams) -> None:
+async def _migrate(params: ConnectParams, config: Config) -> None:
     # Imported here: the SDK models and Alembic are heavy, and `schema` imports this module.
     from coordination.store import schema
     from coordination.store.engine import make_engine_from_params
 
-    engine = make_engine_from_params(params)
+    engine = make_engine_from_params(params, config)
     try:
         await schema.migrate_all(engine)
     finally:
@@ -174,6 +174,6 @@ def check_database(config: Config, *, attempts: int = 10, delay_s: float = 2.0) 
     try:
         params = params_from_config(config)
         asyncio.run(wait_for_database(params, attempts=attempts, delay_s=delay_s))
-        asyncio.run(_migrate(params))
+        asyncio.run(_migrate(params, config))
     except (DbConfigError, DatabaseUnavailable, SchemaTooNew, MigrationError) as exc:
         raise SystemExit(f"coordination: {exc}") from None

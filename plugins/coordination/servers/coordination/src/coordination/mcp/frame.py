@@ -31,15 +31,16 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from a2a.types import a2a_pb2 as pb
 from google.protobuf import json_format
 
+from coordination import tunables
 from coordination.mcp.sanitize import clean_json, clean_text, exceeds_depth, merges_keys
 from coordination.service import coord as C
-from coordination.service.types import MAX_CONTEXT_ID, MAX_PAGES, InboxItem
+from coordination.service.types import MAX_CONTEXT_ID, InboxItem
 from coordination.text_sanitize import sanitize_preview
 
 #: The strict constant of spec 4.1, for every frame that is not a local request (a remote peer's
@@ -80,9 +81,6 @@ SESSION_START_RULE = (
 #: The constant hint that goes with the held count (spec 4.3). No body, no task id.
 HELD_HINT = "Held tasks wait for a human to review them (a2a-coord review). Their content is not shown here."
 
-MAX_PART_BYTES = 32 * 1024
-MAX_RESULT_BYTES = 64 * 1024
-
 _TEXT_PLAIN = "text/plain"
 _JSON = "application/json"
 
@@ -97,12 +95,14 @@ def _media(part: pb.Part) -> str:
     return part.media_type.split(";", 1)[0].strip().lower()
 
 
-def part_to_dict(part: pb.Part, *, max_data_bytes: int = MAX_PART_BYTES) -> dict[str, Any]:
+def part_to_dict(part: pb.Part, *, max_data_bytes: int | None = None) -> dict[str, Any]:
     """One message or artifact part as the model sees it. Never fetches anything.
 
-    `max_data_bytes` is the most an inlined JSON value may render to before it is summarised: the 32 KiB part
-    cap for the single-frame callers, a whole page for the paged ones (#144: a value that fits a page is shown
-    whole, one that cannot be cut and stay valid JSON is summarised and flagged)."""
+    `max_data_bytes` is the most an inlined JSON value may render to before it is summarised: unset, the
+    `server.max_part_bytes` part cap for the single-frame callers; a whole page for the paged ones (#144: a value
+    that fits a page is shown whole, one that cannot be cut and stay valid JSON is summarised and flagged)."""
+    if max_data_bytes is None:
+        max_data_bytes = tunables.get().max_part_bytes
     kind = part.WhichOneof("content")
     media = _media(part)
     out: dict[str, Any] = {}
@@ -110,7 +110,7 @@ def part_to_dict(part: pb.Part, *, max_data_bytes: int = MAX_PART_BYTES) -> dict
         out["filename"] = sanitize_preview(part.filename, max_len=255)
     if kind == "text":
         if media in ("", _TEXT_PLAIN):
-            text, cut = clean_text(part.text, MAX_PART_BYTES)
+            text, cut = clean_text(part.text, tunables.get().max_part_bytes)
             out.update(type="text", text=text)
             if cut:
                 out["truncated"] = True
@@ -159,8 +159,6 @@ def part_to_dict(part: pb.Part, *, max_data_bytes: int = MAX_PART_BYTES) -> dict
 #: is counted (`unexamined`) and the frame says so (`unexamined_parts`, `unexamined_blocks`, `truncated`,
 #: `omitted_parts`), so output AND input work of a call have a constant bound, however large a task is. For a held
 #: task anything beyond the bound is unviewable, so the release stays blocked (it can only be denied).
-MAX_SCAN_BYTES = 4 * 1024 * 1024
-MAX_SCAN_PARTS = 1024
 
 
 @dataclass
@@ -168,8 +166,8 @@ class ScanBudget:
     """The work one call may spend converting parts. Once a bound is hit the budget stays exhausted, so what is
     examined is always a prefix of the content, and the rest is counted without being read."""
 
-    bytes_left: int = MAX_SCAN_BYTES
-    parts_left: int = MAX_SCAN_PARTS
+    bytes_left: int = field(default_factory=lambda: tunables.get().max_scan_bytes)
+    parts_left: int = field(default_factory=lambda: tunables.get().max_scan_parts)
     exhausted: bool = False
     skipped_parts: int = 0
     skipped_blocks: int = 0
@@ -204,7 +202,7 @@ def _parts_of(parts: Any, budget: ScanBudget | None) -> list[pb.Part]:
 
 
 def message_to_dict(
-    message: pb.Message, *, max_data_bytes: int = MAX_PART_BYTES, budget: ScanBudget | None = None
+    message: pb.Message, *, max_data_bytes: int | None = None, budget: ScanBudget | None = None
 ) -> dict[str, Any]:
     return {
         "message_id": sanitize_preview(message.message_id, max_len=128),
@@ -214,7 +212,7 @@ def message_to_dict(
 
 
 def artifact_to_dict(
-    artifact: pb.Artifact, *, max_data_bytes: int = MAX_PART_BYTES, budget: ScanBudget | None = None
+    artifact: pb.Artifact, *, max_data_bytes: int | None = None, budget: ScanBudget | None = None
 ) -> dict[str, Any]:
     out: dict[str, Any] = {
         "artifact_id": sanitize_preview(artifact.artifact_id, max_len=128),
@@ -224,7 +222,7 @@ def artifact_to_dict(
     return out
 
 
-def _bounded(blocks: Any, convert: Callable[..., dict[str, Any]], max_data_bytes: int, budget: ScanBudget | None) -> list[dict[str, Any]]:
+def _bounded(blocks: Any, convert: Callable[..., dict[str, Any]], max_data_bytes: int | None, budget: ScanBudget | None) -> list[dict[str, Any]]:
     """The messages or artifacts of a task as dicts. With a `budget`, a block that has parts and none of them
     admitted is left out (and counted), one with some admitted keeps those."""
     if budget is None:
@@ -267,7 +265,7 @@ def task_to_dict(
     item: InboxItem | None = None,
     artifacts: bool = False,
     history_length: int | None = None,
-    max_data_bytes: int = MAX_PART_BYTES,
+    max_data_bytes: int | None = None,
     budget: ScanBudget | None = None,
 ) -> dict[str, Any]:
     """The task shape of spec 4.3. `item` adds the inbox fields (`kind`, `addressed_to`, `offer_count`).
@@ -342,8 +340,8 @@ def _summarise_data(part: dict[str, Any]) -> None:
     part.update(omitted=True, media_type=_JSON, size=size, truncated=True)
 
 
-def fit(frame: dict[str, Any], limit: int = MAX_RESULT_BYTES) -> dict[str, Any]:
-    """Bring a frame's rendered text under `limit` bytes, flagging what was cut.
+def fit(frame: dict[str, Any], limit: int | None = None) -> dict[str, Any]:
+    """Bring a frame's rendered text under `limit` bytes (unset: `server.max_result_bytes`), flagging what was cut.
 
     Order: trim the text parts, longest first, each round to half or less of what the overshoot
     needs; if the text is gone and the frame is still over, summarise the inlined data parts,
@@ -353,6 +351,8 @@ def fit(frame: dict[str, Any], limit: int = MAX_RESULT_BYTES) -> dict[str, Any]:
     the frame and on each part that was cut or summarised; `omitted_tasks` says how many tasks were
     dropped.
     """
+    if limit is None:
+        limit = tunables.get().max_result_bytes
     tasks: list[dict[str, Any]] = frame.get("tasks", [])
     size = len(render_text(frame).encode())
     if size <= limit:
@@ -445,7 +445,7 @@ def build_frame(tasks: list[dict[str, Any]], *, incoming: bool = False, **extra:
 #   (`part_chunk` of `part_chunks`), so no byte is lost; a message split over pages repeats its own envelope.
 # - A JSON value cannot be cut and stay valid, so one that fits no page whole is summarised and flagged
 #   (`omitted`, `size`, `truncated`) and counted in `unviewable_parts`.
-# - At most `MAX_PAGES` pages. What lies beyond is counted (`omitted_parts`, `omitted_tasks`, on every page,
+# - At most `server.max_pages` pages. What lies beyond is counted (`omitted_parts`, `omitted_tasks`, on every page,
 #   with `truncated`) and never chunked, so the work a hostile body costs is bounded.
 # - Every page is measured on `render_text`, exactly what a caller receives, in UTF-8 bytes.
 
@@ -464,7 +464,7 @@ class PageResult:
     """One page of a result, and what is known about all of them.
 
     `unviewable_parts` counts parts that cannot be shown whole (cut or summarised) and `omitted_parts` and
-    `omitted_tasks` what lies beyond `MAX_PAGES`; none of them can be seen on any page, so a reader who must
+    `omitted_tasks` what lies beyond `server.max_pages`; none of them can be seen on any page, so a reader who must
     see everything cannot. `digest` fingerprints everything that was paged (empty for a one-page result), so a
     cursor can tell that the content changed between two pages."""
 
@@ -649,7 +649,7 @@ def _pack(
     budget: int,
     task_cost: list[int],
 ) -> tuple[list[list[_Unit]], _Walk]:
-    """Greedy packing by an upper bound of each page's size, at most `MAX_PAGES` pages. Returns the pages and
+    """Greedy packing by an upper bound of each page's size, at most `server.max_pages` pages. Returns the pages and
     what the walk saw (parts placed, parts summarised). The caller measures every page exactly."""
     walk = _Walk()
     block_cost: dict[tuple[int, str, int], int] = {}
@@ -673,7 +673,7 @@ def _pack(
                     block_cost[key] = _render_len({**_block_env(block), "parts": []}) + 1
                 charge += block_cost[key]
             if groups[-1] and used + charge > limit:
-                if len(groups) >= MAX_PAGES:
+                if len(groups) >= tunables.get().max_pages:
                     stopped = True
                     break
                 groups.append([])
@@ -696,7 +696,7 @@ def build_paged_frame(
     tasks: list[dict[str, Any]],
     *,
     page: int = 1,
-    limit: int = MAX_RESULT_BYTES,
+    limit: int | None = None,
     incoming: bool = False,
     reserve: int = 0,
     **extra: Any,
@@ -709,8 +709,10 @@ def build_paged_frame(
 
     A result that fits one page is the frame `build_frame` gives, with no key added (the digest and counts are
     on the `PageResult`, not in the frame). Otherwise each page carries `pagination` (`page`, `total_pages`,
-    `remaining_parts`), and, when something lies beyond `MAX_PAGES`, `truncated`, `omitted_parts` and
+    `remaining_parts`), and, when something lies beyond `server.max_pages`, `truncated`, `omitted_parts` and
     `omitted_tasks`. The notice is chosen per page from the tasks on it (`notice_for`)."""
+    if limit is None:
+        limit = tunables.get().max_result_bytes
     flagged = sum(1 for p in _all_parts(tasks) if p.get("truncated"))
     unexamined = _unexamined_extra(tasks)
     extra = {**extra, **unexamined}

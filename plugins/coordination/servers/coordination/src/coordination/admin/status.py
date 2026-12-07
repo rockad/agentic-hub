@@ -10,8 +10,8 @@ schema version; "additions [design]"), and which ones are filled today:
 | `sessions` | the `sessions` table, and `mcp_sessions` (the in-memory `Mcp-Session-Id` map) | real; the table stays empty until S1-ID registers sessions |
 | `listeners` | `parked` from the parked-listener table | `null` until S1-WAKE provides one (`listener_count`) |
 | `pending` | `task_index` joined to the SDK `tasks` table | real |
-| `budgets` | the `wakes` table, last hour, against `A2A_WAKE_BUDGET_PER_H` | real; empty until S1-WAKE writes wakes |
-| `stale_offers` | `SUBMITTED` tasks offered `A2A_REOFFER_MAX` times [design] | real |
+| `budgets` | the `wakes` table, last hour, against `server.wake_budget_per_h` | real; empty until S1-WAKE writes wakes |
+| `stale_offers` | `SUBMITTED` tasks offered `server.reoffer_max` times [design] | real |
 | `server_version` | `coordination.__version__`, the one server version (B22) | real |
 | `schema` | `coord_schema_version` and the SDK's Alembic revision | real |
 | `backup` | `dump_age_h` and `stale` from the dump sidecar's `last_ok` file (`null` = unknown) | real |
@@ -20,7 +20,7 @@ schema version; "additions [design]"), and which ones are filled today:
 defines is what the server serves and what the keys point at:
 
 - every defined card builds, and says only what the server does (streaming off at S1, push as
-  configured, extended card, the 60 s deviation sentence, interface URLs from `A2A_PUBLIC_URL`
+  configured, extended card, the 60 s deviation sentence, interface URLs from `server.public_url`
   and never the listen address, tenant equal to the card id);
 - every defined card is in the `cards` table (the service layer reads the table, loaded at start);
 - every live key's card (`local-harness`) and every card in a `remote-peer` allowlist is defined.
@@ -49,7 +49,7 @@ from coordination.auth.startup import _host_of, public_hostname
 from coordination.backup_status import dump_age_h, is_stale, status_fields
 from coordination.clock import Clock
 from coordination.config import Config
-from coordination.service.directory import ACTIVE_WINDOW
+from coordination.service.directory import active_window
 from coordination.store import schema
 from coordination.store.tables import cards as cards_table
 from coordination.store.tables import sessions, task_index, wakes
@@ -147,7 +147,7 @@ class StatusAdmin:
                 await conn.execute(
                     sa.select(
                         sessions.c.card_id,
-                        count(sessions.c.last_seen_at >= now - ACTIVE_WINDOW),
+                        count(sessions.c.last_seen_at >= now - active_window()),
                         sa.func.count(),
                     )
                     .where(sessions.c.ended_at.is_(None))
@@ -339,9 +339,9 @@ class StatusAdmin:
         })
         if not pub_ok:
             if config.exposure_stage == "s3":
-                problems.append("A2A_PUBLIC_URL must be a non-loopback https:// URL")
+                problems.append("server.public_url must be a non-loopback https:// URL")
             else:
-                problems.append("A2A_PUBLIC_URL must use https://")
+                problems.append("server.public_url must use https://")
 
         checks.append({
             "item": "allowed_hosts_public",
@@ -349,11 +349,11 @@ class StatusAdmin:
             "detail": allowed_detail,
         })
         if has_wildcard:
-            problems.append("A2A_ALLOWED_HOSTS must not contain wildcards")
+            problems.append("server.allowed_hosts must not contain wildcards")
         elif config.exposure_stage == "s3" and pub_host is not None and not host_included:
-            problems.append(f"A2A_ALLOWED_HOSTS must include public hostname {sanitize_preview(pub_host)}")
+            problems.append(f"server.allowed_hosts must include public hostname {sanitize_preview(pub_host)}")
         elif config.exposure_stage == "s3" and pub_host is None:
-            problems.append("public hostname could not be determined from A2A_PUBLIC_URL")
+            problems.append("public hostname could not be determined from server.public_url")
 
         # The next three items are measured (m2, 2026-11-29 review): each reads the object the server was
         # built with, and an input that was never wired is a FAIL, never a default PASS.
@@ -450,7 +450,7 @@ class StatusAdmin:
     def _measure_public_listener(self) -> tuple[bool, str]:
         """The setting is on and a listener reports a loopback bind."""
         if not self._config.public_listener_enabled:
-            return False, "port 8121 public listener is not enabled (A2A_PUBLIC_LISTEN)"
+            return False, "port 8121 public listener is not enabled (server.public_listen)"
         bind = self._public_listener_bind() if self._public_listener_bind is not None else None
         if bind is None:
             return False, "port 8121 public listener is not running in this process"
@@ -502,7 +502,7 @@ def _card_problems(card: pb.AgentCard, card_id: str, config: Config, sentence: s
     if card.capabilities.streaming:
         out.append("the card says streaming is on; nothing serves it at S1")
     if card.capabilities.push_notifications != config.push_enabled:
-        out.append("the card's push flag differs from A2A_PUSH_ENABLED")
+        out.append("the card's push flag differs from server.push_enabled")
     if not card.capabilities.extended_agent_card:
         out.append("the card does not advertise the extended card")
     if sentence not in card.description:

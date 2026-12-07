@@ -26,6 +26,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from dataclasses import dataclass
 
+from coordination import tunables
 from coordination.clock import Clock
 from coordination.identity.errors import HandleCollision
 from coordination.identity.handles import (
@@ -48,19 +49,16 @@ from coordination.identity.registry import (
     SessionRegistry,
 )
 
-#: The in-memory map is bounded: a client that never sends `DELETE` (Claude Code) would grow it.
-MAX_MCP_SESSIONS = 4096
-#: One key's share of that map (S-b, 2026-11-29 review): a key over it loses ITS OWN least recently used
-#: session, so one key cannot evict every other key's binding by sending many `initialize` calls.
-MAX_MCP_SESSIONS_PER_KEY = 256
+# The in-memory map is bounded (`server.max_mcp_sessions`): a client that never sends `DELETE` (Claude Code)
+# would grow it. One key's share of that map (`server.max_mcp_sessions_per_key`, S-b, 2026-11-29 review): a key
+# over it loses ITS OWN least recently used session, so one key cannot evict every other key's binding by
+# sending many `initialize` calls.
 
 __all__ = [
     "AGY_CONVERSATION_KEY",
     "AGY_HARNESS",
     "AGY_PARENT_KEY",
     "AGY_ROOT_KEY",
-    "MAX_MCP_SESSIONS",
-    "MAX_MCP_SESSIONS_PER_KEY",
     "MAX_NAME",
     "SESSION_ID_RE",
     "TOUCH_RESOLUTION",
@@ -100,9 +98,12 @@ class McpSessions:
         clock: Clock,
         *,
         idle_ttl_s: float,
-        max_sessions: int = MAX_MCP_SESSIONS,
-        max_per_key: int = MAX_MCP_SESSIONS_PER_KEY,
+        max_sessions: int | None = None,
+        max_per_key: int | None = None,
     ) -> None:
+        cfg = tunables.get()
+        max_sessions = cfg.max_mcp_sessions if max_sessions is None else max_sessions
+        max_per_key = cfg.max_mcp_sessions_per_key if max_per_key is None else max_per_key
         if max_per_key < 1:
             raise ValueError("max_per_key must be at least 1")
         self._clock = clock

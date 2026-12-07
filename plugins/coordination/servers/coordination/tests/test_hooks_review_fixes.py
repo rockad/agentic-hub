@@ -4,7 +4,7 @@ to fail against the scripts of PR #94 and pass after the fix; a few guard behavi
 right (the six concurrent listeners, a Stop that keeps its marker, the /proc path, the 410 retry for
 a Stop without a marker) and are named as such.
 
-- 1  a number with a leading zero keeps the default (dash reads 08 and 09 as bad octal);
+- 1  numbers come from config.json, whole and never read as octal (a non-JSON number makes the file invalid);
 - 2  only the two documented paths may exit 2 (the INTENDED2 guard turns a shell error into exit 0);
 - 3  `410 unregistered` for Stop or UserPromptSubmit with the marker present is final at once;
 - 4  a zombie owner is detected without /proc by `ps -o stat=`;
@@ -16,6 +16,7 @@ a Stop without a marker) and are named as such.
 - 10 `a2a-pending` never lets a shell error reach stderr.
 """
 
+
 from __future__ import annotations
 
 import pytest
@@ -23,19 +24,19 @@ import pytest
 pytestmark = pytest.mark.hooks
 
 import json
-import re
+import shutil
 import signal
 import subprocess
 import time
 
 import pytest
+from hook_config import write_raw
 from hook_helpers import (
     CARD,
     DASH,
     SID,
     Reply,
     fake_tool,
-    hook_env,  # noqa: F401  (fixture)
     hook_json,
     kill_quietly,
     listen_reply,
@@ -44,7 +45,6 @@ from hook_helpers import (
     run_script,
     session_reply,
     start_script,
-    stub,  # noqa: F401  (fixture)
     wait_for,
 )
 
@@ -87,58 +87,63 @@ def scratch_parent() -> subprocess.Popen:
     return subprocess.Popen(["sleep", "600"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-# ============================== 1. a number with a leading zero keeps the default ====================
+# ============================== 1. numbers come from config.json, whole and never read as octal ======
+#
+# Before WS-C the listener read its numbers from environment variables and a `num()` guard turned `08`,
+# `099` and `010` (which dash reads as bad octal) into the default. A number now reaches the script only
+# through the config.json reader: the schema has checked its type and bounds, a file that writes a number
+# JSON does not have is refused whole, and the reader prints an integer without a leading zero, a fraction
+# or an exponent. The `num()` tests are gone (its subject, the function, is gone);
+# what they protected, a number that dash must not misread, is pinned on the values that matter.
 
 
-def num_of(listen, value: str, default: str, lo: str, hi: str) -> str:
-    """Run the script's own num() under dash."""
-    text = listen.read_text()
-    match = re.search(r"^num\(\) \{.*?^\}\n", text, re.M | re.S)
-    assert match, "num() not found in a2a-listen"
-    r = subprocess.run(
-        [DASH, "-c", f'{match.group(0)}\nnum "$1" "$2" "$3" "$4"', "x", value, default, lo, hi],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert r.returncode == 0 and r.stderr == ""
-    return r.stdout
-
-
-@pytest.mark.parametrize(
-    "value,expected",
-    [("08", "60"), ("09", "60"), ("010", "60"), ("00", "60"), ("01", "60"), ("0", "60"), ("7", "7"), ("3600", "3600"), ("3601", "60"), ("", "60"), ("x", "60")],
-)
-def test_num_takes_only_digits_without_a_leading_zero(listen, value, expected):
-    assert num_of(listen, value, "60", "1", "3600") == expected
-
-
-def test_num_zero_itself_still_follows_the_min_max_rule(listen):
-    assert num_of(listen, "0", "15", "0", "3600") == "0", "zero is inside [0, 3600]"
-    assert num_of(listen, "0", "15", "1", "3600") == "15", "zero is outside [1, 3600]"
-    assert num_of(listen, "00", "15", "0", "3600") == "15", "00 has a leading zero"
-
-
-def test_a_poll_interval_of_08_is_the_default_and_the_listener_backs_off_normally(listen, stub, hook_env):
-    """A2A_POLL_S=08 used to end the listener with an unintended exit 2 in the first back-off wait."""
+def test_a_poll_interval_of_8_is_kept_and_the_listener_backs_off_normally(listen, stub, hook_env):
+    """The 08 case of the old guard: 8 is read as 8 (no octal error in the first back-off wait)."""
     stub.script("/wake/listen", listen_reply(503), listen_reply(200, "1"))
-    r = run_script(listen, stdin=stop_input(), env=hook_env(stub.url, A2A_POLL_S="08"), timeout=30)
+    r = run_script(listen, stdin=stop_input(), env=hook_env(stub.url, client={"listen_poll_s": 8}), timeout=30)
     assert r.returncode == 2 and r.stderr == wake_text(1), "the real wake, not an unintended exit 2"
     assert len(stub.requests("/wake/listen")) == 2
 
 
-def test_a_round_of_099_seconds_is_the_default_900(listen, stub, hook_env):
+def test_a_round_of_99_seconds_is_sent_as_99(listen, stub, hook_env):
     stub.script("/wake/listen", listen_reply(200, "1"))
-    r = run_script(listen, stdin=stop_input(), env=hook_env(stub.url, A2A_ROUND_S="099"), timeout=30)
+    r = run_script(listen, stdin=stop_input(), env=hook_env(stub.url, client={"listen_round_s": 99}), timeout=30)
     assert r.returncode == 2 and r.stderr == wake_text(1)
     (req,) = stub.requests("/wake/listen")
-    assert req.headers["x-coord-wait"] == "900"
+    assert req.headers["x-coord-wait"] == "99"
 
 
-def test_a_backoff_cap_of_010_is_the_default_60(listen, stub, hook_env):
-    """With the cap read as 10 a Retry-After of 12 was cut to 10; with the default 60 it is honoured."""
+@pytest.mark.parametrize("written", ["0x10", "'8'", "8,", "08x"])
+def test_a_number_that_is_not_json_makes_the_file_invalid_it_is_not_replaced_by_the_default(listen, stub, hook_env, written):
+    """A number written in a form JSON does not have (hex, a quote, a trailing comma) refuses the file whole
+    (the listener logs the reason and exits 0); the 900-second default is never used instead. (jq 1.8 also
+    accepts `099`, which Python refuses: reported, not pinned here.)"""
+    env = hook_env(stub.url)
+    write_raw(hook_env.config, '{"client": {"listen_round_s": ' + written + '}}')
+    r = run_script(listen, stdin=stop_input(), env=env, timeout=30)
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+    assert stub.requests() == []
+    assert any("config.json is invalid" in line for line in log_lines(hook_env))
+
+
+def test_a_backoff_cap_of_10_is_honoured_a_retry_after_of_12_is_cut_to_10(listen, stub, hook_env):
+    """The old test of the cap `010` read as 10 and cut a Retry-After of 12 to 10 wrongly; with 10 written as
+    10 in the file the cap is what it says."""
     stub.script("/wake/listen", listen_reply(503, "", **{"Retry-After": "12"}))
-    proc = start_script(listen, stdin=stop_input(), env=hook_env(stub.url, A2A_BACKOFF_MAX_S="010"))
+    proc = start_script(listen, stdin=stop_input(), env=hook_env(stub.url, client={"listen_backoff_max_s": 10}))
+    try:
+        wait_for(lambda: any("backing off" in line for line in log_lines(hook_env)), 8, "the first back-off")
+        (line,) = [x for x in log_lines(hook_env) if "backing off" in x]
+        assert line.endswith("backing off 10s"), line
+    finally:
+        proc.send_signal(signal.SIGTERM)
+        proc.communicate(timeout=10)
+        kill_quietly(proc)
+
+
+def test_the_default_backoff_cap_of_60_honours_a_retry_after_of_12(listen, stub, hook_env):
+    stub.script("/wake/listen", listen_reply(503, "", **{"Retry-After": "12"}))
+    proc = start_script(listen, stdin=stop_input(), env=hook_env(stub.url))
     try:
         wait_for(lambda: any("backing off" in line for line in log_lines(hook_env)), 8, "the first back-off")
         (line,) = [x for x in log_lines(hook_env) if "backing off" in x]
@@ -229,7 +234,7 @@ def test_a_zombie_owner_is_gone_without_proc_by_the_ps_state(listen, stub, hook_
     flag, calls = hook_env.tmp / "zombie", hook_env.tmp / "ps-calls"
     fake = ps_fake(hook_env, flag, calls)
     owner = scratch_parent()
-    env = hook_env(stub.url, A2A_ROUND_S="900", A2A_OWNER_PID=str(owner.pid), A2A_PROC_DIR="/nonexistent", PATH=path_with(fake.parent))
+    env = hook_env(stub.url, client={"listen_round_s": 900}, A2A_OWNER_PID=str(owner.pid), A2A_PROC_DIR="/nonexistent", PATH=path_with(fake.parent))
     proc = start_script(listen, stdin=stop_input(), env=env)
     try:
         wait_for(lambda: stub.requests("/wake/listen"), 10, "the listener to park")
@@ -252,7 +257,7 @@ def test_an_empty_ps_answer_without_proc_counts_as_gone(listen, stub, hook_env):
     flag = hook_env.tmp / "empty"
     fake = fake_tool(hook_env.tmp / "fakebin", "ps", f'if [ -e "{flag}" ]; then :; else echo S; fi\n')
     owner = scratch_parent()
-    env = hook_env(stub.url, A2A_ROUND_S="900", A2A_OWNER_PID=str(owner.pid), A2A_PROC_DIR="/nonexistent", PATH=path_with(fake.parent))
+    env = hook_env(stub.url, client={"listen_round_s": 900}, A2A_OWNER_PID=str(owner.pid), A2A_PROC_DIR="/nonexistent", PATH=path_with(fake.parent))
     proc = start_script(listen, stdin=stop_input(), env=env)
     try:
         wait_for(lambda: stub.requests("/wake/listen"), 10, "the listener to park")
@@ -270,7 +275,7 @@ def test_the_proc_path_is_unchanged_when_proc_exists(listen, stub, hook_env):
     stub.script("/wake/listen", Reply(408, "", delay=60.0))
     fake = fake_tool(hook_env.tmp / "fakebin", "ps", "echo Z\n")
     owner = scratch_parent()
-    env = hook_env(stub.url, A2A_ROUND_S="900", A2A_OWNER_PID=str(owner.pid), PATH=path_with(fake.parent))
+    env = hook_env(stub.url, client={"listen_round_s": 900}, A2A_OWNER_PID=str(owner.pid), PATH=path_with(fake.parent))
     proc = start_script(listen, stdin=stop_input(), env=env)
     try:
         wait_for(lambda: stub.requests("/wake/listen"), 10, "the listener to park")
@@ -313,7 +318,7 @@ def test_a_stop_keeps_the_marker_it_finds(listen, stub, hook_env):
 @pytest.mark.parametrize("body", ["0", "00", "007", "01", "0999"])
 def test_a_200_with_a_zero_or_a_leading_zero_count_never_wakes_the_listener(listen, stub, hook_env, body):
     stub.script("/wake/listen", listen_reply(200, body))
-    proc = start_script(listen, stdin=stop_input(), env=hook_env(stub.url, A2A_ROUND_S="1"))
+    proc = start_script(listen, stdin=stop_input(), env=hook_env(stub.url, client={"listen_round_s": 1}))
     try:
         wait_for(lambda: len(stub.requests("/wake/listen")) >= 2, 8, "a second round after a back-off")
         assert proc.poll() is None, "a bad 200 must not end the listener"
@@ -383,7 +388,7 @@ def test_register_does_nothing_when_the_session_is_unattended(register, stub, ho
 
 @pytest.mark.parametrize("mode", ["start", "end"])
 def test_attended_0_is_checked_before_the_key_file_is_read(register, stub, hook_env, mode):
-    env = hook_env(stub.url, CLAUDE_CODE_SESSION_ATTENDED="0", A2A_KEY_FILE="/nonexistent/key")
+    env = hook_env(stub.url, CLAUDE_CODE_SESSION_ATTENDED="0", harness={"key_file": "/nonexistent/key"})
     r = run_script(register, [mode], stdin=hook_json("SessionStart"), env=env)
     assert r.returncode == 0 and r.stdout == "" and r.stderr == "" and stub.requests() == []
 
@@ -438,10 +443,11 @@ def test_end_leaves_an_existing_marker_alone_and_still_makes_a_new_one(register,
 
 
 def test_end_writes_no_marker_when_the_state_directory_is_not_the_users_own(register, stub, hook_env):
-    """The check is `find -user $(id -u)`; a `find` that finds nothing stands in for a directory that
-    belongs to somebody else (the test cannot chown)."""
+    """The state directory check is a positive `find`; a `find` that finds nothing stands in for a directory
+    that belongs to somebody else (the test cannot chown). The one `find` that reads the mode of config.json
+    (S3-SEC m3) still gets the real answer, or the config would be untrusted and nothing would be posted."""
     stub.script("/sessions/end", Reply(200, "{}"))
-    fake = fake_tool(hook_env.tmp / "fakebin", "find", "exit 0\n")
+    fake = fake_tool(hook_env.tmp / "fakebin", "find", f'case "$*" in *config.json*) exec {shutil.which("find")} "$@" ;; esac\nexit 0\n')
     r = run_script(register, ["end"], stdin=hook_json("SessionEnd"), env=hook_env(stub.url, PATH=path_with(fake.parent)))
     assert r.returncode == 0 and r.stderr == ""
     assert not (hook_env.state / f"notice-{SID}").exists()

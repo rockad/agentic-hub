@@ -58,6 +58,8 @@ from agy_hook_helpers import (
     write_key_file,
 )
 from conftest import free_port
+from hook_config import CONSTANT_LINE, write_raw
+from hook_helpers import fake_tool, path_with
 
 RUNNERS = ["dash", "direct"]
 
@@ -205,37 +207,101 @@ def test_a_count_over_9999_is_announced_as_9999_not_lost(stub, env, count):
 
 
 # a limit that curl reads as "no limit", or a long one, must not hold every model call ----------
+#
+# Before WS-C the limits were environment variables and a value curl would misread (0, a leading zero, one
+# that is too long) fell back to the default. They are keys of config.json with bounds
+# (harnesses.antigravity.max_time_s 0.2..4, session_connect_timeout_s 0.05..8, pending_connect_timeout_s
+# 0.05..4): a value outside them makes the whole file invalid and the hook does nothing but print the
+# constant line. Nothing is clamped and the default is never used instead.
 
 
 def stdin_for(script: str) -> str:
     return hook_input() if script == PENDING else hook_input(event="SessionStart")
 
 
+def raw_env(tmp_path: Path, key_file: Path, url: str, harness: dict[str, object], **extra: str) -> dict[str, str]:
+    """An environment whose config.json holds `harness` under `harnesses.antigravity` as written, whether the
+    schema accepts it or not (`write_config` refuses an invalid document, `write_raw` does not)."""
+    env = hook_env(tmp_path, url="http://127.0.0.1:1", key_file=key_file, **extra)  # a valid file first, then the raw one
+    doc = {"client": {"server_url": url}, "harnesses": {"antigravity": {"card": CARD, "key_file": str(key_file), **harness}}}
+    write_raw(Path(env["A2A_CONFIG_FILE"]), json.dumps(doc))
+    return env
+
+
+def assert_constant_line_and_no_call(result, name: str, stub) -> None:
+    assert (result.code, result.err) == (0, "")
+    assert CONSTANT_LINE in result.out, result.out
+    assert stub.seen == []
+
+
 @pytest.mark.parametrize("script", [PENDING, SESSION])
-@pytest.mark.parametrize("value", ["0", "0.0", "00", "0.000", "0.0009", "0.00001", "7", "30", "9999", "05", "005"])
-def test_a_zero_sub_millisecond_or_long_total_limit_falls_back_to_the_default(stub, env, script, value):
-    """curl reads 0 as no limit and rounds anything under 1 ms to 0 (Opus review of PR #96); a leading zero (05, which curl would read as 5 s) falls back too."""
+@pytest.mark.parametrize("value", [0, 0.0, 0.1, 0.0009, 0.00001, 4.5, 7, 30, 9999])
+def test_a_zero_sub_millisecond_or_long_total_limit_makes_the_file_invalid(tmp_path, stub, key, script, value):
+    """curl reads 0 as no limit and rounds anything under 1 ms to 0 (Opus review of PR #96): outside
+    0.2..4 the file is refused, the hook prints the constant line at once and makes no call."""
     stub.pending = Reply(200, announce_body(2), delay=8.0)
-    result = run_hook(script, stdin_for(script), {**env, "A2A_AGY_MAX_TIME": value})
+    env = raw_env(tmp_path, write_key_file(tmp_path, key), stub.url, {"max_time_s": value})
+    result = run_hook(script, stdin_for(script), env)
+    assert_constant_line_and_no_call(result, script, stub)
+    assert result.seconds < 2.0, f"max_time_s={value} was applied ({result.seconds:.1f} s)"
+
+
+@pytest.mark.parametrize("script", [PENDING, SESSION])
+def test_the_total_limit_is_the_configured_one(tmp_path, stub, key, script):
+    """A server that holds the answer for 8 s is cut at the configured limit (1 s), not at the 2 s default."""
+    stub.pending = Reply(200, announce_body(2), delay=8.0)
+    stub.sessions = Reply(201, json.dumps(session_reply(HANDLE)), delay=8.0)
+    env = hook_env(tmp_path, url=stub.url, key_file=write_key_file(tmp_path, key), harness={"max_time_s": 1})
+    result = run_hook(script, stdin_for(script), env)
     assert result.code == 0
-    assert result.seconds < 4.5, f"A2A_AGY_MAX_TIME={value} was applied ({result.seconds:.1f} s); the default 2 s limit must win"
+    assert 0.8 < result.seconds < 1.9, f"{result.seconds:.1f} s"
 
 
-@pytest.mark.parametrize("value", ["0.5", "1", "5", "5.9"])
-def test_a_sane_limit_is_kept(stub, env, value):
+@pytest.mark.parametrize("value", [0.5, 1, 3.9])
+def test_a_sane_limit_is_kept(stub, tmp_path, key, value):
     stub.pending = Reply(200, announce_body(2))
-    result = run_hook(PENDING, hook_input(), {**env, "A2A_AGY_MAX_TIME": value, "A2A_AGY_CONNECT_TIMEOUT": value})
+    env = hook_env(
+        tmp_path,
+        url=stub.url,
+        key_file=write_key_file(tmp_path, key),
+        harness={"max_time_s": value, "pending_connect_timeout_s": value},
+    )
+    result = run_hook(PENDING, hook_input(), env)
     assert (result.code, result.out) == (0, pending_line(2))
 
 
-@pytest.mark.parametrize("script", [PENDING, SESSION])
-@pytest.mark.parametrize("value", ["0", "0.0", "0.0009", "7"])
-def test_a_bad_connect_limit_falls_back_to_the_default(tmp_path, key, script, value):
-    # 192.0.2.0/24 is never routed: the connect fails at once or hangs until the limit. A connect
-    # limit of 0 (curl: 300 s default) or 7 s would show as a hang up to the 4 s total limit.
-    env = hook_env(tmp_path, url="https://192.0.2.1:8120", key_file=write_key_file(tmp_path, key))
-    result = run_hook(script, stdin_for(script), {**env, "A2A_AGY_CONNECT_TIMEOUT": value, "A2A_AGY_MAX_TIME": "4"})
-    assert result.code == 0 and result.seconds < 2.5, f"{value}: {result.seconds:.1f} s"
+@pytest.mark.parametrize(
+    ("script", "name", "value"),
+    [
+        (script, name, value)
+        for script, name, values in (
+            (PENDING, "pending_connect_timeout_s", [0, 0.0, 0.0009, 0.04, 5, 7]),
+            (SESSION, "session_connect_timeout_s", [0, 0.0, 0.0009, 0.04, 9]),
+        )
+        for value in values
+    ],
+)
+def test_a_bad_connect_limit_makes_the_file_invalid(tmp_path, key, script, name, value):
+    # 192.0.2.0/24 is never routed: the connect fails at once or hangs until the limit. A connect limit of 0
+    # (curl: 300 s default) would show as a hang up to the total limit; the file is refused before curl.
+    stub = start_stub()
+    try:
+        env = raw_env(tmp_path, write_key_file(tmp_path, key), "https://192.0.2.1:8120", {name: value, "max_time_s": 4})
+        result = run_hook(script, stdin_for(script), env)
+        assert_constant_line_and_no_call(result, script, stub)
+        assert result.seconds < 1.5, f"{name}={value}: {result.seconds:.1f} s"
+    finally:
+        stub.server.shutdown()
+        stub.server.server_close()
+
+
+@pytest.mark.parametrize(("script", "name"), [(PENDING, "pending_connect_timeout_s"), (SESSION, "session_connect_timeout_s")])
+def test_a_connect_limit_in_bounds_is_applied(tmp_path, key, script, name):
+    env = hook_env(
+        tmp_path, url="https://192.0.2.1:8120", key_file=write_key_file(tmp_path, key), harness={name: 0.5, "max_time_s": 4}
+    )
+    result = run_hook(script, stdin_for(script), env)
+    assert result.code == 0 and result.seconds < 2.5, f"{result.seconds:.1f} s"
 
 
 # an opt-out the script cannot read must not be ignored ------------------------------------------
@@ -428,18 +494,33 @@ def test_the_default_key_file_is_the_global_agy_mcp_config_under_home(stub, tmp_
     assert stub.calls("/wake/pending")[0].headers["authorization"] == f"Bearer {key}"
 
 
-def test_the_default_server_url_is_the_loopback_port_8120():
-    for name in (PENDING, SESSION):
-        assert "${A2A_SERVER_URL:-http://127.0.0.1:8120}" in script(name).read_text()
+@pytest.mark.parametrize("name", [PENDING, SESSION])
+def test_the_default_server_url_is_the_loopback_port_8120(tmp_path, key, name):
+    """A config.json that sets no `client.server_url` gets the schema default, http://127.0.0.1:8120. A fake
+    curl on PATH records the URL it is given (the live stack may be listening there, so nothing real is
+    called)."""
+    log = tmp_path / "curl.log"
+    fakebin = fake_tool(tmp_path / "fakebin", "curl", f"for a in \"$@\"; do printf 'ARG %s\\n' \"$a\"; done >> '{log}'\nexit 7\n").parent
+    key_file = write_key_file(tmp_path, key)
+    env = hook_env(tmp_path, url="http://127.0.0.1:8120", key_file=key_file, PATH=path_with(fakebin))
+    write_raw(Path(env["A2A_CONFIG_FILE"]), json.dumps({"harnesses": {"antigravity": {"card": CARD, "key_file": str(key_file)}}}))
+    run_hook(name, stdin_for(name), env)
+    urls = [line[4:] for line in log.read_text().splitlines() if line.startswith("ARG http")]
+    assert urls and all(u.startswith("http://127.0.0.1:8120/") for u in urls), urls
 
 
 @pytest.mark.parametrize("url", ["file:///etc/passwd", "ftp://127.0.0.1/", "127.0.0.1:8120", "http://a b/", "http://x/\"y", "http://x/?a=b"])
-def test_a_server_url_that_is_not_plain_http_is_refused_before_the_key_is_used(tmp_path, key, url):
-    env = hook_env(tmp_path, url=url, key_file=write_key_file(tmp_path, key))
+def test_a_server_url_that_is_not_plain_http_makes_the_file_invalid_before_the_key_is_used(tmp_path, key, url):
+    """The schema refuses the URL (wrong scheme, a space, a quote, a query): the file is invalid, each hook
+    prints the constant line and no curl is started (a fake curl leaves a marker if it is)."""
+    marker = tmp_path / "curl-called"
+    fakebin = fake_tool(tmp_path / "fakebin", "curl", f"echo called > '{marker}'\nexit 7\n").parent
+    env = raw_env(tmp_path, write_key_file(tmp_path, key), url, {}, PATH=path_with(fakebin))
     pending = run_hook(PENDING, hook_input(), env)
     session = run_hook(SESSION, hook_input(event="SessionStart"), env)
-    assert (pending.out, session.out) == ("{}\n", "")
-    assert pending.code == session.code == 0
+    assert CONSTANT_LINE in pending.out and CONSTANT_LINE in session.out
+    assert pending.code == session.code == 0 and (pending.err, session.err) == ("", "")
+    assert not marker.exists()
 
 
 def test_a_trailing_slash_on_the_server_url_is_dropped(stub, tmp_path, key):
@@ -696,14 +777,15 @@ def test_a_failed_registration_does_not_go_on_to_ask_for_the_count(stub, env):
     assert [s.path for s in stub.seen] == ["/sessions"]
 
 
-def test_the_card_comes_from_the_environment_or_the_host_name(stub, tmp_path, key):
-    env = hook_env(tmp_path, url=stub.url, key_file=write_key_file(tmp_path, key), A2A_AGY_CARD="antigravity@other-box")
+def test_the_card_comes_from_config_json_or_the_host_name(stub, tmp_path, key):
+    key_file = write_key_file(tmp_path, key)
+    env = hook_env(tmp_path, url=stub.url, key_file=key_file, harness={"card": "antigravity@other-box"})
     stub.sessions = Reply(201, json.dumps(session_reply("antigravity@other-box/00000000~00000000")))
     run_hook(SESSION, hook_input(event="SessionStart"), env)
     assert json.loads(stub.calls("/sessions")[0].body)["card"] == "antigravity@other-box"
 
     stub.seen.clear()
-    del env["A2A_AGY_CARD"]
+    env = hook_env(tmp_path, url=stub.url, key_file=key_file, harness={"card": None})  # a null card: derived from the host name
     machine = re.sub(r"[^a-z0-9-]", "-", os.uname().nodename.split(".")[0].lower())[:32]
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", machine):
         pytest.skip("this host name does not make a valid card machine part")
@@ -712,10 +794,20 @@ def test_the_card_comes_from_the_environment_or_the_host_name(stub, tmp_path, ke
     assert json.loads(stub.calls("/sessions")[0].body)["card"] == f"antigravity@{machine}"
 
 
-@pytest.mark.parametrize("card", ["claude-code@box", "antigravity@", "antigravity@-x", "antigravity@Box", "antigravity@a/b", "antigravity@" + "a" * 33, "antigravity@a b"])
-def test_a_card_that_is_not_an_antigravity_card_is_refused(stub, tmp_path, key, card):
-    env = hook_env(tmp_path, url=stub.url, key_file=write_key_file(tmp_path, key), A2A_AGY_CARD=card)
+def test_a_card_that_is_valid_but_not_an_antigravity_card_is_refused_silently(stub, tmp_path, key):
+    """The schema accepts any card; the session hook accepts only `antigravity@<machine>`: silent exit, no call."""
+    env = hook_env(tmp_path, url=stub.url, key_file=write_key_file(tmp_path, key), harness={"card": "claude-code@box"})
     assert run_hook(SESSION, hook_input(event="SessionStart"), env).out == ""
+    assert stub.seen == []
+
+
+@pytest.mark.parametrize("card", ["antigravity@", "antigravity@-x", "antigravity@Box", "antigravity@a/b", "antigravity@" + "a" * 33, "antigravity@a b"])
+def test_a_card_the_schema_refuses_makes_the_file_invalid(stub, tmp_path, key, card):
+    """A card of the wrong shape never reaches the script's own check: the file is invalid, the hook prints the
+    constant line and makes no call."""
+    env = raw_env(tmp_path, write_key_file(tmp_path, key), stub.url, {"card": card})
+    result = run_hook(SESSION, hook_input(event="SessionStart"), env)
+    assert CONSTANT_LINE in result.out and (result.code, result.err) == (0, "")
     assert stub.seen == []
 
 

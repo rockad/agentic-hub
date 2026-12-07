@@ -13,6 +13,7 @@ Acceptance covered (plan S1-CLAUDE, api 7.1 and 11.1; BP2, BP3, BP7):
 - the owner-process watch, with a scratch parent killed with `kill -9`.
 """
 
+
 from __future__ import annotations
 
 import pytest
@@ -28,6 +29,8 @@ import subprocess
 import time
 
 import pytest
+from conftest import PLUGIN_DIR
+from hook_config import write_raw
 from hook_helpers import (
     CARD,
     DASH,
@@ -37,7 +40,6 @@ from hook_helpers import (
     environ_of,
     cmdline_of,
     find_curl_child,
-    hook_env,  # noqa: F401  (fixture)
     hook_json,
     kill_quietly,
     listen_reply,
@@ -46,7 +48,6 @@ from hook_helpers import (
     processes_with_bytes_in_cmdline,
     run_script,
     start_script,
-    stub,  # noqa: F401  (fixture)
     wait_for,
 )
 
@@ -62,8 +63,8 @@ def stop_input(**extra: object) -> str:
 
 def fast(hook_env, url, **extra):
     """A listener environment with 1 s rounds (the server caps a round at 900 s; the script takes
-    whatever is in A2A_ROUND_S up to that)."""
-    return hook_env(url, A2A_ROUND_S="1", **extra)
+    whatever client.listen_round_s says up to that)."""
+    return hook_env(url, client={"listen_round_s": 1}, **extra)
 
 
 def no_request(stub):
@@ -221,15 +222,16 @@ def test_410_unregistered_inside_the_start_window_is_retried_until_the_registrat
 def test_410_unregistered_after_the_window_is_final(listen, stub, hook_env):
     stub.script("/wake/listen", listen_reply(410, "", **{"X-Coord-Reason": "unregistered"}))
     t0 = time.monotonic()
-    r = run_script(listen, stdin=stop_input(), env=hook_env(stub.url, A2A_410_RETRY_S="2"))
+    r = run_script(listen, stdin=stop_input(), env=hook_env(stub.url, client={"listen_retry_410_s": 2}))
     assert r.returncode == 2 and r.stderr == stopped_text(410)
-    assert 1.5 <= time.monotonic() - t0 < 8, "retried for about the window, then gave up"
+    # The script counts whole seconds (`date +%s`), so a 2 s window ends between 1 and 2 s after the start.
+    assert 0.9 <= time.monotonic() - t0 < 8, "retried for about the window, then gave up"
     assert 2 <= len(stub.requests("/wake/listen")) <= 4
 
 
 def test_410_unregistered_is_final_at_once_with_a_zero_window(listen, stub, hook_env):
     stub.script("/wake/listen", listen_reply(410, "", **{"X-Coord-Reason": "unregistered"}))
-    r = run_script(listen, stdin=stop_input(), env=hook_env(stub.url, A2A_410_RETRY_S="0"))
+    r = run_script(listen, stdin=stop_input(), env=hook_env(stub.url, client={"listen_retry_410_s": 0}))
     assert r.returncode == 2 and r.stderr == stopped_text(410)
     assert len(stub.requests("/wake/listen")) == 1
 
@@ -254,7 +256,7 @@ def test_410_ended_at_session_start_is_retried_until_the_revive_lands(listen, st
 
 def test_410_ended_at_session_start_is_final_after_the_window(listen, stub, hook_env):
     stub.script("/wake/listen", listen_reply(410, "", **{"X-Coord-Reason": "ended"}))
-    r = run_script(listen, stdin=hook_json("SessionStart", source="startup"), env=hook_env(stub.url, A2A_410_RETRY_S="0"))
+    r = run_script(listen, stdin=hook_json("SessionStart", source="startup"), env=hook_env(stub.url, client={"listen_retry_410_s": 0}))
     assert r.returncode == 2 and r.stderr == stopped_text(410)
     assert len(stub.requests("/wake/listen")) == 1
 
@@ -286,12 +288,16 @@ def test_an_oversized_unwritable_log_is_a_silent_exit_not_a_false_wake(listen, s
     assert r.returncode == 0 and r.stderr == "" and r.stdout == ""
 
 
-def test_a_number_too_long_for_shell_arithmetic_keeps_the_default(listen, stub, hook_env):
-    stub.script("/wake/listen", listen_reply(200, "1"))
-    r = run_script(listen, stdin=stop_input(), env=hook_env(stub.url, A2A_ROUND_S="9" * 25))
-    assert r.returncode == 2 and r.stderr == stderr_of_wake(1)
-    (req,) = stub.requests("/wake/listen")
-    assert req.headers["x-coord-wait"] == "900"
+def test_a_number_too_long_for_shell_arithmetic_is_refused_not_replaced_by_the_default(listen, stub, hook_env):
+    """Before WS-C a 25-digit A2A_ROUND_S fell back to 900. Now the value is a key of config.json, out of its
+    bounds (1..900): the file is invalid, the listener logs why and makes no request. Nothing is clamped."""
+    env = hook_env(stub.url)
+    write_raw(hook_env.config, '{"client": {"listen_round_s": %s}}' % ("9" * 25))
+    r = run_script(listen, stdin=stop_input(), env=env)
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+    assert stub.requests() == []
+    log = (hook_env.state / "listen.log").read_text()
+    assert "config.json is invalid" in log
 
 
 # ---- 429, 5xx, no answer: back off, never wake ---------------------------------------------------
@@ -326,7 +332,7 @@ def test_503_with_retry_after_5_as_the_server_sends_on_sigterm(listen, stub, hoo
 
 def test_the_backoff_is_capped(listen, stub, hook_env):
     stub.script("/wake/listen", *[listen_reply(500)] * 4, listen_reply(200, "1"))
-    r = run_script(listen, stdin=stop_input(), env=hook_env(stub.url, A2A_BACKOFF_MAX_S="2"), timeout=40)
+    r = run_script(listen, stdin=stop_input(), env=hook_env(stub.url, client={"listen_backoff_max_s": 2}), timeout=40)
     assert r.returncode == 2
     g = gaps(stub.requests("/wake/listen"))
     assert max(g) < 3.4 and g[2] >= 1.9, g  # 1, 2, 2, 2 instead of 1, 2, 4, 8
@@ -338,17 +344,24 @@ def test_a_call_that_lasted_long_enough_resets_the_backoff(listen, stub, hook_en
     arrival gaps stay near 3 s (2 s noticed, 1 s pause), not 3, 4, 6."""
     slow = Reply(503, "", delay=1.2)
     stub.script("/wake/listen", slow, slow, slow, listen_reply(200, "1"))
-    r = run_script(listen, stdin=stop_input(), env=hook_env(stub.url, A2A_BACKOFF_RESET_S="1"), timeout=40)
+    r = run_script(listen, stdin=stop_input(), env=hook_env(stub.url, client={"listen_backoff_reset_s": 1}), timeout=40)
     assert r.returncode == 2
     g = gaps(stub.requests("/wake/listen"))
     assert len(g) == 3 and max(g) < 3.6, g
 
 
-def test_the_default_reset_threshold_is_10_seconds_and_the_default_round_900(listen):
+def test_the_default_reset_threshold_is_10_seconds_the_default_round_900_and_the_grace_30(listen, stub, hook_env):
+    """The defaults are the schema's (a config.json that names none of the keys): the round on the wire is
+    900 s, and the script adds `client.listen_round_grace_s` to it for curl's --max-time."""
+    schema = {k["key"]: k["default"] for k in json.loads((PLUGIN_DIR / "servers/coordination/src/coordination/config_schema.json").read_text())["keys"]}
+    assert (schema["client.listen_backoff_reset_s"], schema["client.listen_round_s"], schema["client.listen_round_grace_s"]) == (10, 900, 30)
+    stub.script("/wake/listen", listen_reply(200, "1"))
+    r = run_script(listen, stdin=stop_input(), env=hook_env(stub.url))
+    assert r.returncode == 2
+    (req,) = stub.requests("/wake/listen")
+    assert req.headers["x-coord-wait"] == "900"
     text = listen.read_text()
-    assert 'num "${A2A_BACKOFF_RESET_S:-}" 10 ' in text
-    assert 'num "${A2A_ROUND_S:-}" 900 ' in text
-    assert "--max-time" in text and "ROUND + 30" in text
+    assert "--max-time" in text and "ROUND + GRACE" in text
 
 
 @pytest.mark.parametrize("status", [400, 404, 405, 413, 418])
@@ -406,13 +419,13 @@ def test_guards_exit_0_at_once_with_no_request_and_no_output(listen, stub, hook_
 
 
 def test_attended_0_is_checked_before_anything_else_even_with_a_bad_key_file(listen, stub, hook_env):
-    r = run_script(listen, stdin=stop_input(), env=hook_env(stub.url, CLAUDE_CODE_SESSION_ATTENDED="0", A2A_KEY_FILE="/nonexistent/key"))
+    r = run_script(listen, stdin=stop_input(), env=hook_env(stub.url, CLAUDE_CODE_SESSION_ATTENDED="0", harness={"key_file": "/nonexistent/key"}))
     assert r.returncode == 0 and r.stderr == ""
 
 
 def test_no_key_file_exits_0_with_no_request_and_never_uses_a2a_api_key_from_the_environment(listen, stub, hook_env):
     stub.script("/wake/listen", listen_reply(200, "1"))
-    env = hook_env(stub.url, A2A_KEY_FILE=str(hook_env.tmp / "missing"), A2A_API_KEY="a2ak_test_fromenv_secretvalue")
+    env = hook_env(stub.url, harness={"key_file": str(hook_env.tmp / "missing")}, A2A_API_KEY="a2ak_test_fromenv_secretvalue")
     r = run_script(listen, stdin=stop_input(), env=env)
     assert r.returncode == 0 and r.stderr == ""
     no_request(stub)
@@ -449,7 +462,7 @@ def test_the_script_is_directly_executable_through_its_shebang(listen, stub, hoo
 def test_the_key_is_never_in_argv_or_in_the_environment_of_the_script_or_of_curl(listen, stub, hook_env):
     key = hook_env.key
     stub.script("/wake/listen", Reply(408, "", delay=20.0))  # a parked round
-    env = hook_env(stub.url, A2A_API_KEY=key, A2A_ROUND_S="900")  # the harness exports the key; the script must not pass it on
+    env = hook_env(stub.url, A2A_API_KEY=key, client={"listen_round_s": 900})  # the harness exports the key; the script must not pass it on
     proc = start_script(listen, stdin=stop_input(), env=env)
     try:
         curl_pid = find_curl_child(proc.pid)
@@ -546,7 +559,7 @@ def test_temp_files_do_not_outlive_a_run(listen, stub, hook_env):
 def parked(stub, hook_env, **extra):
     stub.script("/wake/listen", Reply(408, "", delay=60.0))
     stub.script("/sessions/end", Reply(200, "{}"))
-    return hook_env(stub.url, A2A_ROUND_S="900", **extra)
+    return hook_env(stub.url, client={"listen_round_s": 900}, **extra)
 
 
 def wait_parked(stub):

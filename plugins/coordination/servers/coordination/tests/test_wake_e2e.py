@@ -8,7 +8,7 @@ What this proves that the in-process tests (`test_wake.py`) cannot:
   `200`, plus the end-to-end figure from the start of the send. The gate is p99 under 500 ms;
 - a client that hangs up leaves the table and is never woken (a handle killed mid-wake);
 - key revocation through the real admin socket closes a parked listener with `403`;
-- SIGTERM sent to a real server process answers a parked listener `503` with `Retry-After: 5` and the
+- SIGTERM sent to a real server process answers a parked listener `503` with `Retry-After` (`server.wake_shutdown_retry_after_s`, set to 9 here) and the
   process exits.
 
 Needs Docker like the rest of the Postgres suite.
@@ -354,21 +354,34 @@ def test_revoking_a_key_over_the_admin_socket_closes_the_parked_request_with_403
 # =============================================================================================
 
 
-def test_sigterm_answers_a_parked_listener_503_with_retry_after_5_and_the_process_exits(pg_db, sock_dir, tmp_path):
+def test_sigterm_answers_a_parked_listener_503_with_the_configured_retry_after_and_the_process_exits(pg_db, sock_dir, tmp_path):
     port = free_port()
     env = make_env(pg_db, allowed_hosts=(f"127.0.0.1:{port}",), listen=f"127.0.0.1:{port}")
     cards_file = tmp_path / "cards.yaml"
     cards_file.write_text(f"cards:\n  - name: {CARD_CLAUDE}\n  - name: {CARD_AGY}\n")
     cfg = env.config
+    # the settings are config.json keys; the environment holds the bootstrap variables only
+    config_file = tmp_path / "config.json"
+    config_file.write_text(
+        json.dumps(
+            {
+                "server": {
+                    "cards_file": str(cards_file),
+                    "allowed_hosts": [f"127.0.0.1:{port}"],
+                    "public_url": f"http://127.0.0.1:{port}",
+                    "wake_shutdown_retry_after_s": 9,  # not the default 5: the process must read it from the file
+                }
+            }
+        )
+    )
+    config_file.chmod(0o600)
     child_env = {
         "PATH": os.environ.get("PATH", ""),
+        "A2A_CONFIG_FILE": str(config_file),
         "A2A_DB_URL": cfg.db_url,
         "A2A_DB_PASSWORD_FILE": cfg.db_password_file,
-        "A2A_CARDS_FILE": str(cards_file),
         "A2A_LISTEN": f"127.0.0.1:{port}",
-        "A2A_ALLOWED_HOSTS": f"127.0.0.1:{port}",
         "A2A_ADMIN_SOCKET": str(sock_dir / "admin.sock"),
-        "A2A_PUBLIC_URL": f"http://127.0.0.1:{port}",
     }
     err_log = tmp_path / "server.err"
     proc = subprocess.Popen(
@@ -415,7 +428,7 @@ def test_sigterm_answers_a_parked_listener_503_with_retry_after_5_and_the_proces
                 return r.status_code, r.headers.get("retry-after"), r.content, time.monotonic() - t0
 
         status, retry_after, body, took = asyncio.run(scenario())
-        assert status == 503 and retry_after == "5" and body == b""
+        assert status == 503 and retry_after == "9" and body == b""
         assert took < 5, f"the parked listener waited {took:.1f} s for the answer"
         # uvicorn finishes its graceful shutdown and then re-raises the signal it captured, so the
         # process ends "by SIGTERM" (-15); an exit code of 0 is as good. A hang or a crash is not.

@@ -1,9 +1,9 @@
 """The retention job (spec 1.3).
 
 Rules, nothing else:
-- a terminal task (`COMPLETED`, `FAILED`, `CANCELED`, `REJECTED`) is purged `A2A_RETAIN_DAYS` days
+- a terminal task (`COMPLETED`, `FAILED`, `CANCELED`, `REJECTED`) is purged `server.retain_days` days
   (default 30) after its last status change;
-- a `REJECTED` task of remote origin is purged 24 hours after its last status change;
+- a `REJECTED` task of remote origin is purged `server.remote_rejected_retain_h` hours (default 24) after its last status change;
 - `audit` is never pruned.
 
 Open tasks are never touched, however old: they leave through the TTL sweeps of S1-STATE, which
@@ -23,20 +23,17 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import timedelta
 
+from coordination import tunables
 from coordination.clock import Clock
 from coordination.store.task_store import CoordTaskStore
 
 log = logging.getLogger("coordination.retention")
 
-REMOTE_REJECTED_AFTER = timedelta(hours=24)
-DEFAULT_BATCH = 500
-DEFAULT_INTERVAL_S = 3600.0
-
 
 @dataclass(frozen=True)
 class PurgeResult:
-    terminal: int  # removed by the `A2A_RETAIN_DAYS` rule
-    remote_rejected: int  # removed by the 24 h rule
+    terminal: int  # removed by the `server.retain_days` rule
+    remote_rejected: int  # removed by the remote-rejected rule
 
     @property
     def total(self) -> int:
@@ -49,22 +46,29 @@ class RetentionJob:
         store: CoordTaskStore,
         clock: Clock,
         *,
-        retain_days: int = 30,
-        batch_size: int = DEFAULT_BATCH,
+        retain_days: int | None = None,
+        batch_size: int | None = None,
+        remote_rejected_retain_h: int | None = None,
     ) -> None:
+        cfg = tunables.get()
+        retain_days = cfg.retain_days if retain_days is None else retain_days
+        batch_size = cfg.retention_batch if batch_size is None else batch_size
         if retain_days < 1:
-            raise ValueError("A2A_RETAIN_DAYS must be at least 1")
+            raise ValueError("server.retain_days must be at least 1")
         if batch_size < 1:
             raise ValueError("batch_size must be at least 1")
         self._store = store
         self._clock = clock
         self._retain = timedelta(days=retain_days)
         self._batch = batch_size
+        self._remote_rejected = timedelta(
+            hours=cfg.remote_rejected_retain_h if remote_rejected_retain_h is None else remote_rejected_retain_h
+        )
 
     async def run_once(self) -> PurgeResult:
         now = self._clock.now()
         # The 24 h rule goes first; what it leaves is then covered by the long rule when it is due.
-        remote = await self._purge(self._store.remote_rejected_ids_older_than, now - REMOTE_REJECTED_AFTER)
+        remote = await self._purge(self._store.remote_rejected_ids_older_than, now - self._remote_rejected)
         terminal = await self._purge(self._store.terminal_ids_older_than, now - self._retain)
         return PurgeResult(terminal=terminal, remote_rejected=remote)
 
@@ -80,15 +84,17 @@ class RetentionJob:
 
     async def run_forever(
         self,
-        interval_s: float = DEFAULT_INTERVAL_S,
+        interval_s: float | None = None,
         *,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
-        """Run `run_once` every `interval_s` seconds until cancelled.
+        """Run `run_once` every `interval_s` seconds (unset: `server.retention_interval_s`) until cancelled.
 
         A failed run is logged without task data and tried again next round: the database
         being briefly away must not end the job.
         """
+        if interval_s is None:
+            interval_s = tunables.get().retention_interval_s
         while True:
             try:
                 result = await self.run_once()

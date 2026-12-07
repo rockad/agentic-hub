@@ -1,4 +1,4 @@
-"""Push notification configuration and delivery, with `A2A_PUSH_ENABLED=1` (S1-A2A, spec 3.3.4).
+"""Push notification configuration and delivery, with `server.push_enabled` true (S1-A2A, spec 3.3.4).
 
 The screen is tested against a fake resolver, so the tests need no network and cannot be fooled by
 the machine's DNS. The config store is the real SDK store over the real Postgres with a real Fernet

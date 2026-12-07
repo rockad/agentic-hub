@@ -8,7 +8,7 @@ from coordination.audit import AuditLog
 from coordination.clock import Clock
 from coordination.config import Config
 from coordination.identity.registry import SessionRegistry
-from coordination.wake.service import RECHECK_S, WakeService
+from coordination.wake.service import WakeService
 from coordination.wake.store import WakeStore
 from coordination.wake.table import ListenerTable
 
@@ -21,7 +21,7 @@ def build_wake(
     *,
     audit: AuditLog | None = None,
     table: ListenerTable | None = None,
-    recheck_s: float = RECHECK_S,
+    recheck_s: float | None = None,
 ) -> WakeService:
     """The wake service for one server process. Give `wake.table` to the task service, the MCP
     endpoint and the identity service as their `ListenerView`, and the service itself as the task

@@ -20,13 +20,13 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from coordination import tunables
 from coordination.audit.events import ENDED_VIA, REGISTERED_VIA, AuditEvent, AuditRow, make_row
 from coordination.audit.protocol import AuditStore
 from coordination.clock import Clock
 
 SYSTEM_ACTOR = "system"
-#: Length of the auth-failure sampling window. [design]: the spec says "sampled count" only.
-DEFAULT_AUTH_FAILURE_WINDOW_S = 60.0
+# The auth-failure sampling window is `server.auth_failure_window_s` [design]: the spec says "sampled count" only.
 
 #: Task states a transition may name: the A2A 1.0.1 enum names used here plus our `QUARANTINED`
 #: extension (AGENTS.md). `TASK_STATE_AUTH_REQUIRED` is never produced. `from_state` may be None
@@ -51,8 +51,10 @@ class AuditLog:
         store: AuditStore,
         clock: Clock,
         *,
-        auth_failure_window_s: float = DEFAULT_AUTH_FAILURE_WINDOW_S,
+        auth_failure_window_s: float | None = None,
     ) -> None:
+        if auth_failure_window_s is None:
+            auth_failure_window_s = float(tunables.get().auth_failure_window_s)
         if auth_failure_window_s <= 0:
             raise ValueError("auth_failure_window_s must be positive")
         self._store = store

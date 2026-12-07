@@ -6,7 +6,17 @@ import logging
 from datetime import timedelta
 
 import pytest
-from auth_helpers import HOST, NOW, FixedClock, add_key, bearer, client_for, make_config, make_record, probe_app
+from auth_helpers import (
+    HOST,
+    NOW,
+    FixedClock,
+    add_key,
+    bearer,
+    client_for,
+    make_config,
+    make_record,
+    probe_app,
+)
 from starlette.testclient import TestClient
 
 from coordination.app import build_server_app, create_app
@@ -305,7 +315,7 @@ def test_the_rate_limit_lets_a_request_through_when_the_limiter_says_none():
 
 def identity_from_headers(scope):
     """A fake identity source that believes whatever the request says. The middleware must not
-    consult it for a peer outside A2A_TRUSTED_PROXY_IPS."""
+    consult it for a peer outside server.trusted_proxy_ips."""
     h = {k.decode(): v.decode() for k, v in scope["headers"]}
     node, login = h.get("x-fake-node"), h.get("x-fake-login")
     return TailnetIdentity(node, login) if (node or login) else None
@@ -628,7 +638,7 @@ def test_the_status_route_refuses_when_it_is_reached_without_a_status_client_pri
 def test_custom_a2a_port_allows_loopback_hosts_without_421():
     store = InMemoryApiKeyStore()
     token = add_key(store, LOCAL_HARNESS)
-    app = probe_app(Config.from_env({"A2A_PORT": "8129"}), store)
+    app = probe_app(Config.from_data({}, {"A2A_PORT": "8129"}), store)
     assert client_for(app, host="127.0.0.1:8129").post("/mcp", headers=bearer(token)).status_code == 200
     assert client_for(app, host="localhost:8129").post("/mcp", headers=bearer(token)).status_code == 200
     assert client_for(app, host="LOCALHOST:8129").post("/mcp", headers=bearer(token)).status_code == 200

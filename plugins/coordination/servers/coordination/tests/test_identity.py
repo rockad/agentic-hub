@@ -950,7 +950,7 @@ def test_the_touch_of_a_tool_call_makes_a_session_active_and_the_idle_ttl_ends_i
 
 def test_registered_is_not_a_short_state_it_lasts_until_the_idle_ttl_ends_the_session(env):
     """B6: an idle session reads `registered` (not `active`) after 15 minutes and stays listed as such
-    until `A2A_SESSION_IDLE_TTL_H` (12 h by default) with no call; the sweep ends it only after that."""
+    until `server.session_idle_ttl_h` (12 h by default) with no call; the sweep ends it only after that."""
     assert env.config.session_idle_ttl_h == 12  # the documented default
     c = env.client()
     register(c, env.keys.claude, name_hint="resting")
@@ -968,7 +968,18 @@ def test_a2a_peers_description_says_how_long_registered_lasts(env):
     c = env.client()
     c.initialize(env.keys.claude)
     description = {t["name"]: t for t in c.tools(env.keys.claude)}["a2a_peers"]["description"]
-    assert "registered" in description and "A2A_SESSION_IDLE_TTL_H" in description and "hours" in description
+    assert "registered" in description and "12 hours" in description
+    assert "A2A_" not in description  # the text names no environment variable (the key is in config.json)
+
+
+def test_a2a_peers_description_quotes_the_configured_windows():
+    from coordination.config import Config
+    from coordination.mcp.tools import catalogue
+
+    config = Config.from_data({"server": {"session_idle_ttl_h": 5, "active_window_min": 3}})
+    description = {s.name: s for s in catalogue(config.max_wait_s, config=config)}["a2a_peers"].description
+    assert "5 hours" in description and "last 3 minutes" in description and "no call for 3 minutes" in description
+    assert "12 hours" not in description and "15 minutes" not in description
 
 
 # Z27 (B15): the background job id, shown next to the handle, display only ----------------------------

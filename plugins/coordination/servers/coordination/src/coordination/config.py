@@ -1,38 +1,38 @@
 """The one configuration module.
 
-Reads exactly the variables listed in docs/specs/server-api.md section 1.5, from
-the environment and nowhere else (no `.env`). Nothing else in the server reads
-`os.environ`. Defaults are the ones the spec states. The one file it opens is the
-secret file `A2A_KEY_PEPPER_FILE` names (S-d: a pepper kept out of the container
-environment), read once here and never logged.
+Two sources, nothing else (docs/specs/config.md):
 
-Two rows of that table are not read here because they are not server variables:
-`COMPOSE_PROFILES` belongs to Docker Compose. `A2A_PORT` and `A2A_PUBLIC_PORT`
-are the host side of the compose port mapping (the server itself listens on
-`A2A_LISTEN`/`A2A_PUBLIC_LISTEN`), and `A2A_PORT` also sizes the default
-loopback `allowed_hosts` and `public_url` when those variables are unset.
+- `config.json` (the schema is `config_schema.json`, the loader and validator are in
+  `coordination.configfile`): every setting of the server is a key of its `server` section. A missing,
+  unreadable or invalid file stops the server at start with a one-line message; there is no default
+  that stands in for a missing file.
+- A small set of bootstrap environment variables (`BOOTSTRAP_ENV`): where the file is, the address the
+  server binds, the database URL and the paths of secret files. These cannot be in `config.json`
+  because they say where to find it, or they are secrets or compose plumbing. No other environment
+  variable is read: a tunable in the environment is ignored and `a2a-doctor` says so.
+
+Nothing else in the server reads `os.environ`. The files it opens are `config.json` and the secret file
+`A2A_KEY_PEPPER_FILE` names (a pepper kept out of the container environment), read once here and never
+logged.
 
 Start-up checks (spec 1.6) are not part of this module (they are `coordination.auth.startup`). It
-only parses and types, plus the one derived field `public_listener_enabled`.
+only parses and types, plus the derived fields `public_listener_enabled` and `key_pepper_source`.
 """
 
 from __future__ import annotations
 
-import ipaddress
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from typing import Any
 
+from coordination import configfile
+from coordination.configfile import ConfigError
+
 ENVS = ("dev", "live")
 STAGES = ("s1", "s2", "s3")
-#: `A2A_LOG_LEVEL` values (S1-OBS). Lower-case names that both `logging` and uvicorn accept.
+#: `server.log_level` values. Lower-case names that both `logging` and uvicorn accept.
 LOG_LEVELS = ("debug", "info", "warning", "error", "critical")
-
-
-class ConfigError(ValueError):
-    """A variable is present but cannot be parsed. The message names the variable."""
-
 
 #: The most a secret file may hold. A pepper is a few dozen characters; a bigger file is a mistake.
 MAX_SECRET_FILE_BYTES = 65536
@@ -57,15 +57,6 @@ def _read_secret_file(name: str, path: str) -> str | None:
     return text if text.strip() else None
 
 
-def _str(name: str, raw: str) -> str:
-    return raw
-
-
-def _opt_str(name: str, raw: str) -> str | None:
-    """Empty string means unset (matches Compose `${VAR:-}` fallback)."""
-    return raw if raw else None
-
-
 def _int(name: str, raw: str) -> int:
     try:
         return int(raw)
@@ -73,65 +64,43 @@ def _int(name: str, raw: str) -> int:
         raise ConfigError(f"{name}: expected an integer, got {raw!r}") from None
 
 
-def _flag(name: str, raw: str) -> bool:
-    if raw in ("0", "1"):
-        return raw == "1"
-    raise ConfigError(f"{name}: expected 0 or 1, got {raw!r}")
-
-
-def _csv(name: str, raw: str) -> tuple[str, ...]:
-    return tuple(part.strip() for part in raw.split(",") if part.strip())
-
-
-def _trusted_proxy_ips(name: str, raw: str) -> tuple[str, ...]:
-    entries = _csv(name, raw)
-    for entry in entries:
-        try:
-            ipaddress.ip_network(entry, strict=False)
-        except ValueError:
-            raise ConfigError(f"{name}: expected IP address or CIDR range, got {entry!r}") from None
-    return entries
-
-
-def _choice(options: tuple[str, ...]) -> Callable[[str, str], str]:
-    def parse(name: str, raw: str) -> str:
-        if raw in options:
-            return raw
-        raise ConfigError(f"{name}: expected one of {', '.join(options)}, got {raw!r}")
-
-    return parse
-
-
-def _log_level(name: str, raw: str) -> str:
-    """Case-insensitive, stored lower-case. An unknown level is an error, not a silent `info`."""
-    level = raw.strip().lower()
-    if level in LOG_LEVELS:
-        return level
-    raise ConfigError(f"{name}: expected one of {', '.join(LOG_LEVELS)}, got {raw!r}")
+def _opt_str(raw: str) -> str | None:
+    """Empty string means unset (matches Compose `${VAR:-}` fallback)."""
+    return raw if raw else None
 
 
 @dataclass(frozen=True)
 class Config:
-    """Typed server configuration. Build it with `Config.from_env`."""
+    """Typed server configuration. Build it with `Config.load` (the real file) or `Config.from_data`."""
 
+    # -- bootstrap environment (BOOTSTRAP_ENV) ----------------------------------------------------
     port: int = 8120  # A2A_PORT, compose host port
     public_port: int = 8121  # A2A_PUBLIC_PORT, compose host port
     listen: str = "0.0.0.0:8120"  # A2A_LISTEN
-    public_listen: str = "0.0.0.0:8121"  # A2A_PUBLIC_LISTEN
     db_url: str = "postgresql+asyncpg://coordination@postgres:5432/coordination"
     db_password_file: str = "/run/secrets/a2a_db_password"
     dump_last_ok_file: str = "/dumps/last_ok"
-    public_url: str = "http://127.0.0.1:8120"
-    deploy_host: str = "local"  # a label, never a trust input (D23)
+    admin_socket: str = "/run/a2a/admin.sock"
+    key_pepper: str | None = field(default=None, repr=False)  # secret: from A2A_KEY_PEPPER_FILE, else A2A_KEY_PEPPER
+    key_pepper_file: str | None = None  # A2A_KEY_PEPPER_FILE, a path
+    push_enc_key: str | None = field(default=None, repr=False)  # secret
+    config_file: str | None = None  # where the settings below were read from (None: built from data)
+    # -- config.json, section `server` ------------------------------------------------------------
     env: str = "dev"
     exposure_stage: str = "s1"
     allow_writes: bool = False
     allowed_hosts: tuple[str, ...] = ("127.0.0.1:8120", "localhost:8120")
     allowed_origins: tuple[str, ...] = ()
     trusted_proxy_ips: tuple[str, ...] = ()
+    public_url: str = "http://127.0.0.1:8120"
+    public_listen: str | None = None  # null follows the stage, "" is off, a value is on
+    deploy_host: str = "local"  # a label, never a trust input (D23)
     cards_file: str = "/config/cards.yaml"
-    key_pepper: str | None = field(default=None, repr=False)  # secret: from A2A_KEY_PEPPER_FILE, else A2A_KEY_PEPPER
-    key_pepper_file: str | None = None  # A2A_KEY_PEPPER_FILE, a path (S-d)
+    push_enabled: bool = False
+    push_allow_hosts: tuple[str, ...] = ()
+    status_enabled: bool = False
+    enforce_tailnet_identity: bool = False  # null in the file follows the stage, see from_data
+    log_level: str = "info"
     wake_round_s: int = 900
     wake_budget_per_h: int = 20
     reoffer_after_s: int = 600
@@ -140,48 +109,119 @@ class Config:
     quarantine_ttl_h: int = 72
     working_ttl_h: int = 24
     session_idle_ttl_h: int = 12
-    retain_days: int = 30  # A2A_RETAIN_DAYS: terminal tasks are purged after this (spec 1.3)
+    retain_days: int = 30  # terminal tasks are purged after this (spec 1.3)
     max_body_bytes: int = 65536
     max_wait_s: int = 50
     send_block_max_s: int = 60
-    push_enabled: bool = False
-    push_allow_hosts: tuple[str, ...] = ()
-    push_enc_key: str | None = field(default=None, repr=False)  # secret
-    status_enabled: bool = False
-    enforce_tailnet_identity: bool = False  # default is stage-dependent, see from_env
-    admin_socket: str = "/run/a2a/admin.sock"
-    log_level: str = "info"
-    # Derived, not a variable of its own (S1-AUTH, [design]): is the public listener on? Spec 1.5:
-    # `A2A_PUBLIC_LISTEN` is "started at s2 and s3, not at s1". Unset, it follows the stage; set to
-    # a value, it is on; set to the empty string, it is off. See `from_env`.
+    max_pages: int = 16
+    max_result_bytes: int = 65536
+    max_part_bytes: int = 32768
+    max_data_bytes: int = 16384
+    max_scan_bytes: int = 4194304
+    max_scan_parts: int = 1024
+    cursor_ttl_s: int = 900
+    wait_default_s: int = 30
+    max_watched_tasks: int = 20
+    max_parts: int = 8
+    max_history: int = 200
+    max_reason_bytes: int = 1024
+    held_per_peer_max: int = 20
+    sends_per_window: int = 10
+    send_window_s: float = 60
+    held_quota_retry_after_s: int = 60
+    wake_park_limit: int = 30
+    wake_park_window_s: float = 60
+    wake_recheck_s: float = 20
+    wake_antiloop_streak: int = 3
+    wake_antiloop_hold_h: float = 1
+    wake_announce_repeat_s: int = 600
+    wake_confirm_window_s: int = 120
+    wake_shutdown_retry_after_s: int = 5
+    stale_dump_after_h: float = 36
+    retention_interval_s: float = 3600
+    retention_batch: int = 500
+    remote_rejected_retain_h: int = 24
+    max_mcp_sessions: int = 4096
+    max_mcp_sessions_per_key: int = 256
+    active_window_min: int = 15
+    auth_failure_window_s: float = 60
+    admin_read_timeout_s: float = 30
+    push_timeout_s: float = 5
+    push_max_configs_per_task: int = 3
+    db_pool_size: int = 5
+    db_max_overflow: int = 10
+    db_pool_timeout_s: int = 30
+    db_connect_timeout_s: int = 10
+    sweep_interval_s: float = 60
+    key_rotate_grace_h: int = 24
+    key_min_expires_h: int = 1
+    # Reserved for the Z36/Z37 work streams (WS1-WS5): schema keys with no reader yet.
+    approval_ttl_h: int = 24
+    approval_max_active_per_session: int = 10
+    approval_view_ttl_s: int = 900
+    approval_max_followups: int = 5
+    alias_stale_after_s: int = 900
+    alias_max_per_card: int = 32
+    state_write_limit_per_min: int = 30
+    # -- derived, not keys of their own -----------------------------------------------------------
+    # Is the public listener on? Unset (null) it follows the stage (not at s1); set to a value, it is on;
+    # set to the empty string, it is off.
     public_listener_enabled: bool = False
-    # Derived (S-d): where `key_pepper` came from, `file`, `env` (deprecated for one release) or `none`.
+    # Where `key_pepper` came from: `file`, `env` (deprecated for one release) or `none`.
     key_pepper_source: str = "none"
 
     @classmethod
-    def from_env(cls, environ: Mapping[str, str]) -> Config:
-        """Parse `environ`. Only the variables in `ENV_VARS` are looked at."""
+    def from_data(cls, data: Mapping[str, Any] | None = None, environ: Mapping[str, str] | None = None) -> Config:
+        """Build the configuration from a parsed `config.json` document (`{}` is all defaults) and the
+        bootstrap environment. The document is validated first, so a bad value is an error that names its
+        key, never a silent default. Only the variables in `BOOTSTRAP_ENV` and the `env-override` keys of
+        the schema are looked at in `environ`."""
+        data = data or {}
+        environ = environ or {}
+        sch = configfile.schema()
+        problems = configfile.validate(data, sch)
+        if problems:
+            raise ConfigError(problems[0])
         values: dict[str, Any] = {}
-        for attr, (name, parse) in _SPEC.items():
+        # bootstrap environment
+        for attr, (name, kind) in _BOOTSTRAP.items():
             raw = environ.get(name)
-            if raw is not None:
-                values[attr] = parse(name, raw)
+            if raw is None:
+                continue
+            values[attr] = _int(name, raw) if kind == "int" else (_opt_str(raw) if kind == "opt" else raw)
         port = values.get("port", cls.port)
         if not 1 <= port <= 65535:
             raise ConfigError(f"A2A_PORT: expected a port in 1..65535, got {port}")
-        if "allowed_hosts" not in values and port != cls.port:
+        # config.json, section `server`; an env-override key is resolved by `effective`
+        eff = configfile.effective(data, environ, sch)
+        server = data.get("server", {})
+        for key in sch.server_keys():
+            value = eff[key.key].value
+            if key.type == "list":
+                value = tuple(value)
+            values[key.name] = value
+        if "allowed_hosts" not in server and port != cls.port:
             values["allowed_hosts"] = (f"127.0.0.1:{port}", f"localhost:{port}")
-        if "public_url" not in values and port != cls.port:
+        if "public_url" not in server and port != cls.port:
             values["public_url"] = f"http://127.0.0.1:{port}"
-        if "enforce_tailnet_identity" not in values:
+        stage = values["exposure_stage"]
+        if values["enforce_tailnet_identity"] is None:
             # Spec 1.5: "0 at s1, 1 at s2 and s3".
-            stage = values.get("exposure_stage", cls.exposure_stage)
             values["enforce_tailnet_identity"] = stage != "s1"
-        stage = values.get("exposure_stage", cls.exposure_stage)
-        explicit = environ.get("A2A_PUBLIC_LISTEN")
+        explicit = values["public_listen"]
         values["public_listener_enabled"] = (stage != "s1") if explicit is None else explicit.strip() != ""
         _resolve_pepper(values)
         return cls(**values)
+
+    @classmethod
+    def load(cls, environ: Mapping[str, str]) -> Config:
+        """The real thing: read and validate `config.json` (`A2A_CONFIG_FILE`, else the default path), then
+        the bootstrap environment. Raises ConfigError with a one-line message when the file is missing or
+        invalid."""
+        path = configfile.default_path(environ)
+        data = configfile.load_file(path)
+        config = cls.from_data(data, environ)
+        return _replace_config_file(config, str(path))
 
     @property
     def listen_host_port(self) -> tuple[str, int]:
@@ -192,8 +232,14 @@ class Config:
         return host, _int("A2A_LISTEN", port)
 
 
+def _replace_config_file(config: Config, path: str) -> Config:
+    from dataclasses import replace
+
+    return replace(config, config_file=path)
+
+
 def _resolve_pepper(values: dict[str, Any]) -> None:
-    """S-d: the pepper comes from the file when there is one, else from the deprecated plain variable. An
+    """The pepper comes from the file when there is one, else from the deprecated plain variable. An
     empty or whitespace-only file is "no file pepper" (compose mounts `/dev/null` when no pepper secret is
     set up). Both with a value is an error: a silent winner could hash new keys with the wrong pepper."""
     path = values.get("key_pepper_file")
@@ -210,57 +256,38 @@ def _resolve_pepper(values: dict[str, Any]) -> None:
         values["key_pepper"], values["key_pepper_source"] = None, "none"
 
 
-# attribute -> (environment variable, parser). Secrets (key_pepper, push_enc_key)
-# stay plain strings here and are marked repr=False on the dataclass.
-_SPEC: dict[str, tuple[str, Callable[[str, str], Any]]] = {
-    "port": ("A2A_PORT", _int),
-    "public_port": ("A2A_PUBLIC_PORT", _int),
-    "listen": ("A2A_LISTEN", _str),
-    "public_listen": ("A2A_PUBLIC_LISTEN", _str),
-    "db_url": ("A2A_DB_URL", _str),
-    "db_password_file": ("A2A_DB_PASSWORD_FILE", _str),
-    "dump_last_ok_file": ("A2A_DUMP_LAST_OK_FILE", _str),
-    "public_url": ("A2A_PUBLIC_URL", _str),
-    "deploy_host": ("A2A_DEPLOY_HOST", _str),
-    "env": ("A2A_ENV", _choice(ENVS)),
-    "exposure_stage": ("A2A_EXPOSURE_STAGE", _choice(STAGES)),
-    "allow_writes": ("A2A_ALLOW_WRITES", _flag),
-    "allowed_hosts": ("A2A_ALLOWED_HOSTS", _csv),
-    "allowed_origins": ("A2A_ALLOWED_ORIGINS", _csv),
-    "trusted_proxy_ips": ("A2A_TRUSTED_PROXY_IPS", _trusted_proxy_ips),
-    "cards_file": ("A2A_CARDS_FILE", _str),
-    "key_pepper": ("A2A_KEY_PEPPER", _opt_str),
-    "key_pepper_file": ("A2A_KEY_PEPPER_FILE", _opt_str),
-    "wake_round_s": ("A2A_WAKE_ROUND_S", _int),
-    "wake_budget_per_h": ("A2A_WAKE_BUDGET_PER_H", _int),
-    "reoffer_after_s": ("A2A_REOFFER_AFTER_S", _int),
-    "reoffer_max": ("A2A_REOFFER_MAX", _int),
-    "submitted_ttl_h": ("A2A_SUBMITTED_TTL_H", _int),
-    "quarantine_ttl_h": ("A2A_QUARANTINE_TTL_H", _int),
-    "working_ttl_h": ("A2A_WORKING_TTL_H", _int),
-    "session_idle_ttl_h": ("A2A_SESSION_IDLE_TTL_H", _int),
-    "retain_days": ("A2A_RETAIN_DAYS", _int),
-    "max_body_bytes": ("A2A_MAX_BODY_BYTES", _int),
-    "max_wait_s": ("A2A_MAX_WAIT_S", _int),
-    "send_block_max_s": ("A2A_SEND_BLOCK_MAX_S", _int),
-    "push_enabled": ("A2A_PUSH_ENABLED", _flag),
-    "push_allow_hosts": ("A2A_PUSH_ALLOW_HOSTS", _csv),
-    "push_enc_key": ("A2A_PUSH_ENC_KEY", _str),
-    "status_enabled": ("A2A_STATUS_ENABLED", _flag),
-    "enforce_tailnet_identity": ("A2A_ENFORCE_TAILNET_IDENTITY", _flag),
-    "admin_socket": ("A2A_ADMIN_SOCKET", _str),
-    "log_level": ("A2A_LOG_LEVEL", _log_level),
+# attribute -> (environment variable, kind). Secrets (key_pepper, push_enc_key) stay plain strings here and
+# are marked repr=False on the dataclass.
+_BOOTSTRAP: dict[str, tuple[str, str]] = {
+    "port": ("A2A_PORT", "int"),
+    "public_port": ("A2A_PUBLIC_PORT", "int"),
+    "listen": ("A2A_LISTEN", "str"),
+    "db_url": ("A2A_DB_URL", "str"),
+    "db_password_file": ("A2A_DB_PASSWORD_FILE", "str"),
+    "dump_last_ok_file": ("A2A_DUMP_LAST_OK_FILE", "str"),
+    "admin_socket": ("A2A_ADMIN_SOCKET", "str"),
+    "key_pepper": ("A2A_KEY_PEPPER", "opt"),
+    "key_pepper_file": ("A2A_KEY_PEPPER_FILE", "opt"),
+    "push_enc_key": ("A2A_PUSH_ENC_KEY", "str"),
 }
 
-#: Every environment variable this module reads, in table order.
-ENV_VARS: tuple[str, ...] = tuple(name for name, _ in _SPEC.values())
+#: Every bootstrap environment variable this module reads, in table order.
+BOOTSTRAP_ENV: tuple[str, ...] = tuple(name for name, _ in _BOOTSTRAP.values())
 
-#: Fields that are computed from variables in `_SPEC` and are not variables themselves.
-DERIVED = frozenset({"public_listener_enabled", "key_pepper_source"})
+#: Fields that are computed and are not variables or keys themselves.
+DERIVED = frozenset({"public_listener_enabled", "key_pepper_source", "config_file"})
 
-assert set(_SPEC) | DERIVED == {f.name for f in fields(Config)}, "Config fields and _SPEC differ"
+
+def _check_fields() -> None:
+    sch = configfile.schema()
+    names = {f.name for f in fields(Config)}
+    expected = set(_BOOTSTRAP) | {k.name for k in sch.server_keys()} | DERIVED
+    assert names == expected, f"Config fields and the schema differ: {sorted(names ^ expected)}"
+
+
+_check_fields()
 
 
 def load() -> Config:
-    """Read the process environment."""
-    return Config.from_env(os.environ)
+    """Read the process environment and `config.json`."""
+    return Config.load(os.environ)

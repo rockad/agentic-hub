@@ -29,12 +29,23 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, TextIO
 
-from coordination import __version__, db_admin
+from coordination import __version__, configfile, db_admin
 from coordination.admin.protocol import AdminError, phrase_for
-from coordination.cli import render
-from coordination.cli.client import AdminClient, Unreachable, UnixClient
-from coordination.cli.tty import RealTerminal, Terminal, TtyRefused, confirm, require_real_terminal
-from coordination.config import ConfigError, Config
+from coordination.cli import config_cmd, render
+from coordination.cli.client import (
+    AdminClient,
+    UnixClient,
+    Unreachable,
+    default_timeouts,
+)
+from coordination.cli.tty import (
+    RealTerminal,
+    Terminal,
+    TtyRefused,
+    confirm,
+    require_real_terminal,
+)
+from coordination.config import Config, ConfigError
 
 ClientFactory = Callable[[str], AdminClient]
 
@@ -67,7 +78,7 @@ def build_parser() -> argparse.ArgumentParser:
     as_json(lst)
     rotate = key_sub.add_parser("rotate", allow_abbrev=False, help="issue a replacement; the old key ends after the grace period")
     rotate.add_argument("key_id")
-    rotate.add_argument("--grace", help="how long the old key keeps working (default 24h; 0h ends it now)")
+    rotate.add_argument("--grace", help="how long the old key keeps working (default: server.key_rotate_grace_h of config.json, 24h unless changed; 0h ends it now)")
     rotate.add_argument("--expires", help="lifetime of the replacement (default: the old key's, within the ceiling)")
     revoke = key_sub.add_parser("revoke", allow_abbrev=False, help="revoke a key and close its live connections")
     revoke.add_argument("key_id")
@@ -102,6 +113,9 @@ def build_parser() -> argparse.ArgumentParser:
     expose_sub = expose.add_subparsers(dest="expose_command", required=True)
     as_json(expose_sub.add_parser("check", allow_abbrev=False, help="evaluate S3 exposure preconditions"))
     add("admin-apply", help="go-live import (not available at this stage)")
+
+    # -- config (host side) -----------------------------------------------------------------
+    config_cmd.add_parser(sub)
 
     # -- db (host side) ---------------------------------------------------------------------
     db = add("db", help="database commands (host side, through docker compose)")
@@ -298,6 +312,9 @@ def main(
     err = err if err is not None else sys.stderr
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "config":
+        # A host command: reads and writes config.json only, never opens the admin socket.
+        return config_cmd.run(args, environ, terminal if terminal is not None else RealTerminal(), out, err)
     if args.command == "db" and args.db_command == "init-dump-role":
         try:
             line = db_admin.init_dump_role(
@@ -316,9 +333,23 @@ def main(
         parser.print_help(out)
         return 0
     try:
-        socket_path = Config.from_env(environ).admin_socket
-    except ConfigError as exc:
+        socket_path = Config.from_data({}, environ).admin_socket
+        connect_s, reply_s = _client_timeouts(environ)
+    except (ConfigError, configfile.ConfigFileError) as exc:
         print(f"a2a-coord: {exc}", file=err)
         return 2
-    cli = _Cli(environ, terminal if terminal is not None else RealTerminal(), client_factory(socket_path), out, err)
+    client = UnixClient(socket_path, connect_timeout_s=connect_s, reply_timeout_s=reply_s) if client_factory is UnixClient else client_factory(socket_path)
+    cli = _Cli(environ, terminal if terminal is not None else RealTerminal(), client, out, err)
     return cli.run(args)
+
+
+def _client_timeouts(environ: Mapping[str, str]) -> tuple[float, float]:
+    """`client.cli_connect_timeout_s` and `client.cli_reply_timeout_s` from config.json. The admin
+    commands need only the socket, so a file that does not exist leaves the schema defaults (the server
+    refuses to start without it, and the CLI cannot do anything without a server); a file that exists
+    and is invalid is an error that names it."""
+    path = configfile.default_path(environ)
+    if not path.exists():
+        return default_timeouts()
+    values = configfile.effective(configfile.load_file(path), environ)
+    return float(values["client.cli_connect_timeout_s"].value), float(values["client.cli_reply_timeout_s"].value)

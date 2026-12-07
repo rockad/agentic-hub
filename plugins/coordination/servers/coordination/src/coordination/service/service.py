@@ -48,6 +48,7 @@ from typing import Any
 from google.protobuf import json_format
 
 from a2a.types import a2a_pb2 as pb
+from coordination import tunables
 from coordination.audit.events import AuditRow
 from coordination.audit.log import SYSTEM_ACTOR, AuditLog
 from coordination.clock import Clock
@@ -71,7 +72,7 @@ from coordination.service.errors import (
     UnsupportedOperation,
 )
 from coordination.service.ports import ListenerView, NoListeners
-from coordination.service.quotas import MAX_HELD_PER_PEER, SlidingWindowLimiter
+from coordination.service.quotas import SlidingWindowLimiter
 from coordination.service.states import (
     AUDIT_NAME,
     HOLD_QUARANTINE,
@@ -87,7 +88,6 @@ from coordination.service.types import (
     CARD_RE,
     CONTEXT_ID_RE,
     HANDLE_RE,
-    MAX_PAGES,
     REMOTE_PEER,
     Caller,
     InboxItem,
@@ -120,14 +120,9 @@ log = logging.getLogger("coordination.service")
 
 S = pb.TaskState
 
-# Limits of spec 3.3 [design].
-MAX_PARTS = 8
-MAX_PART_BYTES = 32 * 1024
-MAX_HISTORY = 200
-MAX_REASON_BYTES = 1024
+# Limits of spec 3.3 [design]: the tunable ones (parts, part bytes, history, reason bytes, the held-task
+# Retry-After) are `server.*` keys of config.json, read with `tunables.get()` at the time of use.
 MAX_MESSAGE_ID = 128
-#: `Retry-After` for the held-task quota (spec: "429 with Retry-After", the value is [design]).
-HELD_QUOTA_RETRY_AFTER_S = 60
 
 _ACCEPTED_MEDIA = frozenset({"", "text/plain", "application/json"})
 _RESPOND_STATES = {
@@ -180,7 +175,7 @@ class CoordinationService:
         self._dir = directory
         self._audit = audit
         self._clock = clock
-        self._s = settings if settings is not None else ServiceSettings()
+        self._s = settings if settings is not None else ServiceSettings.from_config(tunables.get())
         self._listeners: ListenerView = listeners if listeners is not None else NoListeners()
         self._notifier = notifier
         self._limiter = limiter if limiter is not None else SlidingWindowLimiter(clock)
@@ -236,15 +231,15 @@ class CoordinationService:
             raise InvalidParams(
                 "context_id must be 1 to 36 characters: letters, digits and _ . : -, starting with a letter or digit"
             )
-        if not 1 <= len(message.parts) <= MAX_PARTS:
-            raise InvalidParams(f"a message has 1 to {MAX_PARTS} parts")
+        if not 1 <= len(message.parts) <= tunables.get().max_parts:
+            raise InvalidParams(f"a message has 1 to {tunables.get().max_parts} parts")
         for part in message.parts:
             kind = part.WhichOneof("content")
             if kind not in ("text", "data") or part.media_type not in _ACCEPTED_MEDIA:
                 raise ContentTypeNotSupported("only text/plain and application/json parts are accepted")
             size = len(part.text.encode()) if kind == "text" else part.data.ByteSize()
-            if size > MAX_PART_BYTES:
-                raise InvalidParams(f"a part is at most {MAX_PART_BYTES} bytes")
+            if size > tunables.get().max_part_bytes:
+                raise InvalidParams(f"a part is at most {tunables.get().max_part_bytes} bytes")
 
     async def _require_peer_card_grant(self, caller: Caller, card_id: str | None) -> None:
         """X3 / revoked card-grant policy: a remote-peer caller cannot read, repeat, follow up, or
@@ -321,7 +316,7 @@ class CoordinationService:
             expires_at=admission.expires_at,
             next_offer_at=admission.next_offer_at,
         )
-        held_cap = HeldCap(principal, MAX_HELD_PER_PEER) if admission.state is State.QUARANTINED else None
+        held_cap = HeldCap(principal, tunables.get().held_per_peer_max) if admission.state is State.QUARANTINED else None
         try:
             # `held_cap`: the quota is checked again inside the insert, atomically (the count in `_admit_remote` is only the early exit).
             await self._store.create(task, entry, audit_rows=rows, held_cap=held_cap)
@@ -332,7 +327,7 @@ class CoordinationService:
             again = await self._store.get(task_id, caller.viewer)
             if again is not None:
                 return await self._view_of(again.task)
-            raise QuotaExceeded("held-task quota for this peer", HELD_QUOTA_RETRY_AFTER_S) from None
+            raise QuotaExceeded("held-task quota for this peer", tunables.get().held_quota_retry_after_s) from None
         except TaskExists:  # a concurrent repeat of the same message_id won the insert
             again = await self._store.get(task_id, caller.viewer)
             if again is None:
@@ -384,8 +379,8 @@ class CoordinationService:
                 return _Admission(
                     State.REJECTED, None, None, "handle", reason=C.REASON_NOT_ALLOWED
                 )
-        if await self._store.count_held(caller.principal) >= MAX_HELD_PER_PEER:
-            raise QuotaExceeded("held-task quota for this peer", HELD_QUOTA_RETRY_AFTER_S)
+        if await self._store.count_held(caller.principal) >= tunables.get().held_per_peer_max:
+            raise QuotaExceeded("held-task quota for this peer", tunables.get().held_quota_retry_after_s)
         return _Admission(
             State.QUARANTINED,
             tenant,
@@ -450,8 +445,8 @@ class CoordinationService:
             return await self._view(task, index)  # idempotent repeat (also of a follow-up that re-held the task)
         if state in TERMINAL or state is State.QUARANTINED:
             raise UnsupportedOperation("the task is held or finished")
-        if len(task.history) >= MAX_HISTORY:
-            raise InvalidParams(f"a task keeps at most {MAX_HISTORY} messages")
+        if len(task.history) >= tunables.get().max_history:
+            raise InvalidParams(f"a task keeps at most {tunables.get().max_history} messages")
         if not caller.local:
             wait = self._limiter.hit(caller.principal)
             if wait is not None:
@@ -459,8 +454,8 @@ class CoordinationService:
         # M1 (2026-11-29 review, spec 6.4): a remote peer's follow-up is unreviewed content, so the task goes
         # back on hold whatever state it is in. One human release covered the messages that existed then.
         rehold = index.origin == "remote"
-        if rehold and await self._store.count_held(caller.principal) >= MAX_HELD_PER_PEER:
-            raise QuotaExceeded("held-task quota for this peer", HELD_QUOTA_RETRY_AFTER_S)
+        if rehold and await self._store.count_held(caller.principal) >= tunables.get().held_per_peer_max:
+            raise QuotaExceeded("held-task quota for this peer", tunables.get().held_quota_retry_after_s)
 
         now = self._clock.now()
         appended = pb.Message()
@@ -473,8 +468,8 @@ class CoordinationService:
             cur = logical_state(t)
             if cur in TERMINAL or cur is State.QUARANTINED:
                 raise UnsupportedOperation("the task is held or finished")
-            if len(t.history) >= MAX_HISTORY:
-                raise InvalidParams(f"a task keeps at most {MAX_HISTORY} messages")
+            if len(t.history) >= tunables.get().max_history:
+                raise InvalidParams(f"a task keeps at most {tunables.get().max_history} messages")
             t.history.append(appended)
             if rehold:
                 if not is_allowed(cur, State.QUARANTINED, Actor.ORIGINATOR):
@@ -530,10 +525,10 @@ class CoordinationService:
                 index_update=index_update if (reoffer or rehold) else None,
                 audit=audit,
                 # The check above is only the early exit: this one runs inside the write, under a per-peer lock.
-                held_cap=HeldCap(caller.principal, MAX_HELD_PER_PEER) if rehold else None,
+                held_cap=HeldCap(caller.principal, tunables.get().held_per_peer_max) if rehold else None,
             )
         except HeldCapReached:
-            raise QuotaExceeded("held-task quota for this peer", HELD_QUOTA_RETRY_AFTER_S) from None
+            raise QuotaExceeded("held-task quota for this peer", tunables.get().held_quota_retry_after_s) from None
         fresh = await self._store.get_index(task.id)
         after = logical_state(result.task)
         if after is State.WORKING or (after is State.SUBMITTED and reoffer):
@@ -690,7 +685,7 @@ class CoordinationService:
 
     async def has_wake_pending(self, handle: str) -> bool:
         """Spec 7.4: does `handle` have a wake pending. True for a `SUBMITTED` task bound to it
-        that is new or due for a re-offer under `A2A_REOFFER_MAX`, an unread follow-up, or an
+        that is new or due for a re-offer under `server.reoffer_max`, an unread follow-up, or an
         unclaimed due card task when `handle` is the newest parked listener of its card. Held,
         orphaned and expired tasks are never wakeable. The anti-loop rule and the budget are the
         wake endpoint's."""
@@ -868,8 +863,8 @@ class CoordinationService:
 
         def extra(task: pb.Task, _was: State) -> None:
             if message is not None:
-                if len(task.history) >= MAX_HISTORY:
-                    raise InvalidParams(f"a task keeps at most {MAX_HISTORY} messages")
+                if len(task.history) >= tunables.get().max_history:
+                    raise InvalidParams(f"a task keeps at most {tunables.get().max_history} messages")
                 task.history.append(message)
                 task.status.message.CopyFrom(message)
             task.artifacts.extend(art)
@@ -908,8 +903,8 @@ class CoordinationService:
 
         def mutate(task: pb.Task) -> None:
             if message is not None:
-                if len(task.history) >= MAX_HISTORY:
-                    raise InvalidParams(f"a task keeps at most {MAX_HISTORY} messages")
+                if len(task.history) >= tunables.get().max_history:
+                    raise InvalidParams(f"a task keeps at most {tunables.get().max_history} messages")
                 task.history.append(message)
                 task.status.message.CopyFrom(message)
             task.artifacts.extend(art)
@@ -933,7 +928,7 @@ class CoordinationService:
         """`CancelTask` / `a2a_cancel` (spec 4.10): originator only; allowed on a held task, which
         it ends; a remote-peer caller without a grant for the task's card gets `CardNotAllowed`;
         a finished task is `TaskNotCancelable`."""
-        if reason is not None and len(reason.encode()) > MAX_REASON_BYTES:
+        if reason is not None and len(reason.encode()) > tunables.get().max_reason_bytes:
             raise InvalidParams("reason is at most 1 KiB")
         stored = await self._store.get(task_id, caller.viewer)
         if stored is None:
@@ -985,7 +980,7 @@ class CoordinationService:
         if (
             any(isinstance(n, bool) or not isinstance(n, int) for n in (history_len, page, total_pages))
             or history_len < 1
-            or not 1 <= total_pages <= MAX_PAGES
+            or not 1 <= total_pages <= tunables.get().max_pages
             or not 1 <= page <= total_pages
         ):
             raise InvalidParams("not a page of this task")
@@ -1131,10 +1126,12 @@ class CoordinationService:
         return True
 
     async def run_forever(
-        self, interval_s: float = 60.0, *, sleep: Callable[[float], Any] = asyncio.sleep
+        self, interval_s: float | None = None, *, sleep: Callable[[float], Any] = asyncio.sleep
     ) -> None:
         """Run `sweep` every `interval_s` seconds until cancelled. A failed pass is logged without
-        task data and retried next round."""
+        task data and retried next round. `interval_s` unset: `server.sweep_interval_s`."""
+        if interval_s is None:
+            interval_s = tunables.get().sweep_interval_s
         while True:
             try:
                 result = await self.sweep()
@@ -1323,8 +1320,8 @@ def _artifact(spec: Mapping[str, str]) -> pb.Artifact:
     name, text = spec.get("name"), spec.get("text")
     if not isinstance(name, str) or not isinstance(text, str) or not name:
         raise InvalidParams("an artifact needs a name and text")
-    if len(text.encode()) > MAX_PART_BYTES:
-        raise InvalidParams(f"artifact text is at most {MAX_PART_BYTES} bytes")
+    if len(text.encode()) > tunables.get().max_part_bytes:
+        raise InvalidParams(f"artifact text is at most {tunables.get().max_part_bytes} bytes")
     artifact = pb.Artifact(artifact_id=str(uuid.uuid4()), name=name)
     artifact.parts.add(text=text)
     return artifact

@@ -12,7 +12,13 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 
 from coordination.app import create_app
-from coordination.auth import ApiKeyRecord, InMemoryApiKeyStore, Principal, generate_key, principal_from_scope
+from coordination.auth import (
+    ApiKeyRecord,
+    InMemoryApiKeyStore,
+    Principal,
+    generate_key,
+    principal_from_scope,
+)
 from coordination.config import Config
 
 NOW = datetime(2026, 11, 15, 12, 0, 0, tzinfo=UTC)
@@ -40,7 +46,7 @@ class FixedClock:
 
 def make_config(**overrides: object) -> Config:
     """The default dev, s1 configuration with fields replaced."""
-    return dataclasses.replace(Config.from_env({}), **overrides)
+    return dataclasses.replace(Config.from_data({}), **overrides)
 
 
 def make_record(

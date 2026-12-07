@@ -6,7 +6,7 @@ S1-OBS adds, here:
 
 - the `Authorization` redaction middleware, outermost, so no later layer or log line sees the
   header value (`coordination.logging.middleware`);
-- `POST /status`, registered only when `A2A_STATUS_ENABLED=1` (spec 3.6). It answers with the
+- `POST /status`, registered only when `server.status_enabled` (spec 3.6). It answers with the
   `dump_age_h` field and fails closed (401) until an authorizer is installed. The status
   intake itself (body schema, `status_runs`) is a later stream, so no body is read or stored.
 
@@ -84,6 +84,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from starlette.types import ASGIApp, Lifespan, Receive, Scope, Send
 
+from coordination import tunables
 from coordination.a2a import A2AEndpoint
 from coordination.admin.server import AdminServer
 from coordination.audit import AuditLog
@@ -96,7 +97,7 @@ from coordination.auth.middleware import (
 )
 from coordination.auth.records import STATUS_CLIENT
 from coordination.auth.store import ApiKeyStore
-from coordination.backup_status import STALE_AFTER_H, is_stale, status_fields
+from coordination.backup_status import is_stale, status_fields
 from coordination.clock import Clock, SystemClock
 from coordination.config import Config, load
 from coordination.identity import IdentityService, SessionsEndpoint
@@ -152,10 +153,10 @@ async def status(request: Request) -> Response:
     config: Config = request.app.state.config
     clock: Clock = request.app.state.clock
     fields = status_fields(config.dump_last_ok_file, clock.now())
-    if is_stale(fields["dump_age_h"]):
+    if is_stale(fields["dump_age_h"], config.stale_dump_after_h):
         logger.warning(
             "database dump is stale",
-            extra={"fields": {"dump_age_h": fields["dump_age_h"], "stale_after_h": STALE_AFTER_H}},
+            extra={"fields": {"dump_age_h": fields["dump_age_h"], "stale_after_h": config.stale_dump_after_h}},
         )
     return JSONResponse(fields, headers={"Cache-Control": "no-store"})
 
@@ -177,6 +178,7 @@ def create_app(
     lifespan: Lifespan[Starlette] | None = None,
 ) -> Starlette:
     config = config if config is not None else load()
+    tunables.install(config)
     clock = clock if clock is not None else SystemClock()
     routes = [Route("/healthz", healthz, methods=["GET"])]
     if config.status_enabled:
@@ -239,6 +241,10 @@ def build_server_app(
     sessions through `IdentityService.end_idle`, so the end hooks fire and the audit row is written."""
     import asyncio
 
+    # The parts below read their limits at construction (and some at use), so the config is installed before
+    # the first of them is built; `create_app` below installs the same object again.
+    tunables.install(config)
+
     from coordination.a2a import build_a2a, load_cards_or_empty, sync_cards
     from coordination.admin.keystore import SqlKeyAdminStore
     from coordination.admin.wiring import build_admin
@@ -252,7 +258,7 @@ def build_server_app(
 
     engine = make_engine(config)
     clock = clock if clock is not None else SystemClock()
-    audit = AuditLog(SqlAuditStore(engine), clock)
+    audit = AuditLog(SqlAuditStore(engine), clock, auth_failure_window_s=config.auth_failure_window_s)
     task_store = CoordTaskStore(engine, clock=clock)
     directory = Directory(engine)
     # S1-WAKE: one registry and one listener table for everybody. The table is the `ListenerView`
@@ -322,7 +328,7 @@ def build_server_app(
                 sweep.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await sweep
-            # Parked listeners are answered `503` with `Retry-After: 5` before the engine goes.
+            # Parked listeners are answered `503` with `Retry-After` (`server.wake_shutdown_retry_after_s`) before the engine goes.
             # `WakeShutdownServer` already did this at SIGTERM; this covers every other way the
             # lifespan ends (a test, a programmatic stop).
             table.begin_shutdown()
@@ -363,7 +369,7 @@ class _RawPeerMiddleware:
 
 
 def make_server(app: Starlette, uvicorn_config):
-    """A uvicorn `Server` that answers parked wake listeners `503` (`Retry-After: 5`) the moment
+    """A uvicorn `Server` that answers parked wake listeners `503` (`Retry-After`, `server.wake_shutdown_retry_after_s`) the moment
     SIGTERM or SIGINT arrives (spec 7.2, S1-WAKE).
 
     uvicorn runs the lifespan shutdown only after every open request has finished, and a parked
@@ -410,10 +416,10 @@ def log_pepper_source(config: Config) -> None:
 
 
 def uvicorn_config(app: Starlette, config: Config, host: str, port: int):  # type: ignore[no-untyped-def]
-    """The uvicorn config `main` serves with. `proxy_headers` is OFF unless `A2A_TRUSTED_PROXY_IPS` names
+    """The uvicorn config `main` serves with. `proxy_headers` is OFF unless `server.trusted_proxy_ips` names
     peers, and then only those peers are believed (m6, 2026-11-29 review). uvicorn's own default trusts
     `X-Forwarded-For` from 127.0.0.1, so any loopback request could choose the client address that
-    `scope["client"]` carries to the rate limit, the audit actor and the trusted-peer check. The variable
+    `scope["client"]` carries to the rate limit, the audit actor and the trusted-peer check. The key
     keeps its documented meaning ("peers whose `X-Forwarded-*` headers are honoured"); this does not widen it.
     `log_config=None`: uvicorn's loggers propagate to the redacting JSON handler set up in `main`."""
     import uvicorn

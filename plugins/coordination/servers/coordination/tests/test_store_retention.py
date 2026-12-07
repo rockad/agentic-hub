@@ -1,7 +1,7 @@
 """The retention job against a real Postgres, with a fake clock (spec 1.3).
 
-Rules under test: terminal tasks go `A2A_RETAIN_DAYS` after their last status change, remote
-`REJECTED` tasks after 24 h, `audit` never, open tasks never.
+Rules under test: terminal tasks go `server.retain_days` after their last status change, remote
+`REJECTED` tasks after `server.remote_rejected_retain_h` (24 h), `audit` never, open tasks never.
 """
 
 from __future__ import annotations
@@ -11,11 +11,14 @@ from datetime import UTC, timedelta
 
 import pytest
 import sqlalchemy as sa
-
 from conftest import run
-from coordination.store import tables
-from coordination.store.retention import REMOTE_REJECTED_AFTER, DEFAULT_INTERVAL_S, RetentionJob
 from store_helpers import FakeClock, S, entry, migrated_engine, migrated_store, new_task
+from tdefaults import D
+
+from coordination import tunables
+from coordination.config import Config
+from coordination.store import tables
+from coordination.store.retention import RetentionJob
 
 TERMINAL = (S.TASK_STATE_COMPLETED, S.TASK_STATE_FAILED, S.TASK_STATE_CANCELED, S.TASK_STATE_REJECTED)
 OPEN = (S.TASK_STATE_SUBMITTED, S.TASK_STATE_WORKING, S.TASK_STATE_INPUT_REQUIRED)
@@ -157,7 +160,7 @@ def test_constructor_rejects_nonsense():
         RetentionJob(None, FakeClock(), retain_days=0)  # type: ignore[arg-type]
     with pytest.raises(ValueError):
         RetentionJob(None, FakeClock(), batch_size=0)  # type: ignore[arg-type]
-    assert REMOTE_REJECTED_AFTER == timedelta(hours=24)
+    assert D.remote_rejected_retain_h == 24
     assert FakeClock().now().tzinfo is UTC
 
 
@@ -192,4 +195,50 @@ def test_run_forever_repeats_survives_a_failed_run_and_stops_on_cancel():
             await job.run_forever(sleep=sleep)
 
     run(go())
-    assert stub.calls == 3 and sleeps == [DEFAULT_INTERVAL_S] * 3
+    assert stub.calls == 3 and sleeps == [D.retention_interval_s] * 3
+
+
+def test_the_rules_read_their_values_from_the_installed_config():
+    """`server.retain_days`, `server.remote_rejected_retain_h`, `server.retention_batch` and
+    `server.retention_interval_s` are what a `RetentionJob` built without arguments uses."""
+    tunables.install(
+        Config.from_data(
+            {
+                "server": {
+                    "retain_days": 7,
+                    "remote_rejected_retain_h": 48,
+                    "retention_batch": 25,
+                    "retention_interval_s": 120,
+                }
+            }
+        )
+    )
+    clock = FakeClock()
+    seen: dict[str, tuple] = {}
+
+    class Stub:
+        async def remote_rejected_ids_older_than(self, cutoff, limit):
+            seen["remote"] = (cutoff, limit)
+            return []
+
+        async def terminal_ids_older_than(self, cutoff, limit):
+            seen["terminal"] = (cutoff, limit)
+            return []
+
+    sleeps: list[float] = []
+
+    async def go():
+        job = RetentionJob(Stub(), clock)  # type: ignore[arg-type]
+        await job.run_once()
+
+        async def sleep(seconds: float) -> None:
+            sleeps.append(seconds)
+            raise asyncio.CancelledError
+
+        with pytest.raises(asyncio.CancelledError):
+            await job.run_forever(sleep=sleep)
+
+    run(go())
+    assert seen["remote"] == (clock.now() - timedelta(hours=48), 25)
+    assert seen["terminal"] == (clock.now() - timedelta(days=7), 25)
+    assert sleeps == [120]

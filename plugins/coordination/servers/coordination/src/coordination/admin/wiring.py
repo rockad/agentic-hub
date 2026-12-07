@@ -71,7 +71,9 @@ def build_admin(
         guess_counter=guess_counter,
         public_listener_bind=public_listener_bind,
     )
-    return AdminServer(config.admin_socket, AdminOps(key_admin, review, status), hooks)
+    return AdminServer(
+        config.admin_socket, AdminOps(key_admin, review, status), hooks, read_timeout_s=config.admin_read_timeout_s
+    )
 
 
 __all__ = ["build_admin"]

@@ -328,7 +328,7 @@ class IdentityService:
         return EndResult(session.handle, session.card_id, ended_now, report)
 
     async def end_idle(self, last_seen_before: datetime) -> list[EndResult]:
-        """End every live session with no call since `last_seen_before` (`A2A_SESSION_IDLE_TTL_H`),
+        """End every live session with no call since `last_seen_before` (`server.session_idle_ttl_h`),
         one by one and by name (Z17): each gets the end hooks, so WAKE answers its parked listener
         with 410, and one `session_ended` row (`via` idle_ttl, actor `system`). A session that
         called in after the scan is left alone. Returns what it ended, oldest first.

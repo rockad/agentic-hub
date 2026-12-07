@@ -5,8 +5,8 @@ What it does, in one place, behind the HTTP routes and the notifier the service 
 - parks a listener (`listen`) and answers it `200` with a count when a wake is due, `408` at the
   round end, or whatever ends it first (superseded, key revoked, session ended, shutdown);
 - decides a wake (`try_wake`): the handle must have a wake pending (spec 7.4), no wake of its own
-  may be in flight (sent and neither confirmed nor older than 120 s), it must be inside the budget
-  of `A2A_WAKE_BUDGET_PER_H` per rolling hour (spec 7.3), the anti-loop rule must not have
+  may be in flight (sent and neither confirmed nor older than `server.wake_confirm_window_s`), it must be inside the budget
+  of `server.wake_budget_per_h` per rolling hour (spec 7.3), the anti-loop rule must not have
   stopped this pending set (spec 7.4), and the set must not have been woken for and confirmed
   within the re-offer window (B4, `reoffer_hold_remaining`);
 - confirms a wake (`confirm`, spec 7.5) when the same handle shows up;
@@ -48,7 +48,6 @@ from coordination.service.protocol import TaskService
 from coordination.service.types import SentCounter
 from coordination.wake.outcomes import ENDED, GONE, MAX_COUNT, ROUND_END, Release, woken
 from coordination.wake.rules import (
-    ANTI_LOOP_STREAK,
     MAX_TRACKED,
     Announcer,
     ParkLimiter,
@@ -61,10 +60,9 @@ from coordination.wake.table import ListenerTable, Parked
 
 log = logging.getLogger("coordination.wake")
 
-#: Spec 7.5: a wake with no confirmation inside this window counts as lost.
-CONFIRM_WINDOW = timedelta(seconds=120)
-#: [design] How often a parked listener looks again for a wake that no notification announced.
-RECHECK_S = 20.0
+# Spec 7.5: a wake with no confirmation inside `server.wake_confirm_window_s` counts as lost. [design] How often
+# a parked listener looks again for a wake that no notification announced is `server.wake_recheck_s`. Both are
+# read from the `Config` the service was built with.
 
 
 @dataclass(frozen=True)
@@ -108,7 +106,7 @@ class WakeService:
         table: ListenerTable,
         *,
         audit: AuditLog | None = None,
-        recheck_s: float = RECHECK_S,
+        recheck_s: float | None = None,
         announcer: Announcer | None = None,
         park_limiter: ParkLimiter | None = None,
     ) -> None:
@@ -118,9 +116,10 @@ class WakeService:
         self._registry = registry
         self.table = table
         self._audit = audit
-        self._recheck_s = recheck_s
-        self._announcer = announcer if announcer is not None else Announcer()
-        self._parks = park_limiter if park_limiter is not None else ParkLimiter()
+        self._recheck_s = float(config.wake_recheck_s) if recheck_s is None else recheck_s
+        self._confirm_window = timedelta(seconds=config.wake_confirm_window_s)
+        self._announcer = announcer if announcer is not None else Announcer(repeat=timedelta(seconds=config.wake_announce_repeat_s))
+        self._parks = park_limiter if park_limiter is not None else ParkLimiter(limit=config.wake_park_limit, window_s=float(config.wake_park_window_s))
         self._service: TaskService | None = None
         self._exhausted: set[str] = set()  # handles whose budget exhaustion is already in `audit`
         self._stopped: set[tuple[str, str]] = set()  # (handle, set key) anti-loop stops already logged
@@ -176,7 +175,7 @@ class WakeService:
             now = self._clock.now()
             rows = await self._store.recent(handle, now - BUDGET_WINDOW)
             if rows and rows[0].confirmed_at is None:
-                remaining = (rows[0].at + CONFIRM_WINDOW - now).total_seconds()
+                remaining = (rows[0].at + self._confirm_window - now).total_seconds()
                 if remaining > 0:
                     return remaining  # a wake is in flight; it may still be confirmed
             if len(rows) >= self._config.wake_budget_per_h:
@@ -184,7 +183,14 @@ class WakeService:
                 return None
             self._exhausted.discard(handle)
             key = fingerprint(wake_set)
-            if anti_loop_blocked(await self._store.latest(handle, ANTI_LOOP_STREAK), key, now):
+            streak = self._config.wake_antiloop_streak
+            if anti_loop_blocked(
+                await self._store.latest(handle, streak),
+                key,
+                now,
+                streak=streak,
+                hold=timedelta(hours=self._config.wake_antiloop_hold_h),
+            ):
                 if (handle, key) not in self._stopped:
                     if len(self._stopped) >= MAX_TRACKED:
                         self._stopped.clear()
@@ -280,7 +286,7 @@ class WakeService:
         Never raises into the caller's request: a failure is logged and counts as zero."""
         now = self._clock.now()
         try:
-            n = await self._store.confirm(handle, now, CONFIRM_WINDOW)
+            n = await self._store.confirm(handle, now, self._confirm_window)
         except Exception as exc:  # noqa: BLE001
             log.warning("wake confirmation failed", extra={"fields": {"error": type(exc).__name__}})
             return 0

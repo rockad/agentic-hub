@@ -29,7 +29,24 @@ from pathlib import Path
 import pytest
 import yaml
 
+from coordination import tunables
 from coordination.config import Config
+
+# The hook fixtures `stub` and `hook_env` live in hook_helpers. Registering the module here makes
+# them available by name, so a test file never imports a fixture only to shadow it with a parameter.
+pytest_plugins = ["hook_helpers"]
+
+
+@pytest.fixture(autouse=True)
+def _reset_tunables() -> Iterator[None]:
+    """The installed `Config` (`coordination.tunables`) is process-wide: back to the schema defaults before
+    and after every test, so a test that installs one (or builds an app that does) never leaks it."""
+    tunables.reset()
+    try:
+        yield
+    finally:
+        tunables.reset()
+
 
 # Inside the image build stage the tests live at /src/tests, which has no plugin root above it;
 # start_postgres() skips there (no docker) before it reads the compose file.
@@ -77,7 +94,7 @@ class PgServer:
             "db_password_file": str(self.password_file),
         }
         values.update(overrides)
-        return dataclasses.replace(Config.from_env({}), **values)
+        return dataclasses.replace(Config.from_data({}), **values)
 
     def psql(self, database: str, sql: str) -> str:
         """Run SQL as the superuser inside the container over stdin (no password in argv)."""
@@ -217,3 +234,14 @@ def sock_dir() -> Iterator[Path]:
         yield path
     finally:
         shutil.rmtree(path, ignore_errors=True)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _umask_022() -> Iterator[None]:
+    """A config.json written by a test is trusted only without a group or other write bit (the server and
+    the hooks refuse it otherwise), so the suite runs under the CI umask whatever the developer's is."""
+    previous = os.umask(0o022)
+    try:
+        yield
+    finally:
+        os.umask(previous)

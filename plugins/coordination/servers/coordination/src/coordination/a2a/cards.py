@@ -17,7 +17,7 @@ cards:
 ```
 
 Everything else in a card is the server's, not the file's: the interface URLs (from
-`A2A_PUBLIC_URL`, never the listen address), the tenant (the card id), the bearer security scheme
+`server.public_url`, never the listen address), the tenant (the card id), the bearer security scheme
 that is actually enforced, the capability flags, the extension URI, the input and output modes and
 the 60 s deviation sentence of D22. A card therefore cannot claim more than the server does.
 
@@ -52,7 +52,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from coordination import __version__
 from coordination.clock import Clock
 from coordination.config import Config
-from coordination.service.directory import ACTIVE_WINDOW
+from coordination.service.directory import active_window
 from coordination.service.ports import ListenerView
 from coordination.service.types import CARD_RE
 from coordination.store.tables import cards as cards_table
@@ -269,7 +269,7 @@ class SessionLister:
 
 
 def _recent(last_seen: datetime, now: datetime) -> bool:
-    return now - last_seen <= ACTIVE_WINDOW
+    return now - last_seen <= active_window()
 
 
 class CardBuilder:
@@ -280,7 +280,7 @@ class CardBuilder:
 
     @property
     def interface_url(self) -> str:
-        """`A2A_PUBLIC_URL` plus the A2A path: the one origin clients are told, never the listener's."""
+        """`server.public_url` plus the A2A path: the one origin clients are told, never the listener's."""
         return self._config.public_url.rstrip("/") + "/a2a/v1"
 
     def _interfaces(self, tenant: str) -> list[pb.AgentInterface]:

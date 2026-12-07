@@ -6,7 +6,7 @@
   `coordination.admin.hooks`; spec 7.2).
 - `close_session(handle)` answers a handle's parked request with `410 ended` (the session-end hook
   of `coordination.identity.hooks`).
-- `begin_shutdown()` answers every parked request `503` with `Retry-After: 5` and refuses new
+- `begin_shutdown()` answers every parked request `503` with `Retry-After` (`server.wake_shutdown_retry_after_s`) and refuses new
   ones (SIGTERM).
 
 The table also is the `ListenerView` the service layer, the MCP tools and `GET /sessions` read for
@@ -20,7 +20,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 
-from coordination.wake.outcomes import ENDED, KEY_REVOKED, SHUTDOWN, SUPERSEDED, Release
+from coordination.wake.outcomes import ENDED, KEY_REVOKED, SUPERSEDED, Release, shutdown
 
 
 @dataclass(eq=False)
@@ -119,6 +119,6 @@ class ListenerTable:
         return sum(1 for e in list(self._by_handle.values()) if e.release(outcome))
 
     def begin_shutdown(self) -> int:
-        """SIGTERM: refuse new listeners and answer every parked one `503` with `Retry-After: 5`."""
+        """SIGTERM: refuse new listeners and answer every parked one `503` with `Retry-After` (`server.wake_shutdown_retry_after_s`)."""
         self._closing = True
-        return self.close_all(SHUTDOWN)
+        return self.close_all(shutdown())

@@ -16,6 +16,7 @@ import sys
 import uuid
 
 from a2a.types import a2a_pb2 as pb
+
 from coordination.config import Config
 from coordination.store import schema
 from coordination.store.engine import make_engine
@@ -34,7 +35,7 @@ async def writer(store: CoordTaskStore, n: int) -> None:
 
 
 async def main() -> None:
-    engine = make_engine(Config.from_env(os.environ))
+    engine = make_engine(Config.from_data({}, os.environ))
     await schema.migrate_all(engine)
     store = CoordTaskStore(engine)
     sys.stdout.write("READY\n")

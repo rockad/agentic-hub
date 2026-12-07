@@ -23,17 +23,15 @@ from collections import deque
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 
+from coordination import tunables
 from coordination.wake.store import WakeRow
 
-#: Spec 7.4: "three consecutive wakes ... for the same pending set", then "one hour".
-ANTI_LOOP_STREAK = 3
-ANTI_LOOP_HOLD = timedelta(hours=1)
-#: Spec 7.5: the same count is announced again after ten minutes.
-ANNOUNCE_REPEAT = timedelta(minutes=10)
-#: [design] A listener may park at most this many times per window per handle. A healthy session
-#: parks once per finished turn or per 900 s round; a faster loop is the runaway the budget is for.
-PARK_LIMIT = 30
-PARK_WINDOW_S = 60.0
+# The tunable rules are `server.*` keys of config.json, read when the object is built or the check runs:
+# - spec 7.4: "three consecutive wakes ... for the same pending set" (`wake_antiloop_streak`), then "one hour"
+#   (`wake_antiloop_hold_h`);
+# - spec 7.5: the same count is announced again after ten minutes (`wake_announce_repeat_s`);
+# - [design] a listener may park at most `wake_park_limit` times per `wake_park_window_s` per handle. A healthy
+#   session parks once per finished turn or per 900 s round; a faster loop is the runaway the budget is for.
 #: Bound on remembered handles, so a flood of registrations cannot grow the maps without limit.
 MAX_TRACKED = 4096
 
@@ -52,10 +50,11 @@ def anti_loop_blocked(
     key: str,
     now: datetime,
     *,
-    streak: int = ANTI_LOOP_STREAK,
-    hold: timedelta = ANTI_LOOP_HOLD,
+    streak: int | None = None,
+    hold: timedelta | None = None,
 ) -> bool:
-    """True while wakes of a handle for the pending set `key` are stopped.
+    """True while wakes of a handle for the pending set `key` are stopped. `streak` and `hold` are unset by
+    the callers: `server.wake_antiloop_streak` and `server.wake_antiloop_hold_h`.
 
     `newest_first` is the handle's newest `wakes` rows (at least `streak` of them are read). The
     streak is the run of newest rows that are for `key` and unconfirmed, each less than `hold`
@@ -63,6 +62,9 @@ def anti_loop_blocked(
     run, so a changed set (a new hash) or a confirmation starts a fresh streak. The set is stopped
     when the run has `streak` rows and the newest is less than `hold` old.
     """
+    cfg = tunables.get()
+    streak = cfg.wake_antiloop_streak if streak is None else streak
+    hold = timedelta(hours=cfg.wake_antiloop_hold_h) if hold is None else hold
     if len(newest_first) < streak or now - newest_first[0].at >= hold:
         return False
     run = newest_first[:streak]
@@ -83,7 +85,7 @@ def reoffer_hold_remaining(
 
     A wake that was confirmed (the session's hook or `a2a_inbox` reached the server) has delivered
     the set once; waking again for the same set before the re-offer window (`hold`, the
-    `A2A_REOFFER_AFTER_S` of a task's first offer) has run out is the double wake of B4: the woken
+    `server.reoffer_after_s` of a task's first offer) has run out is the double wake of B4: the woken
     turn re-arms a listener at once and the task is still unconfirmed (never listed). So the set is
     held until `hold` after its newest confirmed wake. A wake for another set (a new task) is not
     held, an unconfirmed wake is not a delivery (the 120 s redelivery of spec 7.5 stays), and the
@@ -108,8 +110,8 @@ def reoffer_hold_remaining(
 
 
 class Announcer:
-    def __init__(self, *, repeat: timedelta = ANNOUNCE_REPEAT) -> None:
-        self._repeat = repeat
+    def __init__(self, *, repeat: timedelta | None = None) -> None:
+        self._repeat = timedelta(seconds=tunables.get().wake_announce_repeat_s) if repeat is None else repeat
         self._last: dict[str, tuple[int, str, datetime]] = {}
 
     def check(self, handle: str, pending: int, now: datetime, *, record: bool, token: str = "") -> bool:
@@ -136,9 +138,10 @@ class Announcer:
 class ParkLimiter:
     """At most `limit` parks per `window_s` per handle, by the monotonic clock."""
 
-    def __init__(self, *, limit: int = PARK_LIMIT, window_s: float = PARK_WINDOW_S) -> None:
-        self._limit = limit
-        self._window = window_s
+    def __init__(self, *, limit: int | None = None, window_s: float | None = None) -> None:
+        cfg = tunables.get()
+        self._limit = cfg.wake_park_limit if limit is None else limit
+        self._window = float(cfg.wake_park_window_s) if window_s is None else window_s
         self._seen: dict[str, deque[float]] = {}
 
     def check(self, handle: str, now_m: float) -> float | None:

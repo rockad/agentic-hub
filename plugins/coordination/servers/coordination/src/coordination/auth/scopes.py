@@ -58,7 +58,7 @@ _STATUS = Rule(Access.SCOPED, frozenset({STATUS_CLIENT}))
 def classify(path: str, *, status_enabled: bool = True) -> Rule | None:
     """The rule for `path`, or None if it is not one of our endpoints.
 
-    `/status` is an endpoint only when `A2A_STATUS_ENABLED=1` (spec 3.6); off, it is unknown.
+    `/status` is an endpoint only when `server.status_enabled` is true (spec 3.6); off, it is unknown.
     """
     if path == "/healthz":
         return EXEMPT

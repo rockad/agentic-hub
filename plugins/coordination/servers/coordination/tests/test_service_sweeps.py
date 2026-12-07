@@ -7,12 +7,23 @@ import asyncio
 from pathlib import Path
 
 import pytest
-from google.protobuf import json_format
-
 from a2a.types import a2a_pb2 as pb
 from conftest import run
+from google.protobuf import json_format
+from service_helpers import (
+    CARD_A,
+    CARD_B,
+    H_A1,
+    H_B1,
+    local,
+    msg,
+    remote,
+    service_env,
+    to_meta,
+)
+from tdefaults import D
+
 from coordination.service import SweepResult
-from service_helpers import CARD_A, CARD_B, H_A1, H_B1, local, msg, remote, service_env, to_meta
 
 S = pb.TaskState
 
@@ -216,14 +227,13 @@ def test_sweep_result_total():
 
 
 def test_sweep_forgets_idle_rate_limiter_entries(config):
-    from coordination.service.quotas import WINDOW_S
 
     async def go():
         async with service_env(config) as env:
             await env.add_session(H_A1)
             await env.service.send_message(remote("p", (CARD_A,)), CARD_A, msg("hi"), metadata=to_meta(H_A1))
             assert "peer:p" in env.service._limiter._hits
-            env.clock.advance(seconds=WINDOW_S + 1)
+            env.clock.advance(seconds=D.send_window_s + 1)
             await env.service.sweep()
             return dict(env.service._limiter._hits)
 

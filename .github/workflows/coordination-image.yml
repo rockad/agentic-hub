@@ -46,6 +46,12 @@ jobs:
           echo "A2A_CONFIG_DIR=$RUNNER_TEMP/a2a-config" >> "$GITHUB_ENV"
           install -d "$RUNNER_TEMP/a2a-config"
           printf 'cards:\n  - name: ci@runner\n    description: CI smoke-test card.\n' > "$RUNNER_TEMP/a2a-config/cards.yaml"
+          # The server refuses to start without /config/config.json (0.3.0: no environment fallback), and it
+          # refuses a file that is group- or other-writable or owned by another account than the one it runs
+          # as (A2A_UID, set above to the runner user). The repository's config/config.json is the valid
+          # defaults file; install it mode 0600, owned by the runner user.
+          install -m 600 config/config.json "$RUNNER_TEMP/a2a-config/config.json"
+          jq -e '.server | type == "object"' "$RUNNER_TEMP/a2a-config/config.json" > /dev/null
 
       - name: Build the server image (runs the test suite inside the build)
         run: docker compose build coordination

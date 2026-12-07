@@ -9,6 +9,7 @@ import pytest
 from a2a.types import a2a_pb2 as pb
 from conftest import PLUGIN_DIR
 from google.protobuf import json_format
+from tdefaults import D
 
 from coordination.mcp import frame as F
 from coordination.mcp import sanitize as Z
@@ -215,7 +216,7 @@ def test_peer_text_never_reaches_the_notice_or_changes_its_choice():
 
 
 def test_a_frame_cut_to_the_cap_keeps_its_notice():
-    tasks = [F.task_to_dict(text_task(["b" * F.MAX_PART_BYTES] * 3, task_id=f"t{i}")) for i in range(3)]
+    tasks = [F.task_to_dict(text_task(["b" * D.max_part_bytes] * 3, task_id=f"t{i}")) for i in range(3)]
     frame = F.build_frame(tasks, incoming=True)
     assert frame["truncated"] is True and frame["notice"] == F.LOCAL_REQUEST_NOTICE
 
@@ -252,15 +253,15 @@ def test_text_claiming_approval_stays_inside_messages():
 def test_part_over_32_kib_is_cut_and_flagged():
     frame = F.build_frame([F.task_to_dict(text_task(["a" * (100 * 1024)]))])
     part = frame["tasks"][0]["messages"][0]["parts"][0]
-    assert part["truncated"] is True and len(part["text"].encode()) == F.MAX_PART_BYTES
+    assert part["truncated"] is True and len(part["text"].encode()) == D.max_part_bytes
     assert frame["truncated"] is True
 
 
 def test_result_over_64_kib_is_cut_and_flagged():
-    tasks = [F.task_to_dict(text_task(["b" * F.MAX_PART_BYTES] * 3, task_id=f"t{i}")) for i in range(3)]
+    tasks = [F.task_to_dict(text_task(["b" * D.max_part_bytes] * 3, task_id=f"t{i}")) for i in range(3)]
     frame = F.build_frame(tasks)
     size = len(F.render_text(frame).encode())
-    assert size <= F.MAX_RESULT_BYTES
+    assert size <= D.max_result_bytes
     assert frame["truncated"] is True
     parts = [p for t in frame["tasks"] for m in t["messages"] for p in m["parts"]]
     assert any(p.get("truncated") for p in parts)
@@ -270,13 +271,13 @@ def test_result_over_64_kib_is_cut_and_flagged():
 def test_result_cap_holds_when_text_is_all_json_escapes():
     quotes = '"' * (31 * 1024)  # each quote costs two bytes in the JSON text
     frame = F.build_frame([F.task_to_dict(text_task([quotes] * 4, task_id=f"t{i}")) for i in range(4)])
-    assert len(F.render_text(frame).encode()) <= F.MAX_RESULT_BYTES
+    assert len(F.render_text(frame).encode()) <= D.max_result_bytes
 
 
 def test_many_small_tasks_are_dropped_not_overrun():
     tasks = [F.task_to_dict(text_task(["x"], task_id=f"task-{i:04d}" * 4)) for i in range(400)]
     frame = F.build_frame(tasks)
-    assert len(F.render_text(frame).encode()) <= F.MAX_RESULT_BYTES
+    assert len(F.render_text(frame).encode()) <= D.max_result_bytes
     assert frame["truncated"] is True and frame["omitted_tasks"] == 400 - len(frame["tasks"])
 
 
@@ -305,7 +306,7 @@ def test_a_data_part_over_32_kib_is_summarised():
     assert part["omitted"] is True and part["truncated"] is True and "data" not in part
 
 
-def data_task(count: int, *, blob_bytes: int = F.MAX_PART_BYTES - 64) -> pb.Task:
+def data_task(count: int, *, blob_bytes: int = D.max_part_bytes - 64) -> pb.Task:
     """One message of `count` data parts, each just under the 32 KiB part cap, so each is inlined alone."""
     task = text_task([])
     for i in range(count):
@@ -319,10 +320,10 @@ def test_oversized_data_parts_are_summarised_and_the_task_is_kept():
     frame = F.build_frame([F.task_to_dict(data_task(8))])
     parts = frame["tasks"][0]["messages"][0]["parts"]
     summarised = [p for p in parts if p.get("omitted")]
-    assert len(F.render_text(frame).encode()) <= F.MAX_RESULT_BYTES
+    assert len(F.render_text(frame).encode()) <= D.max_result_bytes
     assert "omitted_tasks" not in frame and len(parts) == 8
     assert frame["truncated"] is True and 0 < len(summarised) < 8
-    assert all(p["truncated"] is True and p["size"] > F.MAX_PART_BYTES - 64 and "data" not in p for p in summarised)
+    assert all(p["truncated"] is True and p["size"] > D.max_part_bytes - 64 and "data" not in p for p in summarised)
 
 
 def test_data_parts_under_the_cap_stay_inlined():
@@ -464,6 +465,6 @@ def test_the_mcp_session_map_expires_idle_entries_and_bounds_itself():
 def test_the_wait_defaults_sit_inside_the_recorded_tool_timeouts():
     """SP2 C8 and A7 [verified]: Claude Code 60 s per call by default, agy 180 s. BP8."""
     from coordination.config import Config
-    from coordination.mcp.tools import WAIT_DEFAULT_S
 
-    assert WAIT_DEFAULT_S < 60 and Config().max_wait_s < 60 and Config().max_wait_s == 50
+    # `server.wait_default_s` (30) and `server.max_wait_s` (50) are the schema defaults
+    assert D.wait_default_s < 60 and Config().max_wait_s < 60 and Config().max_wait_s == 50

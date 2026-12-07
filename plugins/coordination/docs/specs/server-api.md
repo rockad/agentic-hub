@@ -167,7 +167,7 @@ Rules:
   - handle-guess limit tripped for a remote-peer API key (5.2): event `handle_probe_limited`, one row per trip, fields `key_id` and `window_count` [R1, R10]
   - state transition, with the actor
 - Task content (messages, artifacts, history) lives only in the SDK `tasks` table.
-- Retention [design]: terminal tasks purged after `A2A_RETAIN_DAYS` (default 30); remote REJECTED tasks after 24 h; `audit` is kept until the user prunes it.
+- Retention [design]: terminal tasks purged after `server.retain_days` (default 30); remote REJECTED tasks after 24 h; `audit` is kept until the user prunes it.
 
 ### 1.4 Container layout and volume
 
@@ -209,11 +209,11 @@ services:
     environment:
       A2A_DB_URL: ${A2A_DB_URL:-postgresql+asyncpg://coordination@postgres:5432/coordination}   # no password in the URL [D-B, R2]
       A2A_DB_PASSWORD_FILE: /run/secrets/a2a_db_password   # the server composes its connection from this file at start-up [R2]
-      A2A_PUBLIC_URL: ${A2A_PUBLIC_URL:-http://127.0.0.1:8120}
-      A2A_DEPLOY_HOST: ${A2A_DEPLOY_HOST:-<workstation>}   # "<storage-host>" in production; a label, never a trust input
-      A2A_ENV: ${A2A_ENV:-dev}                    # "live" in production; must match the key prefix a2ak_<env>_
-      A2A_EXPOSURE_STAGE: ${A2A_EXPOSURE_STAGE:-s1}
-      A2A_ALLOW_WRITES: ${A2A_ALLOW_WRITES:-0}
+      server.public_url: ${server.public_url:-http://127.0.0.1:8120}
+      server.deploy_host: ${server.deploy_host:-<workstation>}   # "<storage-host>" in production; a label, never a trust input
+      server.env: ${server.env:-dev}                    # "live" in production; must match the key prefix a2ak_<env>_
+      server.exposure_stage: ${server.exposure_stage:-s1}
+      server.allow_writes: ${server.allow_writes:-0}
     volumes:
       - a2a-data:/data                          # run artefacts only (go-live import runs, master-plan.md section 9), not the database
       - ./config:/config:ro
@@ -271,74 +271,77 @@ Container rules [design]:
 - Dependencies installed with `uv sync --frozen`. `uv.lock` is committed. Tests run in the build stage.
 - Run as a non-root user. The image creates `/data` owned by that user, so a fresh named volume inherits the ownership on first mount.
 - Root filesystem read-only; writable only `/data`, `/tmp`, `/run/a2a`. `/var/lib/a2a-backup` (the dump sidecar's `a2a-backup-state` volume) is mounted read-only (the server reads `last_ok` only) [R5].
-- Port `8120` inside and outside (tailnet listener), and `8121` inside and outside for the public listener, started from s2 and published on host loopback only [D-F, R8]. 8100 to 8110 and 11434 are taken or reserved [verified, `t2` section 4]. `:8120` was seen free on <workstation>-wsl on 2026-11-04 with `ss -ltn` [reported by the synthesis; checked by that session, not the cognitive-engine one]. On <storage-host>, nothing listened on 8120 on 2026-11-04 [verified by Claude Code: the Cloudflare route returned 502]. The image contains no host name; where it runs is configuration (`A2A_PUBLIC_URL`, `A2A_DEPLOY_HOST`) [D23].
+- Port `8120` inside and outside (tailnet listener), and `8121` inside and outside for the public listener, started from s2 and published on host loopback only [D-F, R8]. 8100 to 8110 and 11434 are taken or reserved [verified, `t2` section 4]. `:8120` was seen free on <workstation>-wsl on 2026-11-04 with `ss -ltn` [reported by the synthesis; checked by that session, not the cognitive-engine one]. On <storage-host>, nothing listened on 8120 on 2026-11-04 [verified by Claude Code: the Cloudflare route returned 502]. The image contains no host name; where it runs is configuration (`server.public_url`, `server.deploy_host`) [D23].
 - The container is not attached to any sbx network and is not on the sbx one-host allow rule [D13].
 - On SIGTERM the server answers parked listeners with `503` and `Retry-After: 5` so scripts back off instead of seeing a reset.
 
 ### 1.5 Configuration by environment
 
-No secrets in files. Non-secret structure (card definitions) is the only config file, mounted read-only. Secrets come from the invoking environment or Docker secrets, never from a committed `.env`. The same image runs on <workstation> (S1) and on <storage-host> (S2 and S3); only the variables below differ [D23].
+No secrets in files. Non-secret settings (the cards file and `config.json`) are mounted read-only. Secrets come from the invoking environment or Docker secrets, never from a committed `.env`. The same image runs on <workstation> (S1) and on <storage-host> (S2 and S3); only the variables below differ [D23].
+
+**Since 0.3.0 the server takes its tunables from `config.json`, not from the environment.** The file is `${A2A_CONFIG_DIR}/config.json` on the host and `/config/config.json` in the container, next to `cards.yaml` ([`config.md`](config.md)); the server reads it only at start and refuses to start when it is missing or invalid. In the table below a name written `server.<name>` is a key of the file's `server` section (flagged `security` where [`config.md`](config.md) section 8.1 says so), and a name written `A2A_...` is a bootstrap environment variable that stays (ports, secret-file paths, database URL, compose plumbing). Every key, its default, bounds and the old variable or literal it replaces are generated into [`config.md`](config.md) section 8; where a default in this table differs from that inventory, the inventory wins. Only `server.log_level` can also be set in the environment (`A2A_LOG_LEVEL`).
+
 
 | variable | default | meaning |
 | --- | --- | --- |
 | `A2A_PORT` | `8120` | host port for the compose mapping |
 | `A2A_PUBLIC_PORT` | `8121` | host loopback port for the public listener in the compose mapping; the Cloudflare Tunnel targets it at S3 (8.4.1) [D-F, R8] |
 | `A2A_LISTEN` | `0.0.0.0:8120` in container | listen address inside the container for the tailnet listener (every scope) |
-| `A2A_PUBLIC_LISTEN` | `0.0.0.0:8121` in container, started at `A2A_EXPOSURE_STAGE=s2` and `s3`, not at `s1` [R8] | public listener (published on host loopback only; the tunnel route, created only at the S3 go, is what exposes it): `remote-peer` keys only, only `/a2a/v1` and the public Agent Card; the only listener that trusts `CF-Connecting-IP` (8.4.1) [D-F, design for the variable name] |
+| `server.public_listen` | `0.0.0.0:8121` in container, started at `server.exposure_stage=s2` and `s3`, not at `s1` [R8] | public listener (published on host loopback only; the tunnel route, created only at the S3 go, is what exposes it): `remote-peer` keys only, only `/a2a/v1` and the public Agent Card; the only listener that trusts `CF-Connecting-IP` (8.4.1) [D-F, design for the variable name] |
 | `A2A_DB_URL` | `postgresql+asyncpg://coordination@postgres:5432/coordination` [design for user and database names] | SQLAlchemy URL of the Postgres service in the compose project, no password in it [D-A, D-B] |
 | `A2A_DB_PASSWORD_FILE` | `/run/secrets/a2a_db_password` | secret file holding the database password (mode 0600 on the host, outside the repo; never logged); the server reads it and composes its SQLAlchemy connection at start-up. The Postgres service reads the same file through `POSTGRES_PASSWORD_FILE`. There is no password environment variable and no `trust` authentication [D-B, R2; design for the variable name and the mechanism] |
 | `A2A_DUMP_LAST_OK_FILE` | `/var/lib/a2a-backup/last_ok` (compose sets it; code default unchanged) [design for the variable name; the path changed with S1-BKP] | the `last_ok` timestamp file the dump sidecar writes into the named volume `a2a-backup-state`, mounted read-only into the server; the server derives `dump_age_h` from it for `/status` (3.6); older than 36 h is stale [R5]; `null` before the first successful dump [R12]; `last_ok` is written only after `pg_restore --list` passes on the new file [R12] |
 | `COMPOSE_PROFILES` | unset at `s1`; `backup` at S2 on <storage-host> | a Docker Compose variable, not a server variable: `backup` starts the dump sidecar service (1.2, 1.4) [R14]. A mis-set profile is caught by the `dump_age_h` stale flag |
-| `A2A_PUBLIC_URL` | `http://127.0.0.1:8120` | origin written into card interfaces; must be `https://` at S2 (the tailnet name) and S3 (`https://<a2a-host>`) |
-| `A2A_DEPLOY_HOST` | `<workstation>` | label of the host that runs the container (`<workstation>` for S1, `<storage-host>` in production); shown in `status` and `audit`; never used for a trust decision [D23] |
-| `A2A_ENV` | `dev` | `dev` or `live`; must equal the `<env>` part of every accepted API key (`a2ak_<env>_...`), so a dev key never works on production [D24, design] |
-| `A2A_EXPOSURE_STAGE` | `s1` | `s1`, `s2` or `s3`; drives start-up checks (1.6). The flip to `s3` is a deliberate human step set in the compose environment, with a restart, after `a2a-coord expose check` passes (1.6) [R13]; there is no runtime admin command for it and the stage is not derived from other configuration |
-| `A2A_ALLOW_WRITES` | `0` | registers the MCP write tools [D5] |
-| `A2A_ALLOWED_HOSTS` | `127.0.0.1:8120,localhost:8120` | accepted `Host` values; at S2 the tailnet name of <storage-host>, at S3 also `<a2a-host>`, which arrives through the tunnel on the public listener (8.4.1). The public hostname is refused unless `A2A_EXPOSURE_STAGE` is `s3` (1.6). The S2 public-listener tests reach port 8121 on loopback, so their `Host` value (`127.0.0.1:8121`) is listed at `s2` [R8, design]; the S2 loopback tests of the 8121 listener send `Host: 127.0.0.1:8121` [R13, default applied by the assistant; the user may veto] |
-| `A2A_ALLOWED_ORIGINS` | empty | accepted `Origin` values; empty means any request with an `Origin` header is refused |
-| `A2A_TRUSTED_PROXY_IPS` | empty | peers whose `X-Forwarded-*` headers are honoured. Empty means uvicorn's `proxy_headers` is OFF: `X-Forwarded-For` from any peer, loopback included, never changes the client address the rate limit, the audit and the trusted-peer check see [m6, verified 2026-11-30: `tests/test_proxy_headers_off.py` against a real uvicorn]. Named peers are trusted exactly, never uvicorn's 127.0.0.1 default |
-| `A2A_CARDS_FILE` | `/config/cards.yaml` | non-secret card definitions |
+| `server.public_url` | `http://127.0.0.1:8120` | origin written into card interfaces; must be `https://` at S2 (the tailnet name) and S3 (`https://<a2a-host>`) |
+| `server.deploy_host` | `<workstation>` | label of the host that runs the container (`<workstation>` for S1, `<storage-host>` in production); shown in `status` and `audit`; never used for a trust decision [D23] |
+| `server.env` | `dev` | `dev` or `live`; must equal the `<env>` part of every accepted API key (`a2ak_<env>_...`), so a dev key never works on production [D24, design] |
+| `server.exposure_stage` | `s1` | `s1`, `s2` or `s3`; drives start-up checks (1.6). The flip to `s3` is a deliberate human step set in the compose environment, with a restart, after `a2a-coord expose check` passes (1.6) [R13]; there is no runtime admin command for it and the stage is not derived from other configuration |
+| `server.allow_writes` | `0` | registers the MCP write tools [D5] |
+| `server.allowed_hosts` | `127.0.0.1:8120,localhost:8120` | accepted `Host` values; at S2 the tailnet name of <storage-host>, at S3 also `<a2a-host>`, which arrives through the tunnel on the public listener (8.4.1). The public hostname is refused unless `server.exposure_stage` is `s3` (1.6). The S2 public-listener tests reach port 8121 on loopback, so their `Host` value (`127.0.0.1:8121`) is listed at `s2` [R8, design]; the S2 loopback tests of the 8121 listener send `Host: 127.0.0.1:8121` [R13, default applied by the assistant; the user may veto] |
+| `server.allowed_origins` | empty | accepted `Origin` values; empty means any request with an `Origin` header is refused |
+| `server.trusted_proxy_ips` | empty | peers whose `X-Forwarded-*` headers are honoured. Empty means uvicorn's `proxy_headers` is OFF: `X-Forwarded-For` from any peer, loopback included, never changes the client address the rate limit, the audit and the trusted-peer check see [m6, verified 2026-11-30: `tests/test_proxy_headers_off.py` against a real uvicorn]. Named peers are trusted exactly, never uvicorn's 127.0.0.1 default |
+| `server.cards_file` | `/config/cards.yaml` | non-secret card definitions |
 | `A2A_KEY_PEPPER_FILE` | unset | path of a secret file holding the optional HMAC key for API key hashing, read once at start and never logged (S-d, 0.2.8). One trailing newline is dropped; an empty file means no pepper; an unreadable, oversized (over 64 KiB) or non-UTF-8 file stops the server with a one-line error naming the variable. Compose mounts the optional `a2a_key_pepper` secret here (`A2A_KEY_PEPPER_SECRET_FILE`, default an empty `/dev/null`) [verified 2026-11-30: `tests/test_config_pepper_file.py`, `tests/test_compose.py`] |
 | `A2A_KEY_PEPPER` | unset | DEPRECATED, kept for one release (S-d): the pepper as a plain environment variable is visible in `docker inspect` and `/proc/1/environ`. The server logs a deprecation warning without the value, and `expose check` reports the source. Setting both with a value is a start-up error, not a silent winner |
-| `A2A_WAKE_ROUND_S` | `900` | maximum long-poll round [D8] |
-| `A2A_WAKE_BUDGET_PER_H` | `20` | wakes per handle per hour [D8] |
-| `A2A_REOFFER_AFTER_S` | `600` [design] | first re-offer delay for an unconfirmed task |
-| `A2A_REOFFER_MAX` | `5` [design] | offers per task before wakes stop |
-| `A2A_SUBMITTED_TTL_H` | `168` [design] | unaccepted SUBMITTED task expires to REJECTED |
-| `A2A_QUARANTINE_TTL_H` | `72` [design] | unreleased held task expires to REJECTED |
-| `A2A_WORKING_TTL_H` | `24` [design] | WORKING task of an ended session expires to FAILED |
-| `A2A_SESSION_IDLE_TTL_H` | `12` [design] | session with no authenticated call is marked ended |
-| `A2A_RETAIN_DAYS` | `30` [design] | terminal tasks are purged this many days after their last status change by the retention job (1.3); remote `REJECTED` tasks go after 24 h, a fixed rule; `audit` is never pruned. Added to this table by S1-STORE: 1.3 and the plan already named the variable |
-| `A2A_MAX_BODY_BYTES` | `65536` [design] | request body cap |
-| `A2A_MAX_WAIT_S` | `50` [verified fit, SP2 C8 and A7; was `240`] | cap for the MCP tool `a2a_wait` (local sessions only); Claude Code's per-call limit is 60 s and agy's is 180 s (4.5) |
-| `A2A_SEND_BLOCK_MAX_S` | `60` [D22] | cap for a blocking `SendMessage` on `/a2a/v1`; below Cloudflare's reported ~100 s timeout. Not raised above 60 without the user |
-| `A2A_PUSH_ENABLED` | `0` | enables push delivery (section 3.3.4) |
-| `A2A_PUSH_ALLOW_HOSTS` | empty | exact hostnames allowed as push targets |
+| `server.wake_round_s` | `900` | maximum long-poll round [D8] |
+| `server.wake_budget_per_h` | `20` | wakes per handle per hour [D8] |
+| `server.reoffer_after_s` | `600` [design] | first re-offer delay for an unconfirmed task |
+| `server.reoffer_max` | `5` [design] | offers per task before wakes stop |
+| `server.submitted_ttl_h` | `168` [design] | unaccepted SUBMITTED task expires to REJECTED |
+| `server.quarantine_ttl_h` | `72` [design] | unreleased held task expires to REJECTED |
+| `server.working_ttl_h` | `24` [design] | WORKING task of an ended session expires to FAILED |
+| `server.session_idle_ttl_h` | `12` [design] | session with no authenticated call is marked ended |
+| `server.retain_days` | `30` [design] | terminal tasks are purged this many days after their last status change by the retention job (1.3); remote `REJECTED` tasks go after 24 h, a fixed rule; `audit` is never pruned. Added to this table by S1-STORE: 1.3 and the plan already named the variable |
+| `server.max_body_bytes` | `65536` [design] | request body cap |
+| `server.max_wait_s` | `50` [verified fit, SP2 C8 and A7; was `240`] | cap for the MCP tool `a2a_wait` (local sessions only); Claude Code's per-call limit is 60 s and agy's is 180 s (4.5) |
+| `server.send_block_max_s` | `60` [D22] | cap for a blocking `SendMessage` on `/a2a/v1`; below Cloudflare's reported ~100 s timeout. Not raised above 60 without the user |
+| `server.push_enabled` | `0` | enables push delivery (section 3.3.4) |
+| `server.push_allow_hosts` | empty | exact hostnames allowed as push targets |
 | `A2A_PUSH_ENC_KEY` | unset | Fernet key for stored push credentials (secret); required when push is enabled |
-| `A2A_STATUS_ENABLED` | `0` | enables `POST /status` (build after S1) [D13] |
-| `A2A_ENFORCE_TAILNET_IDENTITY` | `0` at `s1`, `1` at `s2` and `s3` | a `local-harness` API key with a tailnet binding (`tailnet_node` or `tailnet_login`, 1.3) is accepted only from that identity [D17]; at S2 and S3 every harness key carries one, <workstation>'s included [D23]; a non-loopback `local-harness` request without a verifiable identity is refused |
+| `server.status_enabled` | `0` | enables `POST /status` (build after S1) [D13] |
+| `server.enforce_tailnet_identity` | `0` at `s1`, `1` at `s2` and `s3` | a `local-harness` API key with a tailnet binding (`tailnet_node` or `tailnet_login`, 1.3) is accepted only from that identity [D17]; at S2 and S3 every harness key carries one, <workstation>'s included [D23]; a non-loopback `local-harness` request without a verifiable identity is refused |
 | `A2A_ADMIN_SOCKET` | `/run/a2a/admin.sock` | in-container Unix socket for `a2a-coord` admin commands (3.7) [D15]; mode 0600, never published, no TCP fallback |
-| `A2A_LOG_LEVEL` | `info` | logs never contain bodies or API keys; one of `debug`, `info`, `warning`, `error`, `critical`, any other value stops the start [design, S1-OBS, 2026-11-14]; audit events and logging detail: [audit-events.md](https://github.com/rockad/agentic-hub/blob/main/plugins/coordination/docs/specs/audit-events.md) |
+| `server.log_level` | `info` | logs never contain bodies or API keys; one of `debug`, `info`, `warning`, `error`, `critical`, any other value stops the start [design, S1-OBS, 2026-11-14]; audit events and logging detail: [audit-events.md](https://github.com/rockad/agentic-hub/blob/main/plugins/coordination/docs/specs/audit-events.md) |
 
 ### 1.6 Start-up checks [design]
 
 The process exits non-zero, with a one-line reason, if any of these hold:
 
 - The database schema is newer than the code knows.
-- `A2A_EXPOSURE_STAGE` is `s2` or `s3` and `A2A_PUBLIC_URL` is not `https://`.
-- `A2A_EXPOSURE_STAGE` is `s2` or `s3` and `A2A_TRUSTED_PROXY_IPS` is empty. This is the "refuse non-loopback bind without TLS proxy config" rule [D11]. Inside a container the listen address is `0.0.0.0` by necessity, so the check keys on stage and public URL, and the compose port mapping stays `127.0.0.1:` for every stage; the tailnet hop is `tailscale serve` on the host, and TLS for the public hostname ends at Cloudflare [D20].
-- `A2A_EXPOSURE_STAGE` is `s2` or `s3` and the public listener (`A2A_PUBLIC_LISTEN`, port 8121) is not enabled, or `A2A_EXPOSURE_STAGE` is `s1` and it is enabled [R8]. The listener starts from s2 with the remote-peer rules active, bound to host loopback only; the exposure gate is the tunnel route, not this check. The server tells tunnel traffic from `tailscale serve` traffic by the listener it arrived on, not by `Host` [D-F].
-- `A2A_EXPOSURE_STAGE` is not `s3` and `A2A_ALLOWED_HOSTS` contains the public hostname (`<a2a-host>`). No route exists now (a route was created and deleted on 2026-11-04, plan Risk 13), but before S3 the server refuses to accept that `Host` at all. This is a safety layer for a route created early by mistake.
-- The `A2A_ENV` value is not `dev` or `live`.
-- `A2A_EXPOSURE_STAGE` is `s2` or `s3` and `A2A_ENFORCE_TAILNET_IDENTITY` is `0`.
-- `A2A_PUSH_ENABLED=1` and `A2A_PUSH_ENC_KEY` is unset.
+- `server.exposure_stage` is `s2` or `s3` and `server.public_url` is not `https://`.
+- `server.exposure_stage` is `s2` or `s3` and `server.trusted_proxy_ips` is empty. This is the "refuse non-loopback bind without TLS proxy config" rule [D11]. Inside a container the listen address is `0.0.0.0` by necessity, so the check keys on stage and public URL, and the compose port mapping stays `127.0.0.1:` for every stage; the tailnet hop is `tailscale serve` on the host, and TLS for the public hostname ends at Cloudflare [D20].
+- `server.exposure_stage` is `s2` or `s3` and the public listener (`server.public_listen`, port 8121) is not enabled, or `server.exposure_stage` is `s1` and it is enabled [R8]. The listener starts from s2 with the remote-peer rules active, bound to host loopback only; the exposure gate is the tunnel route, not this check. The server tells tunnel traffic from `tailscale serve` traffic by the listener it arrived on, not by `Host` [D-F].
+- `server.exposure_stage` is not `s3` and `server.allowed_hosts` contains the public hostname (`<a2a-host>`). No route exists now (a route was created and deleted on 2026-11-04, plan Risk 13), but before S3 the server refuses to accept that `Host` at all. This is a safety layer for a route created early by mistake.
+- The `server.env` value is not `dev` or `live`.
+- `server.exposure_stage` is `s2` or `s3` and `server.enforce_tailnet_identity` is `0`.
+- `server.push_enabled` true and `A2A_PUSH_ENC_KEY` is unset.
 - The cards file is missing, invalid, or defines a card id that does not match `^[a-z0-9][a-z0-9-]{0,31}@[a-z0-9][a-z0-9-]{0,31}$`.
 - More than one worker is configured.
 
 Stage flip to `s3` [R13]. The flip is a deliberate human step. There is no runtime admin command for it, and the stage is never derived from other configuration. The order is:
 
 1. The user runs the read-only command `a2a-coord expose check` (8.3) [X5]. It exits 0 if all conditions are met, 1 if at least one is unmet (itemised report), or 2 if it could not evaluate (admin socket or database error). The server checks now: quarantine enforced for remote-peer keys, per-key rate limits and the guess counter enabled, `dump_age_h` below 36 h (null counts as unmet), port 8121 bound to host loopback only. Listed as manual until S3 [design, task S3-EXPOSE-CHECK]: fuzz report green, honest card, extension URI fixed.
-2. The user sets `A2A_EXPOSURE_STAGE=s3` (and the public host in `A2A_ALLOWED_HOSTS` and `A2A_PUBLIC_URL`) in the compose environment and restarts the stack.
+2. The user sets `server.exposure_stage=s3` (and the public host in `server.allowed_hosts` and `server.public_url`) in the compose environment and restarts the stack.
 3. The start-up checks above for `s3` run, and the server refuses to start if a condition fails.
 4. The user then creates the Cloudflare Tunnel route to `127.0.0.1:8121` (8.4.1). This stays a separate human step after the server is up at `s3`; `expose check` does not create it.
 
@@ -383,13 +386,13 @@ Sub-paths of `/wake` and `/sessions`, and `/healthz`, extend the five prefixes i
 
 Order of checks on every request except `/healthz` and the card:
 
-1. Body size and header size limits. Over `A2A_MAX_BODY_BYTES`: `413`.
-2. `Host` must be in `A2A_ALLOWED_HOSTS`: otherwise `421`.
-3. If `Origin` is present it must be in `A2A_ALLOWED_ORIGINS`: otherwise `403`. CORS is off; no `Access-Control-*` headers are sent.
+1. Body size and header size limits. Over `server.max_body_bytes`: `413`.
+2. `Host` must be in `server.allowed_hosts`: otherwise `421`.
+3. If `Origin` is present it must be in `server.allowed_origins`: otherwise `403`. CORS is off; no `Access-Control-*` headers are sent.
 4. `Authorization: Bearer <api-key>`: missing or malformed `401` with `WWW-Authenticate: Bearer`; unknown, revoked or expired `401`.
 5. Scope check against the path table: wrong scope `403` with no detail about what the API key could do.
 6. Per-key rate limit, and at S3 a per-client-IP limit (client IP rule in 8.4): `429` with `Retry-After`.
-7. Tailnet identity [D17], when `A2A_ENFORCE_TAILNET_IDENTITY=1` (S2 and S3): a `local-harness` API key that carries a tailnet binding (`tailnet_node` or `tailnet_login`) is accepted only when the request's Tailscale identity equals it; otherwise `403`, with no detail. The identity is believed only when it arrives from a peer in `A2A_TRUSTED_PROXY_IPS` (the `tailscale serve` front on the host). How the identity reaches the server (the `Tailscale-User-Login` header that `tailscale serve` is reported to add, or a lookup of the source address) is [unverified] and not in the audit evidence: later-stage spike, [spikes.md](https://github.com/rockad/agentic-hub/blob/main/plugins/coordination/docs/specs/spikes.md) section 13. A user login identifies a person, not a machine, so on its own it cannot distinguish the user's two machines; the node name is the machine-level check [unverified whether it is available].
+7. Tailnet identity [D17], when `server.enforce_tailnet_identity` true (S2 and S3): a `local-harness` API key that carries a tailnet binding (`tailnet_node` or `tailnet_login`) is accepted only when the request's Tailscale identity equals it; otherwise `403`, with no detail. The identity is believed only when it arrives from a peer in `server.trusted_proxy_ips` (the `tailscale serve` front on the host). How the identity reaches the server (the `Tailscale-User-Login` header that `tailscale serve` is reported to add, or a lookup of the source address) is [unverified] and not in the audit evidence: later-stage spike, [spikes.md](https://github.com/rockad/agentic-hub/blob/main/plugins/coordination/docs/specs/spikes.md) section 13. A user login identifies a person, not a machine, so on its own it cannot distinguish the user's two machines; the node name is the machine-level check [unverified whether it is available].
 
 Rules that always hold:
 
@@ -421,7 +424,7 @@ Rules that always hold:
 - Honesty rules [design], from the audit's findings on mgcrea and Docker Agent:
   - `securitySchemes` and `securityRequirements` declare the bearer scheme that is actually enforced.
   - `capabilities.streaming` and `capabilities.pushNotifications` are `false`. Streaming and push are deferred until a real peer needs them [D35].
-  - Interface URLs are built from `A2A_PUBLIC_URL`, never from the listener address (Docker Agent builds `http://` URLs behind HTTPS [verified]).
+  - Interface URLs are built from `server.public_url`, never from the listener address (Docker Agent builds `http://` URLs behind HTTPS [verified]).
 - Caching: `Cache-Control: max-age=60`.
 - Version (S-a, 0.2.8): the front-desk card's `version` is the major part of the server version only.
 - As built (S1-A2A, decision Z13 of 2026-11-15, 2026-11-16): the member listing extension field and routing by `metadata.target` of the [proposal] above are not built. A `SendMessage` to the front desk (no tenant) is rejected as `InvalidParams` with a pointer to `/agents/{card-id}/.well-known/agent-card.json`. Details in [a2a.md](https://github.com/rockad/agentic-hub/blob/main/plugins/coordination/docs/specs/a2a.md) section 3.
@@ -458,7 +461,7 @@ Names from `a2a.proto` `service A2AService` [verified]. S1 column is the stage a
 | 4 | ListTasks | `ListTasks` | `GET /tasks` | supported | same | caller sees only its visible tasks; `page_size` default 50, maximum 100 [verified, proto] |
 | 5 | CancelTask | `CancelTask` | `POST /tasks/{id}:cancel` | supported | same | originator only; a task already in a terminal state (COMPLETED, FAILED, CANCELED, REJECTED) returns TaskNotCancelableError (-32002) [verified, spec 3.1.5 / 3.3.2] |
 | 6 | SubscribeToTask | `SubscribeToTask` | `GET /tasks/{id}:subscribe` | S2; before that `UnsupportedOperationError` (-32004) | same | first event is the current Task [verified, spec] |
-| 7 | CreateTaskPushNotificationConfig | `CreateTaskPushNotificationConfig` | `POST /tasks/{task_id}/pushNotificationConfigs` | code present, off; `PushNotificationNotSupportedError` (-32003) | originator | enabled by `A2A_PUSH_ENABLED` at the S2 gate |
+| 7 | CreateTaskPushNotificationConfig | `CreateTaskPushNotificationConfig` | `POST /tasks/{task_id}/pushNotificationConfigs` | code present, off; `PushNotificationNotSupportedError` (-32003) | originator | enabled by `server.push_enabled` at the S2 gate |
 | 8 | GetTaskPushNotificationConfig | `GetTaskPushNotificationConfig` | `GET /tasks/{task_id}/pushNotificationConfigs/{id}` | same as 7 | originator | |
 | 9 | ListTaskPushNotificationConfigs | `ListTaskPushNotificationConfigs` | `GET /tasks/{task_id}/pushNotificationConfigs` | same as 7 | originator | |
 | 10 | DeleteTaskPushNotificationConfig | `DeleteTaskPushNotificationConfig` | `DELETE /tasks/{task_id}/pushNotificationConfigs/{id}` | same as 7 | originator | |
@@ -491,10 +494,10 @@ Blocking semantics (documented deviation from A2A 1.0.1) [D22]:
 
 - A2A 1.0.1 says that without `return_immediately: true` the server MUST wait for a terminal or interrupted state [verified, spec section on SendMessageConfiguration]. Our tasks are parked for a live human-supervised session and may wait for hours, and the S3 front door (Cloudflare) has a request timeout of about 100 s [reported, unverified for the user's plan].
 - Rule [D22]:
-  - A blocking request (no `return_immediately`) waits at most `A2A_SEND_BLOCK_MAX_S` (60 s) for a terminal or interrupted state, then returns the current non-terminal Task (`SUBMITTED` or `WORKING`). The client polls with `GetTask`.
+  - A blocking request (no `return_immediately`) waits at most `server.send_block_max_s` (60 s) for a terminal or interrupted state, then returns the current non-terminal Task (`SUBMITTED` or `WORKING`). The client polls with `GetTask`.
   - A non-blocking request (`return_immediately: true`) is honoured as it is: it returns the Task at once.
   - The cap is the same for local and remote callers. An earlier draft defaulted remote-peer API keys to a wait of 0; that default is dropped because the user decided one cap [D22].
-  - The 60 s cap is independent of `A2A_MAX_WAIT_S`, which bounds the local MCP tool `a2a_wait` only.
+  - The 60 s cap is independent of `server.max_wait_s`, which bounds the local MCP tool `a2a_wait` only.
 - A held task is already in `INPUT_REQUIRED` on the wire, an interrupted state, so it returns at once and conforms.
 - The deviation applies only to `SUBMITTED` and `WORKING` tasks. It is declared in the card extension (`coord.async_tasks: true`) and stated in the Agent Card `description` (8.5), so a peer reads it before it sends. TCK runs in CI may still flag it.
 
@@ -522,7 +525,7 @@ Visibility [design]:
 
 #### 3.3.4 Push notification configuration (SSRF screening on)
 
-When `A2A_PUSH_ENABLED=1`:
+When `server.push_enabled` true:
 
 - Store: `DatabasePushNotificationConfigStore` with the Fernet `encryption` extra using `A2A_PUSH_ENC_KEY` [verified that the store and the encryption option exist].
 - The SDK's SSRF validator is opt-in and off by default [verified: `push_url_validator=None`]. The server always passes `validate_push_notification_url`; there is no setting that turns it off (task brief: push-notification config with SSRF screening enabled).
@@ -531,7 +534,7 @@ When `A2A_PUSH_ENABLED=1`:
   - no userinfo in the URL
   - hostname resolved at both times; every resolved address must be public: not loopback, link-local, private, unique-local, multicast, the cloud metadata address, or carrier-grade NAT `100.64.0.0/10` (this range covers tailnet addresses)
   - connect to the resolved address, not to a second resolution of the name
-  - hostnames in `A2A_PUSH_ALLOW_HOSTS` are the only way to permit a private or tailnet target, and the entry must be an exact name
+  - hostnames in `server.push_allow_hosts` are the only way to permit a private or tailnet target, and the entry must be an exact name
   - redirects are not followed
   - connect and read timeouts of 5 s, response body ignored beyond a small cap
   - port 443 unless the allowlist entry names another
@@ -554,7 +557,7 @@ When `A2A_PUSH_ENABLED=1`:
   - **Client facts** [verified, SP2 Claude half, Claude Code 2.1.319]: one `Mcp-Session-Id` per client session, stable across calls, `/compact`, `/clear` and a 67 minute idle gap; a new one after `--resume`; no `DELETE` on exit (so the server cannot count on one); after a server restart the client gets a 404, re-initializes and re-sends the call on its own, and the binding is gone.
 - Binding by `a2a_hello` (section 5.4). A tool that needs identity and finds no binding returns an error with a constant text: "Not bound. Call a2a_hello." The server restarting loses bindings, so this error is the normal recovery path.
 - Fallback if a client cannot hold a session id [design]: every identity-bound tool also accepts an optional `handle` argument. The server accepts it only if the handle is registered under the calling API key's card. Weaker (the model supplies it) but the card check still holds.
-- Write tools exist only when `A2A_ALLOW_WRITES=1` [D5]. The tool list a client sees differs by flag, so a client reconnecting after the flag changes sees the new list.
+- Write tools exist only when `server.allow_writes` true [D5]. The tool list a client sees differs by flag, so a client reconnecting after the flag changes sees the new list.
 - No raw-RPC tool, no file tool, no shell tool, no credential tool. The tool set is exactly the catalogue in section 4.
 - Tool annotations: read tools set `readOnlyHint: true`; write tools set `readOnlyHint: false` and `destructiveHint: false`.
 
@@ -620,7 +623,7 @@ Errors: `400` invalid body, `401`, `403`, `404 unknown_handle` (`/sessions/end`)
 
 ### 3.6 `POST /status` [D13]
 
-Specified now, built after S1 in the cognitive-engine adapter package, off by default (`A2A_STATUS_ENABLED=0`), enabled on the user's go.
+Specified now, built after S1 in the cognitive-engine adapter package, off by default (`server.status_enabled` false), enabled on the user's go.
 
 - Scope: `status-client` only. Any other scope: `403`.
 - Direction: one way. cognitive-engine posts; it never receives tasks. The server never calls cognitive-engine.
@@ -675,10 +678,10 @@ All tools are served at `/mcp`. Identity is the handle bound by `a2a_hello`. Too
 | `a2a_get` | read | yes | always on |
 | `a2a_wait` | read | yes | always on |
 | `a2a_peers` | read | yes | always on |
-| `a2a_runs` | read | yes | always on; empty unless `A2A_STATUS_ENABLED=1` |
-| `a2a_send` | write | yes | `A2A_ALLOW_WRITES=1` |
-| `a2a_respond` | write | yes | `A2A_ALLOW_WRITES=1` |
-| `a2a_cancel` | write | yes | `A2A_ALLOW_WRITES=1` |
+| `a2a_runs` | read | yes | always on; empty unless `server.status_enabled` true |
+| `a2a_send` | write | yes | `server.allow_writes` true |
+| `a2a_respond` | write | yes | `server.allow_writes` true |
+| `a2a_cancel` | write | yes | `server.allow_writes` true |
 
 Class notes [design]:
 
@@ -784,7 +787,7 @@ Input: `{"task_id": "uuid", "history_length": 20, "cursor": "..."}`. Output: one
 
 ### 4.5 `a2a_wait` (read)
 
-Input: `{"timeout_seconds": 30, "task_ids": ["uuid"], "cursor": "..."}`. A `cursor` (the `nextCursor` of a frame this call returned, 4.1) reads the next page of that same frame at once: it waits for nothing and confirms no wake. `timeout_seconds` 1 to `A2A_MAX_WAIT_S` (default 50, see below); `task_ids` optional, to wait for changes on tasks the caller opened.
+Input: `{"timeout_seconds": 30, "task_ids": ["uuid"], "cursor": "..."}`. A `cursor` (the `nextCursor` of a frame this call returned, 4.1) reads the next page of that same frame at once: it waits for nothing and confirms no wake. `timeout_seconds` 1 to `server.max_wait_s` (default 50, see below); `task_ids` optional, to wait for changes on tasks the caller opened.
 
 Output: the same shape as `a2a_inbox` when something is wakeable or a watched task changed state; otherwise `{"timed_out": true}`. For a watched task the caller sent that the call returns, it also marks it as read at the version returned (sender update counter, 7.5, WS2 of Z25); a wait that times out marks nothing.
 
@@ -794,8 +797,8 @@ Notes:
 - Effective limits of one blocking MCP tool call:
   - Claude Code 2.1.319: **60 s** per call by default [verified, SP2 C8, [results](https://github.com/rockad/agentic-hub/blob/main/plugins/coordination/docs/research/spike-results-2026-11-06-sp2-claude.md)]. Setting `MCP_TOOL_TIMEOUT` (milliseconds, the 300000 used in the test) raised it [verified, C8b]. A call that runs past 120 s is moved to the background: the model gets a "moved to the background as task ..." result, and the real result arrives later as a `<task-notification>` that starts a new turn on its own. That notification is lost if the session exits [verified].
   - agy 1.5.3: **180 s**, then agy sends `notifications/cancelled` and reports "timed out after 3m0s: context deadline exceeded"; the HTTP connection and the same `Mcp-Session-Id` are reused afterwards. `a2a_wait` at 30 s and 120 s returned 200; 240 s was cancelled at exactly 180.0 s [verified, SP2 A7, 2026-11-08, [results](https://github.com/rockad/agentic-hub/blob/main/plugins/coordination/docs/research/spike-results-2026-11-08-sp2-agy.md) section 7; first observed on agy 1.5.1 in the 2026-11-05 session notes].
-- Consequence: `A2A_MAX_WAIT_S` defaults to **50** (inside the 60 s default of Claude Code). The installer may raise it only together with a matching `MCP_TOOL_TIMEOUT` for the server; never above 170 (agy's cap) without a separate per-harness limit. The earlier default of 240 was above both limits and is withdrawn.
-- As built (S1-MCP, decision Z15): a larger `timeout_seconds` or `wait_seconds` is capped to `A2A_MAX_WAIT_S`, not refused, and `tools/list` advertises the configured value as the `maximum`. The wait polls once a second; there is no change notifier yet ([mcp.md](https://github.com/rockad/agentic-hub/blob/main/plugins/coordination/docs/specs/mcp.md) section 6).
+- Consequence: `server.max_wait_s` defaults to **50** (inside the 60 s default of Claude Code). The installer may raise it only together with a matching `MCP_TOOL_TIMEOUT` for the server; never above 170 (agy's cap) without a separate per-harness limit. The earlier default of 240 was above both limits and is withdrawn.
+- As built (S1-MCP, decision Z15): a larger `timeout_seconds` or `wait_seconds` is capped to `server.max_wait_s`, not refused, and `tools/list` advertises the configured value as the `maximum`. The wait polls once a second; there is no change notifier yet ([mcp.md](https://github.com/rockad/agentic-hub/blob/main/plugins/coordination/docs/specs/mcp.md) section 6).
 
 ### 4.6 `a2a_peers` (read)
 
@@ -815,7 +818,7 @@ The result carries `"untrusted": true` and a constant `notice` (S-c, 0.2.8): han
 
 ### 4.7 `a2a_runs` (read)
 
-Input: `{"limit": 10}`. Output: the last status reports (`run_id`, `run_scope`, `state`, `report_path`, `ts`), framed as data. Empty list while `A2A_STATUS_ENABLED=0`. This tool is an addition of this spec [design]; decision 13 defines only the write side. It is kept [D-I]: read-only and scoped to the caller.
+Input: `{"limit": 10}`. Output: the last status reports (`run_id`, `run_scope`, `state`, `report_path`, `ts`), framed as data. Empty list while `server.status_enabled` false. This tool is an addition of this spec [design]; decision 13 defines only the write side. It is kept [D-I]: read-only and scoped to the caller.
 
 ### 4.8 `a2a_send` (write)
 
@@ -903,7 +906,7 @@ Input: `{"task_id": "uuid", "reason": "optional text, 1 KiB", "cursor": "..."}`.
 - Address a card [D29]: the task is routed in this order.
   - A parked listener: the newest `listening` session under the card.
   - Otherwise the newest `active` session (an authenticated call within the last 15 minutes [design]). This is needed because agy never listens.
-  - Otherwise, or when the offer to that session is not confirmed before the offer TTL expires (`A2A_REOFFER_AFTER_S`), the task becomes a card-level queue entry. Any live session of that card sees it in `a2a_inbox` (`addressed_to: "card"`), and **the first session to call `a2a_inbox` claims it**.
+  - Otherwise, or when the offer to that session is not confirmed before the offer TTL expires (`server.reoffer_after_s`), the task becomes a card-level queue entry. Any live session of that card sees it in `a2a_inbox` (`addressed_to: "card"`), and **the first session to call `a2a_inbox` claims it**.
   - The wake for a queued card task goes to the single newest parked listener of the card **other than the task's sender** (B9): `newest_listening(card, exclude=<coord.from of the task>)`. With N the newest parked listener and N2 the newest other than N: N is woken for every queued task N did not send, N2 is woken for the queued tasks N sent, and no other session is woken for a queued task. The send, the follow-up, the release of a hold and the requeue sweep all name this target from the task's own `coord.from`, and the wake endpoint (`has_wake_pending`, the wake snapshot) applies the same rule, so a notice and a wake always agree. The wake budget and the anti-loop rule still apply to the target.
   - This resolves the former open point 17.
   - **The sender is never a recipient of its own card task (B9, decided 2026-11-29).** The card may be the sender's own (a session addresses its own card id). The server records the sending session in `coord.from` and then: (1) skips the sender when it picks the newest `listening` and then the newest `active` session, so the newest OTHER session is chosen; (2) when the sender is the only live session the task waits in the card queue and nobody is woken or told (the wake notice, `recipient_listening`, the pending count and the wake rule all ignore a queued task whose `coord.from` is the asking session); (3) `a2a_inbox` does not list, and so never claims, a queued card task its own session sent, and `a2a_respond` and the claim refuse it with `forbidden` ("a session cannot claim a task it sent"); another session of the same card lists and claims it as usual (D29). The task leaves by TTL or cancel if no other session ever appears. Edges, stated exactly: (a) a session that is not parked on `/wake/listen` is never woken, so a sibling that is only `active` (agy, or a Claude session between rounds) sees the task in `a2a_inbox` and in its pending count but is not woken; (b) the target is computed when the notice is sent and again when the wake endpoint decides, so a listener that parks or leaves in between takes or loses the wake at the next decision (at the latest the next 900 s round); (c) the sender's refusal to claim is `forbidden` even after the task was routed to a sibling (it is not `already_claimed`); (d) a task whose `coord.from` is missing (an imported or remote-peer task) has no sender session and wakes the newest listener. Every other routing and visibility rule is unchanged. A send to the sender's own HANDLE is still refused (`invalid_params`, 4.8). `coord.from` is set by the server from the bound handle, never from the body; it is used here only to take a session away from a task, never to grant access.
@@ -988,8 +991,8 @@ Claude Code is unchanged: the `a2a_hello(handle)` and `Mcp-Session-Id` path stay
 
 - `listening`: a parked `/wake/listen` request exists for the session.
 - `active`: any authenticated call from the session (including a PreInvocation pending check) in the last 15 minutes [design].
-- `registered`: known, not ended, and no authenticated call for 15 minutes. It is the resting state of an idle session and **it does not expire by itself within 15 minutes**: the TTL sweep (every 60 s, started by the app lifespan, Z18) ends every not-ended session whose `last_seen_at` is older than `A2A_SESSION_IDLE_TTL_H` (12 h by default [design]), whatever its state, so an idle session reads `registered` for up to that long and then drops out of `a2a_peers` (`ended`). A session with a parked listener is `listening` and never reaches the idle TTL while the listener is parked (each look, every 20 s, refreshes `last_seen_at`, written at most every 30 s because the touch is throttled) [verified: the sweep with a hand-moved clock in `tests/test_identity.py`, and a parked listener keeping its session alive in `tests/test_wake.py::test_a_parked_listener_keeps_its_session_alive`]. The 15 minutes are the `active` window, not an expiry. B6 (2026-11-29): sessions seen as `registered` for hours were read as a defect; by this design they are expected for up to 12 h. **[unverified]** against the live server: whether the ones seen had really been idle for under 12 h (a live check: `last_seen_at` of the row in `GET /sessions`, the `sweep:` log lines and `session_ended` audit rows with `via` `idle_ttl`).
-- `ended`: `POST /sessions/end`, an idle expiry of `A2A_SESSION_IDLE_TTL_H`, or `410` served to its listener.
+- `registered`: known, not ended, and no authenticated call for 15 minutes. It is the resting state of an idle session and **it does not expire by itself within 15 minutes**: the TTL sweep (every 60 s, started by the app lifespan, Z18) ends every not-ended session whose `last_seen_at` is older than `server.session_idle_ttl_h` (12 h by default [design]), whatever its state, so an idle session reads `registered` for up to that long and then drops out of `a2a_peers` (`ended`). A session with a parked listener is `listening` and never reaches the idle TTL while the listener is parked (each look, every 20 s, refreshes `last_seen_at`, written at most every 30 s because the touch is throttled) [verified: the sweep with a hand-moved clock in `tests/test_identity.py`, and a parked listener keeping its session alive in `tests/test_wake.py::test_a_parked_listener_keeps_its_session_alive`]. The 15 minutes are the `active` window, not an expiry. B6 (2026-11-29): sessions seen as `registered` for hours were read as a defect; by this design they are expected for up to 12 h. **[unverified]** against the live server: whether the ones seen had really been idle for under 12 h (a live check: `last_seen_at` of the row in `GET /sessions`, the `sweep:` log lines and `session_ended` audit rows with `via` `idle_ttl`).
+- `ended`: `POST /sessions/end`, an idle expiry of `server.session_idle_ttl_h`, or `410` served to its listener.
 
 Orphans [verified, SP1 T9 and SP2 C3]: `/clear` gives the conversation a new `session_id`, so the old id keeps a registration and, until its owner exits, a parked listener that nobody will ever answer usefully; `--resume` leaves a stale `Mcp-Session-Id`. The server does not guess which older session a new one replaces: a session whose listener has closed drops from `listening` at once, and every orphaned registration expires by the idle TTL. A listener that is still parked for an orphaned session keeps being answered under 7.2 until its owner exits.
 
@@ -1058,7 +1061,7 @@ Part 2: work. Entered from SUBMITTED once a session confirms.
   Also: from SUBMITTED the recipient may respond completed, failed or rejected in one step
   (confirm and move). From WORKING and INPUT_REQUIRED the originator may cancel, and the
   recipient may respond failed or rejected. A WORKING task of an ended session becomes FAILED
-  after A2A_WORKING_TTL_H.
+  after server.working_ttl_h.
 
   Terminal states: COMPLETED, FAILED, CANCELED, REJECTED. No outgoing transitions.
   A message to a terminal task: UnsupportedOperationError (-32004). Follow-up work is a new
@@ -1073,15 +1076,15 @@ Transition table [design except where the user decided]:
 | (none) | `QUARANTINED` | `SendMessage`, origin remote, peer allowed for the card [D10] |
 | (none) | `REJECTED` | `SendMessage`, origin remote, peer not allowed or card unknown [D10] |
 | `QUARANTINED` | `SUBMITTED` | `a2a-coord review release`, human on a real TTY with typed confirmation [D10] |
-| `QUARANTINED` | `REJECTED` | `a2a-coord review deny`, or `A2A_QUARANTINE_TTL_H` expiry |
+| `QUARANTINED` | `REJECTED` | `a2a-coord review deny`, or `server.quarantine_ttl_h` expiry |
 | `QUARANTINED` | `CANCELED` | originator `CancelTask` |
 | `SUBMITTED` | `WORKING` | recipient `a2a_respond(working)`: the confirmation [D10] |
 | `SUBMITTED` | `INPUT_REQUIRED`, `COMPLETED`, `FAILED`, `REJECTED` | recipient `a2a_respond`, one-step confirm and move |
 | `SUBMITTED` | `CANCELED` | originator cancel |
-| `SUBMITTED` | `REJECTED` | `A2A_SUBMITTED_TTL_H` expiry, reason `expired` |
+| `SUBMITTED` | `REJECTED` | `server.submitted_ttl_h` expiry, reason `expired` |
 | `WORKING` | `INPUT_REQUIRED`, `COMPLETED`, `FAILED`, `REJECTED` | recipient `a2a_respond` |
 | `WORKING` | `CANCELED` | originator cancel |
-| `WORKING` | `FAILED` | session ended and `A2A_WORKING_TTL_H` passed |
+| `WORKING` | `FAILED` | session ended and `server.working_ttl_h` passed |
 | `INPUT_REQUIRED` (real) | `SUBMITTED` | originator sends a new message to the task; re-offered |
 | `INPUT_REQUIRED` (real) | `CANCELED` | originator cancel |
 | `SUBMITTED`, `WORKING` or `INPUT_REQUIRED` (real) | `QUARANTINED` | origin `remote` only: the originator sends a follow-up to a task a human already released; the message is appended and the task is held again until a second `a2a-coord review release`; reached only by `_follow_up`, the generic state change refuses it [design, M1, 2026-11-29] |
@@ -1104,8 +1107,8 @@ Offered until confirmed [D10, with the schedule as design]:
 
 - "Offered": the server has listed the task in `a2a_inbox` for a bound session and the listing was a real (re-)offer: the task had not been offered, or its `next_offer_at` had passed. A repeat read inside the window is not an offer and does not change `offer_count`. State stays `SUBMITTED`.
 - "Confirmed": `SUBMITTED` to `WORKING` through `a2a_respond`. Only a tool call confirms. Reading is not confirmation.
-- Unconfirmed tasks are re-offered. `next_offer_at` after the n-th offer is `last_offered_at + A2A_REOFFER_AFTER_S * 3^(n-1)`. A re-offer means the task becomes wakeable again (7.4) and stays in every `a2a_inbox` result.
-- After `A2A_REOFFER_MAX` offers the task stops causing wakes. It stays `SUBMITTED`, stays in the inbox and in the pending count, and shows as a stale offer in the admin `status` view.
+- Unconfirmed tasks are re-offered. `next_offer_at` after the n-th offer is `last_offered_at + server.reoffer_after_s * 3^(n-1)`. A re-offer means the task becomes wakeable again (7.4) and stays in every `a2a_inbox` result.
+- After `server.reoffer_max` offers the task stops causing wakes. It stays `SUBMITTED`, stays in the inbox and in the pending count, and shows as a stale offer in the admin `status` view.
 - This also covers a session killed mid-wake (`kill -9`, Esc-interrupted turn): the task was never confirmed, so it is offered again [reported, t1b hazards: orphaned listener claimed a message and exited 2 to nobody].
 
 ### 6.4 Follow-up messages
@@ -1140,7 +1143,7 @@ Request headers:
 | `Authorization` | `Bearer <local-harness API key>` |
 | `X-Coord-Session` | the harness session id (Claude `session_id`, agy `conversationId`) |
 | `X-Coord-Handle` | optional; if present it must match the session |
-| `X-Coord-Wait` | requested round length in seconds, capped at `A2A_WAKE_ROUND_S` (900) |
+| `X-Coord-Wait` | requested round length in seconds, capped at `server.wake_round_s` (900) |
 | `X-Coord-Again` | integer round counter, for logs only |
 
 No body. The server resolves the session to a handle under the API key's card.
@@ -1182,7 +1185,7 @@ Rules:
 
 ### 7.3 Wake budget [D8]
 
-- At most `A2A_WAKE_BUDGET_PER_H` (20) wakes per handle per rolling hour, counted from `wakes` rows with a 200 answer.
+- At most `server.wake_budget_per_h` (20) wakes per handle per rolling hour, counted from `wakes` rows with a 200 answer.
 - Over budget the server does not answer 200. The listener stays parked and answers `408` at the round end. The pending-count path (7.5) keeps working, so tasks still surface when the session is busy.
 - Budget exhaustion is an `audit` event and shows in the admin `status` view.
 - The budget exists to bound the runaway loop reported for `asyncRewake` (an immediate exit 2 re-wakes the session about once per second; reported as `#96148` in switchboard's findings, not reproduced [reported, t1b section 1]).
@@ -1191,7 +1194,7 @@ Rules:
 
 A handle has a wake pending when at least one of these holds:
 
-- A `SUBMITTED` task is bound to the handle with `offer_count == 0`, or with `next_offer_at <= now` and `offer_count < A2A_REOFFER_MAX`.
+- A `SUBMITTED` task is bound to the handle with `offer_count == 0`, or with `next_offer_at <= now` and `offer_count < server.reoffer_max`.
 - A follow-up is unread on a task bound to the handle.
 - A card-addressed task is unclaimed, `next_offer_at <= now`, and this handle is the newest parked listener of the card.
 
@@ -1199,7 +1202,7 @@ Held tasks, orphaned tasks and expired tasks are never wakeable.
 
 Anti-loop rule: after three consecutive wakes of a handle that were not confirmed (7.5) for the same pending set, wakes for that set stop until the set changes or one hour passes.
 
-Re-offer hold: a pending set that was woken for, with the wake confirmed, is not woken for again until `A2A_REOFFER_AFTER_S` after that wake (a set that changed after that wake, whether by a new task or by a write to a task already in it, such as a question answered or a further follow-up, is not held and wakes at once), so the woken turn's re-armed listener is not released a second time for a task it has not listed yet.
+Re-offer hold: a pending set that was woken for, with the wake confirmed, is not woken for again until `server.reoffer_after_s` after that wake (a set that changed after that wake, whether by a new task or by a write to a task already in it, such as a question answered or a further follow-up, is not held and wakes at once), so the woken turn's re-armed listener is not released a second time for a task it has not listed yet.
 
 ### 7.5 Wake confirmation and the pending-count endpoint
 
@@ -1268,7 +1271,7 @@ Notes [design]:
 Credentials are service-issued API keys, like Claude API keys.
 
 - Format: `a2ak_<env>_<keyid>_<secret>`, for example `a2ak_live_3f9c01ab_...`.
-  - `<env>`: `live` or `dev` [design]; it must equal `A2A_ENV` or the key is refused (a dev key from <workstation> never works on <storage-host>).
+  - `<env>`: `live` or `dev` [design]; it must equal `server.env` or the key is refused (a dev key from <workstation> never works on <storage-host>).
   - `<keyid>`: 8 hex characters, stored in clear and indexed.
   - `<secret>`: 43 characters of base64url (256 bits from `secrets.token_bytes`) [design].
   - The scope is not encoded in the string; it lives in the stored record.
@@ -1313,7 +1316,7 @@ Quarantine release rule [D19]:
 
 - Only a human releases a held task, with one typed decision per task on a TTY (`a2a-coord review release <task-id>` or `deny <task-id>`).
 - No batch form, no `--yes`, no "release all", and no flag or environment variable that skips the prompt.
-- No auto-release path exists in code: no rules engine, no sender-based allow rules, no pre-screening by an agent or a model. The only automatic transition out of a held state is expiry to `REJECTED` (`A2A_QUARANTINE_TTL_H`), which is a refusal, not a release.
+- No auto-release path exists in code: no rules engine, no sender-based allow rules, no pre-screening by an agent or a model. The only automatic transition out of a held state is expiry to `REJECTED` (`server.quarantine_ttl_h`), which is a refusal, not a release.
 - A test asserts that no code path other than the admin-socket `release` command moves a task from held to `SUBMITTED`.
 
 Real-terminal rule [D10, D11, D19, design]:
@@ -1340,17 +1343,17 @@ Rules until the S3 gate passes (plan Risk 13, historical and mitigated):
 
 - Never create the route before the S3 gate and the user's explicit go. Port 8121 listens on <storage-host>'s host loopback from s2 [R8]; that is not exposure, because only the route makes it reachable from outside <storage-host>.
 - If a route is created early for testing, it sits behind a Cloudflare Access deny-all or service-token-only policy.
-- As a second layer the server refuses the public `Host` unless `A2A_EXPOSURE_STAGE` is `s3` (1.6).
+- As a second layer the server refuses the public `Host` unless `server.exposure_stage` is `s3` (1.6).
 - S2 workstation traffic goes over the tailnet through `tailscale serve`, not the public hostname, so Cloudflare sees none of it.
-- The move from S2 to S3 follows the stage flip of 1.6 [R13], in this order: the user runs `a2a-coord expose check` (read-only; exit 0 all conditions met, 1 at least one unmet, 2 could not evaluate; the fuzz report, honest card and extension URI items are manual until S3 [X5]), then sets `A2A_EXPOSURE_STAGE=s3` and the public host in the compose environment and restarts the stack, then the server's `s3` start-up checks pass or the server refuses to start, and only then the user creates the Cloudflare Tunnel route to `127.0.0.1:8121`. There is no runtime admin command for the flip, and the stage is not derived from other configuration.
+- The move from S2 to S3 follows the stage flip of 1.6 [R13], in this order: the user runs `a2a-coord expose check` (read-only; exit 0 all conditions met, 1 at least one unmet, 2 could not evaluate; the fuzz report, honest card and extension URI items are manual until S3 [X5]), then sets `server.exposure_stage=s3` and the public host in the compose environment and restarts the stack, then the server's `s3` start-up checks pass or the server refuses to start, and only then the user creates the Cloudflare Tunnel route to `127.0.0.1:8121`. There is no runtime admin command for the flip, and the stage is not derived from other configuration.
 - S2 loopback tests of the 8121 listener send `Host: 127.0.0.1:8121` [R13, default applied by the assistant; the user may veto].
 
 **Decided design [D-F] (user, 2026-11-09): a dedicated loopback port for the tunnel.**
 
 - Design: the Cloudflare Tunnel targets `localhost:8121`. The server treats 8121 as the public listener: only `remote-peer` keys are accepted, only `/a2a/v1` and the public Agent Card are served, and `CF-Connecting-IP` is trusted only on that port. Port 8120 stays tailnet-only (reached through `tailscale serve`), serves the local-harness keys, and never trusts `CF-Connecting-IP`.
 - Why: the two paths differ by listener, not by a client-controlled `Host` header. This removes the forged-header weakness of the `Host`-based variant below.
-- Cost: a second published loopback port (`127.0.0.1:8121`, compose sketch in 1.4) and a second listener in the one process. The route target changes from the earlier plan (8120). The server starts the 8121 listener from `A2A_EXPOSURE_STAGE=s2`, bound to host loopback only (`127.0.0.1:8121`), with the remote-peer rules active, so the public-listener rules, handle errors, rate limits and the fuzz pass are tested at S2 [R8]. The exposure gate is the tunnel route, created only at the S3 go on the user's explicit decision; until then nothing outside <storage-host> can reach 8121. This replaces the earlier text that the server opens 8121 only at s3.
-- Rejected alternative (kept for the record): a `Host`-based design with the tunnel pointing at 8120 and a variable `A2A_TUNNEL_HOSTS` listing the public hostname. `CF-Connecting-IP` would be believed only when `Host` is in that list and the peer is in `A2A_TRUSTED_PROXY_IPS`, because `tailscale serve` traffic also arrives from <storage-host>'s loopback. A tailnet client could send `Host: <a2a-host>` itself and forge `CF-Connecting-IP`. It is not the plan and `A2A_TUNNEL_HOSTS` is not a variable of this spec.
+- Cost: a second published loopback port (`127.0.0.1:8121`, compose sketch in 1.4) and a second listener in the one process. The route target changes from the earlier plan (8120). The server starts the 8121 listener from `server.exposure_stage=s2`, bound to host loopback only (`127.0.0.1:8121`), with the remote-peer rules active, so the public-listener rules, handle errors, rate limits and the fuzz pass are tested at S2 [R8]. The exposure gate is the tunnel route, created only at the S3 go on the user's explicit decision; until then nothing outside <storage-host> can reach 8121. This replaces the earlier text that the server opens 8121 only at s3.
+- Rejected alternative (kept for the record): a `Host`-based design with the tunnel pointing at 8120 and a variable `A2A_TUNNEL_HOSTS` listing the public hostname. `CF-Connecting-IP` would be believed only when `Host` is in that list and the peer is in `server.trusted_proxy_ips`, because `tailscale serve` traffic also arrives from <storage-host>'s loopback. A tailnet client could send `Host: <a2a-host>` itself and forge `CF-Connecting-IP`. It is not the plan and `A2A_TUNNEL_HOSTS` is not a variable of this spec.
 
 Ingress scope:
 
@@ -1360,11 +1363,11 @@ Ingress scope:
 Consequences, each a requirement on the server:
 
 - **Cloudflare sees decrypted traffic.** TLS ends at Cloudflare [reported: standard Tunnel behaviour]. Remote-peer task text and API keys are visible to Cloudflare. Accepted by the user's choice [D20]; a peer must not be sent anything secret. Risk 11 in the plan.
-- **Client IP only through `CF-Connecting-IP`.** The TCP peer the server sees is <storage-host>'s loopback (the Docker gateway), never the real client. The server reads `CF-Connecting-IP` for per-client-IP rate limits and for the `audit` log, and believes it only when the request arrived from `cloudflared` on the same host. The rule is by listener [D-F]: `CF-Connecting-IP` is believed only on port 8121 (and the peer is in `A2A_TRUSTED_PROXY_IPS`); `Tailscale-*` identity headers are ignored on that port, and `CF-Connecting-IP` is ignored and stripped on port 8120. Whether `CF-Connecting-IP` arrives unchanged from `cloudflared` on the same host is still a later-stage check, spikes.md section 13, L2 [unverified].
-- **Host and Origin checks.** `A2A_ALLOWED_HOSTS` contains the public hostname at S3. cloudflared forwards the original `Host` unless the ingress rule rewrites it [reported]; the server accepts exactly the configured values and answers `421` otherwise. `Origin`, when present, must be in `A2A_ALLOWED_ORIGINS`; CORS stays off, so browser origins are refused by default.
+- **Client IP only through `CF-Connecting-IP`.** The TCP peer the server sees is <storage-host>'s loopback (the Docker gateway), never the real client. The server reads `CF-Connecting-IP` for per-client-IP rate limits and for the `audit` log, and believes it only when the request arrived from `cloudflared` on the same host. The rule is by listener [D-F]: `CF-Connecting-IP` is believed only on port 8121 (and the peer is in `server.trusted_proxy_ips`); `Tailscale-*` identity headers are ignored on that port, and `CF-Connecting-IP` is ignored and stripped on port 8120. Whether `CF-Connecting-IP` arrives unchanged from `cloudflared` on the same host is still a later-stage check, spikes.md section 13, L2 [unverified].
+- **Host and Origin checks.** `server.allowed_hosts` contains the public hostname at S3. cloudflared forwards the original `Host` unless the ingress rule rewrites it [reported]; the server accepts exactly the configured values and answers `421` otherwise. `Origin`, when present, must be in `server.allowed_origins`; CORS stays off, so browser origins are refused by default.
 - **Rate limits.** Per remote-peer API key and per client IP (from `CF-Connecting-IP` under the trust rule above), in the server. Cloudflare-side rate limiting is an optional extra whose availability on the user's plan is [unverified]. Without a trusted `CF-Connecting-IP` the per-IP limit falls back to the API key only; it never keys on <storage-host>'s loopback address, which would put every peer in one bucket.
 - **Timeout.** Cloudflare's request timeout is about 100 s [reported, unverified for the user's plan]. Hence the 60 s cap on blocking `SendMessage` [D22]. Streaming (`SendStreamingMessage`, `SubscribeToTask`, S2 or later) through the tunnel needs a keep-alive event well under 100 s [design, unverified].
-- **Honest card.** The public card's interface URLs come from `A2A_PUBLIC_URL` (the public `https://` hostname) and declare only what is enforced (3.2).
+- **Honest card.** The public card's interface URLs come from `server.public_url` (the public `https://` hostname) and declare only what is enforced (3.2).
 
 ### 8.5 Agent Card example
 
@@ -1413,7 +1416,7 @@ Consequences, each a requirement on the server:
 }
 ```
 
-At S2 and S3 only these change: the `url` values (from `A2A_PUBLIC_URL`, `https://`), `capabilities.streaming` and `pushNotifications` once enabled, and optionally `signatures`. The S3 description must not claim more than what is enforced, and keeps the 60-second deviation sentence [D22]. The `antigravity@<workstation>` card and the per-machine cards (`claude-code@mac`, `antigravity@<storage-host>`) [D17] carry the same sentence. For `antigravity@<workstation>` the card differs in `name`, `description`, `tenant` and the skill text only.
+At S2 and S3 only these change: the `url` values (from `server.public_url`, `https://`), `capabilities.streaming` and `pushNotifications` once enabled, and optionally `signatures`. The S3 description must not claim more than what is enforced, and keeps the 60-second deviation sentence [D22]. The `antigravity@<workstation>` card and the per-machine cards (`claude-code@mac`, `antigravity@<storage-host>`) [D17] carry the same sentence. For `antigravity@<workstation>` the card differs in `name`, `description`, `tenant` and the skill text only.
 
 Card definitions live in `config/cards.yaml` (non-secret) with the same fields minus the interface URLs, which the server fills in [design].
 
@@ -1436,8 +1439,8 @@ Trust and auth:
 - Only a human releases a held task: one typed decision per task on a TTY. No code path releases automatically (no rules, no agent pre-screen) [D19].
 - There is no admin HTTP endpoint and no admin API key scope; admin commands use the in-container Unix socket only [D15].
 - A `local-harness` API key is accepted at S2 and S3 only from the Tailscale identity it was issued for, every harness key including <workstation>'s [D17, D23]. `CF-Connecting-IP` is believed only on requests from `cloudflared` on the same host, told apart from `tailscale serve` traffic by the listener it arrived on (port 8121 only, 8.4.1) [D20, D23, D-F].
-- No public route exists before the S3 gate and the user's explicit go, and the service is never started on <storage-host> while one is present; the server refuses the public `Host` before `A2A_EXPOSURE_STAGE=s3` (1.6). The 8121 listener itself runs from s2, loopback only [R8]. A route created early for testing must sit behind a Cloudflare Access deny-all or service-token-only policy [plan Risk 13].
-- An API key whose `<env>` does not equal `A2A_ENV` is refused; a dev key never works on production [D24].
+- No public route exists before the S3 gate and the user's explicit go, and the service is never started on <storage-host> while one is present; the server refuses the public `Host` before `server.exposure_stage=s3` (1.6). The 8121 listener itself runs from s2, loopback only [R8]. A route created early for testing must sit behind a Cloudflare Access deny-all or service-token-only policy [plan Risk 13].
+- An API key whose `<env>` does not equal `server.env` is refused; a dev key never works on production [D24].
 - Release does not approve the content; it only changes the task from held to offered.
 - Every endpoint requires an API key, loopback included [D11]. Wrong scope is `403`. A remote-peer API key can never reach `/mcp`, `/wake/*`, `/sessions` or `/status`.
 - API keys are stored hashed, shown once, compared in constant time, revocable with immediate effect.
@@ -1478,10 +1481,10 @@ S2 gate checks, public listener [R8]. The 8121 listener runs from s2 on host loo
 - the sidecar reaches Postgres as `dump_ro` only: the server's secret file is not mounted in the sidecar and the `dump_ro` secret file is not mounted in the server [R11]
 - the sbx isolation test covers port 8121 as well as 8120 [R1]
 
-S3 gate checks [R8, R13]: the gate keeps the tunnel route and the explicit user go. The user runs `a2a-coord expose check` (read-only) before the flip; it checks quarantine, rate limits with the guess counter, `dump_age_h` below 36 h and the 8121 loopback bind, reports the fuzz report, honest card and extension URI as manual items until S3, and exits 0, 1 or 2 as in 8.3 [X5] (1.6, 8.3). The flip itself is the human procedure of 1.6 (set `A2A_EXPOSURE_STAGE=s3` and the public host in the compose environment, restart, the `s3` start-up checks pass), and the route comes after it.
+S3 gate checks [R8, R13]: the gate keeps the tunnel route and the explicit user go. The user runs `a2a-coord expose check` (read-only) before the flip; it checks quarantine, rate limits with the guess counter, `dump_age_h` below 36 h and the 8121 loopback bind, reports the fuzz report, honest card and extension URI as manual items until S3, and exits 0, 1 or 2 as in 8.3 [X5] (1.6, 8.3). The flip itself is the human procedure of 1.6 (set `server.exposure_stage=s3` and the public host in the compose environment, restart, the `s3` start-up checks pass), and the route comes after it.
 
 - the S2 gate items above are met and recorded: quarantine live, rate limits live, fuzz report green, honest card (the items `a2a-coord expose check` lists) [R13]
-- the stack starts at `A2A_EXPOSURE_STAGE=s3`: the server's start-up checks for `s3` (1.6) did not refuse to start [R13]
+- the stack starts at `server.exposure_stage=s3`: the server's start-up checks for `s3` (1.6) did not refuse to start [R13]
 - the Cloudflare Tunnel route to `127.0.0.1:8121` is created, after the flip and only on the user's explicit go [R13]
 - the checks that need the real tunnel: whether `CF-Connecting-IP` arrives unchanged from `cloudflared`, the Cloudflare timeout, path restriction in the ingress rule (8.4.1, spikes.md section 13) [unverified until then]
 - the extension URI is chosen and published before the public card goes live (12.2 point 13) [D-J]
@@ -1809,7 +1812,7 @@ Resolved by the decisions of 2026-11-09 (third `/clarify` round, R9 to R14):
 - Guess counter policy: [R10], completes R1. 10 "not available" answers within 60 s per API key trip it; while tripped, handle-addressed `SendMessage` gets `429` with `Retry-After: 60`; one `handle_probe_limited` audit row per trip with `key_id` and `window_count`; it clears by itself after 60 s without further misses; no key quarantine and no human release (1.3, 5.2, 9).
 - Dump role: [R11], refines R4. Separate read-only role `dump_ro` with its own secret file mounted only into the sidecar; the creation mechanism, first written as a Postgres init script plus a one-off step for an existing volume, is replaced by the single host command `a2a-coord db init-dump-role` (X2, below) (1.2, 1.4).
 - Dump format: [R12], refines R4 and R5. `-Fc`; `a2a-<UTC timestamp>.dump` and `pre-import-<run_id>.dump`; `pg_restore --list` before `last_ok`; SP5b D7 restores with `pg_restore`. Defaults applied by the assistant, the user may veto: the daily prune never deletes `pre-import-*` files, and `dump_age_h` is `null` before the first successful dump (1.2, 3.6).
-- Exposure stage flip: [R13], refines R8. `a2a-coord expose check` (read-only; exit codes and the checked and manual items are fixed by X5, below), then the user sets `A2A_EXPOSURE_STAGE=s3` and the public host and restarts, the server's `s3` start-up checks refuse to start if a condition fails, then the user creates the tunnel route to `127.0.0.1:8121`. No runtime admin command; the stage is not derived. Default applied by the assistant, the user may veto: S2 loopback tests of 8121 send `Host: 127.0.0.1:8121` (1.6, 8.3, 8.4.1, 9).
+- Exposure stage flip: [R13], refines R8. `a2a-coord expose check` (read-only; exit codes and the checked and manual items are fixed by X5, below), then the user sets `server.exposure_stage=s3` and the public host and restarts, the server's `s3` start-up checks refuse to start if a condition fails, then the user creates the tunnel route to `127.0.0.1:8121`. No runtime admin command; the stage is not derived. Default applied by the assistant, the user may veto: S2 loopback tests of 8121 send `Host: 127.0.0.1:8121` (1.6, 8.3, 8.4.1, 9).
 - Backup compose profile: [R14], refines R4. The dump service (`dump`) is defined from S1 with `profiles: ["backup"]`; `COMPOSE_PROFILES=backup` at S2 on <storage-host>; SP5b D7 runs `docker compose --profile backup run --rm dump`; a mis-set profile is caught by the `dump_age_h` stale flag (1.2, 1.4, 1.5).
 
 Resolved by the decision of 2026-11-09 (session handle grammar, user-confirmed in the owning session), separator changed by X1 on 2026-11-10:

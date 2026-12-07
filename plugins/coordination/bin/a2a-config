@@ -1,0 +1,20 @@
+#!/bin/sh
+# a2a-config: the host wrapper of `a2a-coord config list|get|set|unset|validate|init|docs`.
+#
+# It edits the one settings file, config.json (default ~/.config/a2a-coord/config/config.json, or the
+# path in A2A_CONFIG_FILE). It runs on the host, from this checkout, through uv; it never talks to the
+# server and the server never runs it. Keys flagged `security` need a terminal and a typed phrase.
+# The server reads the file only when it starts: after changing a server.* key run
+#   docker compose restart coordination
+#
+#   bin/a2a-config init        write a valid defaults file (refuses to overwrite)
+#   bin/a2a-config list        every key with its effective value, source and bounds
+#   bin/a2a-config set server.session_idle_ttl_h 24
+#   bin/a2a-config validate
+
+DIR=$(cd "$(dirname "$0")" && pwd) || exit 1
+if ! command -v uv > /dev/null 2>&1; then
+  echo "a2a-config: uv is not installed (it runs the a2a-coord project); install uv: https://docs.astral.sh/uv/" >&2
+  exit 1
+fi
+exec uv run --quiet --project "$DIR/../servers/coordination" a2a-coord config "$@"

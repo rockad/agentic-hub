@@ -13,7 +13,6 @@ Acceptance covered (plan S1-CLAUDE, api 7.1 and 11.1; BP2, BP3, BP7):
 - the owner-process watch, with a scratch parent killed with `kill -9`.
 """
 
-# ruff: noqa: F811  (the fixtures stub and hook_env are imported by name, so a test parameter shadows the import)
 
 from __future__ import annotations
 
@@ -41,7 +40,6 @@ from hook_helpers import (
     environ_of,
     cmdline_of,
     find_curl_child,
-    hook_env,  # noqa: F401  (fixture)
     hook_json,
     kill_quietly,
     listen_reply,
@@ -50,7 +48,6 @@ from hook_helpers import (
     processes_with_bytes_in_cmdline,
     run_script,
     start_script,
-    stub,  # noqa: F401  (fixture)
     wait_for,
 )
 

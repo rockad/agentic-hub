@@ -12,7 +12,6 @@ Acceptance covered (plan S1-CLAUDE, api 11.1, BP5):
 - the key reaches curl on stdin only: never in argv, never in curl's environment.
 """
 
-# ruff: noqa: F811  (the fixtures stub and hook_env are imported by name, so a test parameter shadows the import)
 
 from __future__ import annotations
 
@@ -32,14 +31,12 @@ from hook_helpers import (
     HANDLE,
     SID,
     Reply,
-    hook_env,  # noqa: F401  (fixture)
     hook_json,
     plugin_file,
     processes_with_bytes_in_cmdline,
     run_script,
     session_reply,
     start_script,
-    stub,  # noqa: F401  (fixture)
     cmdline_of,
     environ_of,
     find_curl_child,

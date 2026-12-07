@@ -16,7 +16,6 @@ a Stop without a marker) and are named as such.
 - 10 `a2a-pending` never lets a shell error reach stderr.
 """
 
-# ruff: noqa: F811  (the fixtures stub and hook_env are imported by name, so a test parameter shadows the import)
 
 from __future__ import annotations
 
@@ -38,7 +37,6 @@ from hook_helpers import (
     SID,
     Reply,
     fake_tool,
-    hook_env,  # noqa: F401  (fixture)
     hook_json,
     kill_quietly,
     listen_reply,
@@ -47,7 +45,6 @@ from hook_helpers import (
     run_script,
     session_reply,
     start_script,
-    stub,  # noqa: F401  (fixture)
     wait_for,
 )
 

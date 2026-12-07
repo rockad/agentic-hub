@@ -21,7 +21,6 @@ What is pinned here:
 - stderr is never written and the exit status is 0 on every path.
 """
 
-# ruff: noqa: F811  (the fixtures stub and hook_env are imported by name, so a test parameter shadows the import)
 
 from __future__ import annotations
 
@@ -45,7 +44,6 @@ from hook_helpers import (
     environ_of,
     fake_tool,
     find_curl_child,
-    hook_env,  # noqa: F401  (fixture)
     kill_quietly,
     listen_reply,
     path_with,
@@ -54,7 +52,6 @@ from hook_helpers import (
     processes_with_bytes_in_cmdline,
     run_script,
     start_script,
-    stub,  # noqa: F401  (fixture)
     wait_for,
 )
 
@@ -310,7 +307,7 @@ def test_without_a_positive_lifetime_only_the_silent_safety_cap_applies(listen, 
 
 # Before WS-C `A2A_LISTEN_MAX_S` was an environment variable: an unusable value was logged and treated as unset,
 # one above 7 days was clamped. It is `harnesses.antigravity.listen_max_s` of config.json now (file only, a
-# security key, 0..2592000, never above `listen_safety_cap_s`): any value outside that makes the whole file
+# security key, 0..604800, never above `listen_safety_cap_s`): any value outside that makes the whole file
 # invalid, so the listener prints the one constant line and does nothing. Nothing is clamped or defaulted.
 
 BAD_LIFETIMES = [
@@ -321,7 +318,7 @@ BAD_LIFETIMES = [
     pytest.param(1.5, id="fractional"),
     pytest.param(True, id="boolean"),
     pytest.param(None, id="null"),
-    pytest.param(2592001, id="over-the-hard-maximum"),
+    pytest.param(604801, id="over-the-hard-maximum"),
 ]
 
 
@@ -343,9 +340,9 @@ def test_a_rejected_lifetime_is_never_echoed_into_the_log_or_the_output(listen, 
     assert log_text(hook_env) != "", "the refusal is logged (the reason, the file and the fix)"
 
 
-@pytest.mark.parametrize("value", [604801, 700000, 2592000], ids=["just-over", "over", "the-hard-maximum"])
+@pytest.mark.parametrize("value", [604801, 700000, 2592000], ids=["just-over", "over", "far-over"])
 def test_a_lifetime_above_the_safety_cap_is_invalid_not_clamped(listen, stub, hook_env, value):
-    """The default cap is 604800 (7 days): a longer lifetime violates `listen_max_s <= listen_safety_cap_s`.
+    """7 days (604800) is the maximum of the lifetime and of the cap: a longer one is outside the bounds.
     The old env reader clamped it to 604800 and logged it; the file is refused whole now."""
     env = env_for(hook_env, stub.url)
     write_raw(hook_env.config, json.dumps({"harnesses": {"antigravity": {"key_file": str(hook_env.key_file), "listen_max_s": value}}}))
@@ -354,13 +351,13 @@ def test_a_lifetime_above_the_safety_cap_is_invalid_not_clamped(listen, stub, ho
     assert "clamped" not in log_text(hook_env)
 
 
-def test_a_lifetime_above_7_days_works_when_the_safety_cap_is_raised_with_it(listen, stub, hook_env):
+def test_a_lifetime_below_the_cap_works_and_the_cap_is_at_most_7_days(listen, stub, hook_env):
     stub.script("/wake/listen", listen_reply(408))
-    env = env_for(hook_env, stub.url, harness={"listen_max_s": 700000, "listen_safety_cap_s": 2592000})
+    env = env_for(hook_env, stub.url, harness={"listen_max_s": 500000, "listen_safety_cap_s": 604800})
     proc = start_script(listen, [CONV], env=env)
     try:
         wait_for(lambda: started(hook_env), 20, "the start line")
-        assert "max=700000s safety=2592000s" in log_text(hook_env)
+        assert "max=500000s safety=604800s" in log_text(hook_env)
         assert proc.poll() is None
     finally:
         kill_quietly(proc)
@@ -417,7 +414,7 @@ def test_the_silent_safety_cap_also_ends_a_round_that_is_parked(listen, stub, ho
     assert time.monotonic() - t0 < 10
 
 
-@pytest.mark.parametrize("cap", [0, 59, 2592001, "7d", None, 1.5])
+@pytest.mark.parametrize("cap", [0, 59, 604801, "7d", None, 1.5])
 def test_a_safety_cap_outside_its_bounds_makes_the_file_invalid(listen, stub, hook_env, cap):
     env = env_for(hook_env, stub.url)
     write_raw(hook_env.config, json.dumps({"harnesses": {"antigravity": {"key_file": str(hook_env.key_file), "listen_safety_cap_s": cap}}}))

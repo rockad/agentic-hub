@@ -15,7 +15,6 @@ with a decoy server in the old variables and require:
   holds the file's value however the environment is set.
 """
 
-# ruff: noqa: F811  (the fixtures stub and hook_env are imported by name, so a test parameter shadows the import)
 
 from __future__ import annotations
 
@@ -30,7 +29,7 @@ import hook_helpers as hh
 import pytest
 from conftest import PLUGIN_DIR
 from hook_config import needs_plugin_tree, write_config
-from hook_helpers import Reply, hook_json, listen_reply, session_reply, stub  # noqa: F401  (fixture)
+from hook_helpers import Reply, hook_json, listen_reply, session_reply
 
 from coordination import configfile as cf
 

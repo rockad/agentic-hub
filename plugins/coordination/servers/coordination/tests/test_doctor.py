@@ -22,7 +22,6 @@ No Docker, no agy, no claude. The script is outside `src/` and `tests/`, which t
 every test skips when it is absent, and nothing here raises at import.
 """
 
-# ruff: noqa: F811  (the fixtures stub and hook_env are imported by name, so a test parameter shadows the import)
 
 from __future__ import annotations
 
@@ -57,7 +56,6 @@ from hook_helpers import (
     fake_tool,
     plugin_file,
     session_reply,
-    stub,  # noqa: F401  (fixture)
 )
 
 CLAUDE_CARD = "claude-code@box"

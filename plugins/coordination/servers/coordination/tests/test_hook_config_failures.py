@@ -23,7 +23,6 @@ The cases:
 Four controls prove the matrix is not vacuous: the same environment with a valid trusted file reaches the stub.
 """
 
-# ruff: noqa: F811  (the fixtures stub and hook_env are imported by name, so a test parameter shadows the import)
 
 from __future__ import annotations
 
@@ -37,7 +36,7 @@ import agy_hook_helpers as agy
 import hook_helpers as hh
 import pytest
 from hook_config import CONSTANT_LINE, foreign_file, path_without, write_raw
-from hook_helpers import hook_json, stub  # noqa: F401  (fixture)
+from hook_helpers import hook_json
 
 pytestmark = pytest.mark.hooks
 

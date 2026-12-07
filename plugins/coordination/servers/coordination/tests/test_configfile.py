@@ -84,8 +84,10 @@ def test_from_data_with_nothing_is_the_defaults():
         ({"harnesses": {"claude-code": {"listen_max_s": 5}}}, "not a key of this harness"),
         ({"harnesses": {"claude-code": {"cli_reply_timeout_s": 5}}}, "unknown key"),
         ({"harnesses": {"claude-code": {"card": "NOT A CARD"}}}, "expected a card"),
-        ({"harnesses": {"antigravity": {"listen_max_s": 2592001}}}, "outside"),
-        ({"server": {"wait_default_s": 60, "max_wait_s": 50}}, "must not exceed"),
+        ({"harnesses": {"antigravity": {"listen_max_s": 604801}}}, "outside"),
+        ({"server": {"wait_default_s": 52, "max_wait_s": 50}}, "must not exceed"),
+        ({"server": {"max_wait_s": 56}}, "outside 1..55"),
+        ({"server": {"wait_default_s": 56}}, "outside 1..55"),
         ({"server": {"max_data_bytes": 60000}}, "must not exceed server.max_part_bytes"),
         ([], "top level must be a JSON object"),
     ],
@@ -133,12 +135,15 @@ def test_the_agy_listener_lifetime_is_a_file_only_security_key():
 
 
 def test_the_listener_lifetime_may_not_exceed_the_safety_cap():
-    doc = {"harnesses": {"antigravity": {"listen_max_s": 700000, "listen_safety_cap_s": 604800}}}
+    doc = {"harnesses": {"antigravity": {"listen_max_s": 5000, "listen_safety_cap_s": 3600}}}
     assert any("listen_max_s must not exceed" in p for p in cf.validate(doc, SCH))
-    doc["harnesses"]["antigravity"]["listen_safety_cap_s"] = 2592000
+    doc["harnesses"]["antigravity"]["listen_safety_cap_s"] = 7200
     assert cf.validate(doc, SCH) == []
     assert any("outside" in p for p in cf.validate({"harnesses": {"antigravity": {"listen_safety_cap_s": 59}}}, SCH))
-    assert any("outside" in p for p in cf.validate({"harnesses": {"antigravity": {"listen_max_s": 2592001}}}, SCH))
+    # 7 days is the maximum of both keys (0.2.13 never lengthened the cap; a longer one is unverified in agy)
+    assert cf.validate({"harnesses": {"antigravity": {"listen_safety_cap_s": 604800, "listen_max_s": 604800}}}, SCH) == []
+    assert any("outside" in p for p in cf.validate({"harnesses": {"antigravity": {"listen_safety_cap_s": 604801}}}, SCH))
+    assert any("outside" in p for p in cf.validate({"harnesses": {"antigravity": {"listen_max_s": 604801}}}, SCH))
 
 
 def test_an_environment_variable_for_an_unmarked_key_is_ignored():
@@ -253,3 +258,68 @@ def test_no_module_other_than_config_reads_the_environment_for_a_setting():
         if "os.environ" in text or "getenv(" in text:
             bad.append(rel)
     assert bad == []
+
+
+# ---- the trust rule of the file: the same as the hooks' (bin/a2a-lib.sh) -----------------------------
+
+
+@pytest.mark.parametrize(
+    ("mode", "uid", "euid", "refused"),
+    [
+        (0o600, 1000, 1000, False),  # rootful container run as the host user (A2A_UID=$(id -u))
+        (0o640, 1000, 1000, False),  # readable by the group, not writable
+        (0o644, 1000, 1000, False),  # the repository's config/config.json
+        (0o600, 0, 0, False),  # rootless Docker: the host user is container root (A2A_UID=0), file owner maps to 0
+        (0o600, 0, 1000, False),  # a file owned by root is trusted: root can change anything anyway
+        (0o664, 1000, 1000, True),  # group writable
+        (0o666, 1000, 1000, True),  # world writable
+        (0o620, 1000, 1000, True),  # group write only
+        (0o602, 1000, 1000, True),  # other write only
+        (0o600, 1001, 1000, True),  # owned by another account
+        (0o600, 1000, 0, True),  # a root container reading a file of an ordinary user: run it as the owner
+    ],
+)
+def test_trust_problem_table(mode, uid, euid, refused):
+    problem = cf.trust_problem(mode, uid, euid)
+    assert (problem is not None) == refused, problem
+
+
+def test_a_group_or_other_writable_file_is_refused_by_the_loader_naming_the_file_and_the_fix(tmp_path):
+    path = tmp_path / "config.json"
+    path.write_text("{}")
+    path.chmod(0o664)
+    with pytest.raises(ConfigError, match=r"config file .*config\.json is writable by group or others \(mode 664\); fix: chmod 600"):
+        Config.load({"A2A_CONFIG_FILE": str(path)})
+    with pytest.raises(cf.ConfigFileError, match="writable by group or others"):
+        cf.load_file(path)
+    path.chmod(0o600)
+    assert Config.load({"A2A_CONFIG_FILE": str(path)}).env == "dev"
+
+
+def test_a_symlink_to_a_group_writable_file_is_refused_too(tmp_path):
+    real = tmp_path / "real.json"
+    real.write_text("{}")
+    real.chmod(0o666)
+    link = tmp_path / "config.json"
+    link.symlink_to(real)
+    with pytest.raises(cf.ConfigFileError, match="writable by group or others"):
+        cf.load_file(link)
+
+
+def test_a_file_owned_by_another_account_is_refused(tmp_path, monkeypatch):
+    path = tmp_path / "config.json"
+    path.write_text("{}")
+    path.chmod(0o600)
+    monkeypatch.setattr(cf.os, "geteuid", lambda: os.stat(path).st_uid + 1)
+    # unless the test runs as root (euid 0 would not be this value), the owner is neither euid nor root
+    if os.stat(path).st_uid != 0:
+        with pytest.raises(cf.ConfigFileError, match=r"is owned by uid \d+, not by the account that runs the reader"):
+            cf.load_file(path)
+
+
+def test_an_int_key_given_a_whole_number_float_is_an_int_in_the_config_and_16_5_is_refused():
+    config = Config.from_data({"server": {"max_pages": 16.0, "max_history": 200.0}})
+    assert type(config.max_pages) is int and config.max_pages == 16
+    assert type(config.max_history) is int and config.max_history == 200
+    with pytest.raises(ConfigError, match="server.max_pages: expected a whole number"):
+        Config.from_data({"server": {"max_pages": 16.5}})

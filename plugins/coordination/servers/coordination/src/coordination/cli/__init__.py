@@ -78,7 +78,7 @@ def build_parser() -> argparse.ArgumentParser:
     as_json(lst)
     rotate = key_sub.add_parser("rotate", allow_abbrev=False, help="issue a replacement; the old key ends after the grace period")
     rotate.add_argument("key_id")
-    rotate.add_argument("--grace", help="how long the old key keeps working (default 24h; 0h ends it now)")
+    rotate.add_argument("--grace", help="how long the old key keeps working (default: server.key_rotate_grace_h of config.json, 24h unless changed; 0h ends it now)")
     rotate.add_argument("--expires", help="lifetime of the replacement (default: the old key's, within the ceiling)")
     revoke = key_sub.add_parser("revoke", allow_abbrev=False, help="revoke a key and close its live connections")
     revoke.add_argument("key_id")

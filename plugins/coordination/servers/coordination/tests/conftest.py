@@ -32,6 +32,10 @@ import yaml
 from coordination import tunables
 from coordination.config import Config
 
+# The hook fixtures `stub` and `hook_env` live in hook_helpers. Registering the module here makes
+# them available by name, so a test file never imports a fixture only to shadow it with a parameter.
+pytest_plugins = ["hook_helpers"]
+
 
 @pytest.fixture(autouse=True)
 def _reset_tunables() -> Iterator[None]:
@@ -230,3 +234,14 @@ def sock_dir() -> Iterator[Path]:
         yield path
     finally:
         shutil.rmtree(path, ignore_errors=True)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _umask_022() -> Iterator[None]:
+    """A config.json written by a test is trusted only without a group or other write bit (the server and
+    the hooks refuse it otherwise), so the suite runs under the CI umask whatever the developer's is."""
+    previous = os.umask(0o022)
+    try:
+        yield
+    finally:
+        os.umask(previous)

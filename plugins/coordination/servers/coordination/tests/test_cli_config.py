@@ -108,7 +108,7 @@ def test_set_is_schema_checked_and_writes_nothing_when_invalid(path):
         ("server.max_pages", "lots", "expected a number"),
         ("server.max_pages", "1.5", "whole number"),
         ("server.allow_writes", "maybe", "true or false"),
-        ("server.wait_default_s", "60", "must not exceed"),
+        ("server.wait_default_s", "52", "must not exceed"),
         ("harnesses.claude-code.listen_max_s", "5", "not a key of claude-code"),
         ("client.nope", "1", "unknown key"),
     ]:

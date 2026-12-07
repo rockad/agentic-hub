@@ -45,7 +45,7 @@ def keys_table(sch: Schema | None = None) -> str:
                 "yes" if key.security else "no",
                 {"server": "server restart", "hook": "next hook run", "none": "none"}[key.restart],
                 key.old,
-                (f"Reserved for {key.reserved}: no code reads it yet. " if key.reserved else "") + key.doc,
+                (f"Reserved for {key.reserved}: it has no effect yet. " if key.reserved else "") + key.doc,
             ]
         )
     return _table(["key", "default", "bounds", "class", "security", "takes effect", "old env var or literal", "what it does"], rows)

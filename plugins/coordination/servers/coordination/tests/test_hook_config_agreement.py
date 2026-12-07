@@ -85,7 +85,7 @@ CORPUS: list[tuple[str, str, bool]] = [
     ("text-of-512-bytes", harness("claude-code", key_file="/" + "k" * 511), True),
     ("unicode-text", harness("claude-code", key_file="/home/üser/key"), True),
     ("duplicate-key-last-wins-valid", '{"client": {"listen_round_s": 0, "listen_round_s": 5}}', True),
-    ("wait-equals-max", server(wait_default_s=60, max_wait_s=60), True),
+    ("wait-equals-max", server(wait_default_s=55, max_wait_s=55), True),
     # ---- not JSON, not an object
     ("truncated-json", '{"client": {"listen_round_s": ', False),
     ("trailing-comma", '{"client": {"listen_round_s": 5,}}', False),
@@ -160,7 +160,7 @@ CORPUS: list[tuple[str, str, bool]] = [
     ("text-of-513-bytes", harness("claude-code", key_file="/" + "k" * 512), False),
     # ---- the cross-key constraint
     ("max-above-cap", harness("antigravity", listen_max_s=900, listen_safety_cap_s=100), False),
-    ("wait-above-max", server(wait_default_s=61, max_wait_s=60), False),
+    ("wait-above-max", server(wait_default_s=56, max_wait_s=55), False),
     ("data-above-part", server(max_data_bytes=262144, max_part_bytes=1024), False),
     # ---- several problems: the order of the first
     ("section-before-key", doc(extra={}, client={"nope": 1}), False),

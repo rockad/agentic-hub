@@ -321,9 +321,31 @@ def _section_value(data: Mapping[str, Any], key: Key) -> Any:
 # -- reading and writing the file ---------------------------------------------------------------
 
 
+def trust_problem(mode: int, uid: int, euid: int) -> str | None:
+    """Why a config file cannot be trusted, or None. The rule of the hooks (bin/a2a-lib.sh): nobody but its
+    owner may write it, and the owner is the account that runs the reader or root.
+
+    - Group or other write bit (`mode & 0o022`): another account could change `allow_writes`, `exposure_stage`,
+      `allowed_hosts` or `client.server_url`, so it is refused whatever the owner is.
+    - Owner: the file is bind-mounted into the container, where ownership is the numeric uid of the host
+      file. Compose runs the server as `${A2A_UID}:${A2A_GID}`, which is the host user's id (rootful), or 0
+      under rootless Docker, where the host user is container root; in both cases `uid == euid`. A file owned
+      by root is trusted too (root can change anything anyway). A file owned by any other account is not.
+    """
+    if mode & 0o022:
+        return f"is writable by group or others (mode {mode & 0o777:03o}); fix: chmod 600 on the host"
+    if uid not in (euid, 0):
+        return f"is owned by uid {uid}, not by the account that runs the reader (uid {euid}); fix: chown it, or run the container as its owner (A2A_UID)"
+    return None
+
+
 def read_text(path: Path) -> str:
     try:
         with open(path, "rb") as fh:
+            st = os.fstat(fh.fileno())
+            problem = trust_problem(st.st_mode, st.st_uid, os.geteuid())
+            if problem:
+                raise ConfigFileError(f"config file {path} {problem}")
             raw = fh.read(MAX_FILE_BYTES + 1)
     except FileNotFoundError:
         raise ConfigFileError(_missing_message(path)) from None
@@ -451,6 +473,8 @@ def effective(
                 if reason:
                     raise ConfigFileError(f"{key.env}: {reason}")
                 value, source = parsed, "env"
+        if key.type == "int" and isinstance(value, float):
+            value = int(value)  # a whole-number float (16.0) is valid JSON for an int key: the consumers get an int
         out[key.key] = Effective(key.key, value, source, key)
     return out
 

@@ -33,15 +33,10 @@ SERVER_KEYS = SCHEMA.server_keys()
 NOT_READERS = {"config.py", "configfile.py", "config_docs.py", "tunables.py", "cli/config_cmd.py"}
 
 #: Read by RetentionJob (store/retention.py, store/postgres.py) which `app.py` does not start (known).
-RETENTION_NOT_STARTED = {"retention_interval_s", "retention_batch"}
+RETENTION_NOT_STARTED = {"retention_interval_s", "retention_batch", "retain_days"}
 
 #: Read through a derived field of Config rather than by their own name.
 DERIVED_READER = {"public_listen": "public_listener_enabled"}
-
-#: Keys with no reader and no `reserved` mark: a finding, listed so the suite stays green while it is open.
-#: `server.deploy_host` is a label ("a label for where the server runs, never a trust input") that no module
-#: reads or prints. Remove the entry when a module reads it, or when the key is removed or marked reserved.
-UNREAD_REPORTED = {"deploy_host"}
 
 _SOURCES = [
     (path.relative_to(SRC).as_posix(), path.read_text(encoding="utf-8"))
@@ -69,7 +64,7 @@ def test_the_reserved_marks_are_read_from_the_schema_and_name_server_keys():
     assert RESERVED <= {k.name for k in SERVER_KEYS}
 
 
-EXPECTED_READ = [k for k in SERVER_KEYS if k.name not in RESERVED | RETENTION_NOT_STARTED | UNREAD_REPORTED]
+EXPECTED_READ = [k for k in SERVER_KEYS if k.name not in RESERVED]
 
 
 @pytest.mark.parametrize("key", EXPECTED_READ, ids=lambda k: k.key)
@@ -79,7 +74,7 @@ def test_every_server_key_is_read_by_some_module(key):
     assert found, f"{key.key}: nothing under src/ reads Config.{DERIVED_READER.get(name, name)}"
 
 
-@pytest.mark.parametrize("name", sorted(RESERVED))
+@pytest.mark.parametrize("name", sorted(RESERVED - RETENTION_NOT_STARTED))
 def test_a_reserved_key_has_no_reader_yet(name):
     """Once a work stream reads a reserved key the schema entry must drop its `reserved` field."""
     assert readers(name) == [], f"server.{name} is read by {readers(name)}: remove its `reserved` mark from the schema"
@@ -87,16 +82,11 @@ def test_a_reserved_key_has_no_reader_yet(name):
 
 def test_the_retention_job_is_not_started_by_the_app_yet():
     """The allowlist above holds while `app.py` never builds or runs a RetentionJob; wire it and drop the
-    two keys from RETENTION_NOT_STARTED."""
+    keys from RETENTION_NOT_STARTED and their `reserved` marks."""
     app = (SRC / "app.py").read_text(encoding="utf-8")
     assert "RetentionJob" not in app and "retention" not in app.lower().replace("server.retention", "")
     for name in RETENTION_NOT_STARTED:
-        assert SCHEMA.get(f"server.{name}") is not None
-
-
-@pytest.mark.parametrize("name", sorted(UNREAD_REPORTED))
-def test_a_reported_unread_key_is_still_unread(name):
-    assert readers(name) == [], f"server.{name} has a reader now: remove it from UNREAD_REPORTED"
+        assert SCHEMA.get(f"server.{name}").reserved, f"server.{name} has no reader that runs: the schema must mark it reserved"
 
 
 def test_the_derived_reader_exists():

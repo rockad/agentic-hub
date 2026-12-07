@@ -53,12 +53,12 @@
 #   harnesses.antigravity.key_file  default ~/.config/a2a-coord/keys/antigravity.key, falling back to
 #                            ~/.gemini/config/mcp_config.json (the first a2ak_ token in a bare key file,
 #                            or the a2a-coord entry's Authorization header in mcp_config.json)
-#   harnesses.antigravity.listen_max_s  lifetime in seconds with the loud expiry line, 1 to 2592000 and not above
+#   harnesses.antigravity.listen_max_s  lifetime in seconds with the loud expiry line, 1 to 604800 and not above
 #                            listen_safety_cap_s; 0 (the default): no printed expiry, the silent safety cap
 #                            applies. File only (a security key: a positive value lifts the owner-is-pid-1
 #                            refusal below), set by hand or with `bin/a2a-config set` on a terminal; there is
 #                            no environment source (A2A_LISTEN_MAX_S is ignored, the doctor lists it)
-#   harnesses.antigravity.listen_safety_cap_s  the silent safety cap, 60 to 2592000, default 604800 (7 days)
+#   harnesses.antigravity.listen_safety_cap_s  the silent safety cap, 60 to 604800, default 604800 (7 days, also the maximum)
 # Any client.* key can also be set under harnesses.antigravity (that value wins). When config.json (or
 # jq) cannot be used (missing, invalid, not trusted) the listener logs ONE line (reason, file path, fix), prints the constant
 # config line of a2a-lib.sh (A2A_CFG_HOOK_LINE) and exits 0.

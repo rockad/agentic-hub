@@ -41,7 +41,7 @@ Per key, highest first:
 Environment variables remain only for:
 
 - **Bootstrap**: where the file is (`A2A_CONFIG_FILE`, `A2A_CONFIG_DIR`), the user and group of the container, the ports, the paths of secret files, the database URL and the compose plumbing. They cannot be in the file because they say where to find it, or they are secrets.
-- **Per job**: `A2A_LISTEN_BACKGROUND` (exactly `1`) and `A2A_OWNER_PID`.
+- **Per job**: `A2A_OWNER_PID`. (`A2A_LISTEN_BACKGROUND`, the opt-in of 0.2.x and 0.3.0, is an ignored variable since 0.3.1: decision Z39, a background session listens like an attended one.)
 - **Tests**: `A2A_TEST_*` and `A2A_TCK_*`.
 
 Any other `A2A_*` variable is **ignored**, whatever it holds. `bin/a2a-doctor` lists each one it finds and the config key it maps to. The old `~/.config/a2a-coord/settings` file is no longer read; the doctor names it and the key each of its lines maps to.
@@ -223,7 +223,6 @@ Class: `file only` keys are set in the file; an `env override` key can also be s
 | `A2A_COMPOSE_PROJECT` | bootstrap | `coordination` | Compose project name the host commands use. |
 | `A2A_STATE_DIR` | bootstrap | `${XDG_STATE_HOME:-~/.local/state}/a2a-coord` | Hooks: where markers and the logs live. |
 | `A2A_PROC_DIR` | bootstrap | `/proc` | Hooks: where the owner's /proc/<pid>/status is read (a test seam). |
-| `A2A_LISTEN_BACKGROUND` | per job | unset | Exactly 1 lets a background Claude job run the listener (claude --bg --settings '{"env":{...}}'). |
 | `A2A_OWNER_PID` | per job | unset | Pid whose death ends a listener; default CLAUDE_PID, else the parent pid. |
 | `A2A_LOG_LEVEL` | env override | key `server.log_level` | Wins over the file for one run. |
 | `A2A_ROUTE` | env override | key `client.a2a_route` | Wins over the file for one run. |

@@ -195,7 +195,7 @@ def test_every_hook_loads_config_json_before_it_reads_a_setting_and_no_script_re
     `A2A_*` names the scripts use are the bootstrap, per-job and library-internal ones: an old tunable
     (A2A_SERVER_URL, A2A_KEY_FILE, A2A_CARD, A2A_ROUND_S, ...) is read by no script."""
     allowed = {
-        "A2A_CONFIG_FILE", "A2A_STATE_DIR", "A2A_PROC_DIR", "A2A_LISTEN_BACKGROUND", "A2A_OWNER_PID",
+        "A2A_CONFIG_FILE", "A2A_STATE_DIR", "A2A_PROC_DIR", "A2A_OWNER_PID",
         "A2A_RESOLVED_KEYFILE", "A2A_AGY_KEY", "A2A_JQ_PROG", "A2A_CONFIG_PATH", "A2A_SCHEMA_PATH", "A2A_API_KEY",
     }  # fmt: skip
     for name in sorted(AGY_ONLY | CLAUDE_ONLY | {MCP_HELPER, AGY_LISTEN}):

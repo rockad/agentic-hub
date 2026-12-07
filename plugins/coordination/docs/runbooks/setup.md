@@ -272,12 +272,11 @@ bin/a2a-config set harnesses.antigravity.key_file /home/user/.config/a2a-coord/k
 
 - Set a card only when your card names differ from the host-name default of section 4. Set `key_file` only to move a key file away from the canonical path shown. A card or key path is a value in the file, not an environment variable: the old `A2A_CARD`, `A2A_AGY_CARD`, `A2A_KEY_FILE` and `A2A_AGY_KEY_FILE` are ignored, and `bin/a2a-doctor` lists any of them it finds with the key that replaces it.
 - **The old settings file is gone.** `~/.config/a2a-coord/settings` is no longer read (0.3.0, hard cut, no migration command). The doctor names a leftover one and the config key each of its lines maps to; delete it once `config.json` holds what you need.
-- `A2A_LISTEN_BACKGROUND=1` is a per-job environment variable only (exact value `1`), no longer a settings-file line, so it never reaches the `claude -p`, SDK, cron or CI runs of your user by accident ([`../specs/claude-hooks.md`](../specs/claude-hooks.md) section 4, "Background listener").
 
-Two opt-in wakes, both off by default and not needed for the first exchange:
+Two wakes, not needed for the first exchange (the agy one is opt-in; the Claude Code one needs nothing since 0.3.1):
 
 - **agy idle wake (Z23).** An agy session is woken while idle only when you ask it to arm the listener (skill `a2a-wake`, which runs `bin/a2a-agy-listen` as a background command of that session). `a2a_wake_off` switches it off ([`../specs/agy-hooks.md`](../specs/agy-hooks.md) section 11). Without it agy sees a pending task at its next model call, at session start and on `a2a_wait`.
-- **Background Claude sessions (Z24).** With `A2A_LISTEN_BACKGROUND=1` in the environment of that one `claude --bg` job, such a session registers and is woken like an attended one. The live check of the real listener in a background job is still open ([`s1-gate-live-checklist.md`](s1-gate-live-checklist.md) L8).
+- **Background Claude sessions (Z39).** A `claude --bg` job registers and is woken like an attended one, with nothing to set (it needs a numeric `CLAUDE_PID` in its environment). `A2A_LISTEN_BACKGROUND` is ignored. The live check of the real listener in a background job is still [unverified] ([`s1-gate-live-checklist.md`](s1-gate-live-checklist.md) L8).
 
 ## 12. Verify with `a2a-doctor`
 

@@ -497,6 +497,8 @@ def ignored_env(environ: Mapping[str, str], sch: Schema | None = None) -> list[t
             continue
         if name in old_to_key:
             out.append((name, f"ignored; set {old_to_key[name]} in config.json"))
+        elif name == "A2A_LISTEN_BACKGROUND":
+            out.append((name, "ignored; a background Claude session now listens without it (it needs a numeric CLAUDE_PID or A2A_OWNER_PID above 1)"))
         elif name == "A2A_SETTINGS_FILE":
             out.append((name, "ignored; the settings file is gone, use config.json"))
         else:

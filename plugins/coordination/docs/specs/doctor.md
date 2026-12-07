@@ -99,20 +99,13 @@ The config directory (`${XDG_CONFIG_HOME:-$HOME/.config}/a2a-coord`) with a mode
 **Leftover settings file.** `${XDG_CONFIG_HOME:-$HOME/.config}/a2a-coord/settings` is no longer read. When it exists (a symlink included) the doctor names the key each of its lines maps to (names only, never a value) and edits nothing:
 
 - `WARN leftover settings file <path>: the hooks no longer read it. Move its settings into config.json (A2A_SERVER_URL -> client.server_url; A2A_AGY_CARD -> harnesses.antigravity.card; ...), then delete it`
-- the pairs it knows: `A2A_SERVER_URL -> client.server_url`, `A2A_CARD -> harnesses.claude-code.card`, `A2A_AGY_CARD -> harnesses.antigravity.card`, `A2A_KEY_FILE -> harnesses.claude-code.key_file`, `A2A_AGY_KEY_FILE -> harnesses.antigravity.key_file`, `A2A_LISTEN_BACKGROUND -> now an environment variable per job only`
+- the pairs it knows: `A2A_SERVER_URL -> client.server_url`, `A2A_CARD -> harnesses.claude-code.card`, `A2A_AGY_CARD -> harnesses.antigravity.card`, `A2A_KEY_FILE -> harnesses.claude-code.key_file`, `A2A_AGY_KEY_FILE -> harnesses.antigravity.key_file`
 - `WARN leftover settings file <path>: the hooks no longer read it; it holds no setting that maps to config.json. Delete it` when no line maps to anything.
 
 **[unverified]** as tests: no test pins this section yet (the old settings-file tests of `tests/test_doctor.py` are replaced in a later step of WS-C). Run by hand on 2026-12-07 with a temporary `HOME`: each line above appeared as written for the matching case (missing, invalid, not JSON, unknown keys, mode 666, mode 644, jq hidden from PATH, ignored variables, leftover settings file with and without mapped lines). A file owned by another user (`not owned by you`) was not run (needs a second account); `test -O` is the same test the lib uses. **[unverified]** on a real macOS (BSD `stat -f %Lp` form, `-O` on another user's file).
 
-**Background listener line** (decision Z24, always one `INFO` line at the end of this section; never `WARN` or `FAIL`, because off is the default and a choice, not a fault). `A2A_LISTEN_BACKGROUND` is a per-job environment variable: there is no file source, so the doctor reads only the environment:
+**Background listener (decision Z39, 0.3.1).** `A2A_LISTEN_BACKGROUND` is an ignored variable: when it is set the doctor prints `WARN A2A_LISTEN_BACKGROUND is set in the environment: ignored; a background Claude session now listens without it (it needs a numeric CLAUDE_PID or A2A_OWNER_PID above 1)`, like any other retired variable, and when it is not set it prints nothing. The value is never echoed.
 
-| `A2A_LISTEN_BACKGROUND` (environment) | Line |
-| --- | --- |
-| unset or empty | `INFO A2A_LISTEN_BACKGROUND is not set: a background Claude session is not woken (the default). To let one run the listener, set A2A_LISTEN_BACKGROUND=1 in that job's environment (a per-job variable, not a config.json key), then restart it` |
-| exactly `1` | `INFO A2A_LISTEN_BACKGROUND=1: a background Claude session (CLAUDE_CODE_SESSION_ATTENDED=0) runs the listener and registers like an attended one, if its environment has a numeric CLAUDE_PID; it is set per job (claude --bg --settings '{"env":{"A2A_LISTEN_BACKGROUND":"1"}}'), there is no file source` |
-| anything else | `INFO A2A_LISTEN_BACKGROUND is set but is not exactly 1, so it is off: a background Claude session is not woken. Use the value 1 in the job's environment` (the value is not echoed) |
-
-Only the exact value `1` counts, as in `a2a-listen` and `a2a-register`. **[unverified]** as a test: the old tests of this line read the settings file too and are rewritten with the rest.
 
 ### 4.4 Per-harness key blocks (Z22; claude-code and antigravity)
 

@@ -21,8 +21,8 @@
 # default claude-code@<short hostname> [design], key file default
 # ~/.config/a2a-coord/keys/claude-code.key, falling back to ~/.config/a2a-coord/api-key). The only
 # environment variables read: A2A_CONFIG_FILE and A2A_STATE_DIR (default
-# ${XDG_STATE_HOME:-~/.local/state}/a2a-coord), and A2A_LISTEN_BACKGROUND (exactly 1 lifts the
-# unattended-session exit, see below). Any other A2A_* variable is ignored.
+# ${XDG_STATE_HOME:-~/.local/state}/a2a-coord). Any other A2A_* variable is ignored
+# (A2A_LISTEN_BACKGROUND too: decision Z39, a background session registers like an attended one).
 # The key is handed to curl on stdin (`curl -K -`), never in argv; A2A_API_KEY is never read, and
 # is unset so curl does not inherit it.
 
@@ -38,12 +38,9 @@ if [ -r "${0%/*}/a2a-lib.sh" ]; then . "${0%/*}/a2a-lib.sh"; fi
 mode=${1:-}
 case $mode in start|end) ;; *) exit 0 ;; esac
 
-# An unattended or background session is not registered through the hook (decision Z21 item 4): exit
-# before any state-directory or network access, for `start` and `end` alike. Decision Z24: not when
-# A2A_LISTEN_BACKGROUND is exactly 1 (a per-job environment variable): a background session that runs
-# the listener is registered and ended like an attended one, so it has a handle (the listener's
-# registration and its 410 rules need one) and its end post and marker work.
-if [ "${CLAUDE_CODE_SESSION_ATTENDED:-}" = "0" ] && [ "${A2A_LISTEN_BACKGROUND:-}" != "1" ]; then exit 0; fi
+# Decision Z39 (reverses Z21 item 4 and Z24): a background or unattended session (CLAUDE_CODE_SESSION_ATTENDED=0)
+# is registered and ended like an attended one, so it has a handle (the listener's registration and its
+# 410 rules need one) and its end post and marker work.
 
 STATE=${A2A_STATE_DIR:-${XDG_STATE_HOME:-${HOME:-/nonexistent}/.local/state}/a2a-coord}
 

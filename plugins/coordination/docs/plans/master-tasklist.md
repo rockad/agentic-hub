@@ -423,6 +423,10 @@ Tick a box when it is done and say so in the commit that changes it. Items marke
 
 ### 4.2 S1: now running
 
+**State on 2026-12-08 (plugin 0.3.1 in review; live stack still 0.2.13; `main` 0.3.0 not deployed) [reported by the PM, not re-checked for this entry].**
+
+- [ ] Drop the attended-session guard (decision Z39, user, `/clarify` round 2026-12-08, reverses Z21 item 4 and Z24 and supersedes the opt-in of Z28): branch `feat/coordination-drop-attended-guard`, plugin `0.3.1` (service behaviour is unchanged and no redeploy is needed; the server package only carries the version and the retired-variable text). A background Claude session registers and listens like an attended one; the owner-pid rule, the 7-day safety cap, `server.wake_budget_per_h`, `a2a_wake_off` and the hold of remote tasks stay. `A2A_LISTEN_BACKGROUND` is an ignored variable the doctor lists. Acceptance after merge, both **[unverified]**: one real 900 s background round, and the attended-to-background move test (`docs/runbooks/s1-gate-live-checklist.md` L8).
+
 **State on 2026-12-07 (live stack still 0.2.13; `main` is 0.3.0, NOT deployed) [reported by the PM, not re-checked for this entry].**
 
 - [x] PR #159 (WS-C, todo #42) merged as `92887d7` (plugin and server `0.3.0`). It is a **hard cut**: the hooks and the server need `~/.config/a2a-coord/config/config.json` and refuse to run without a valid one, there is no bridge from the `A2A_*` variables or the settings file ([`../specs/config.md`](../specs/config.md) section 7). The live stack and the installed plugins are still 0.2.13.

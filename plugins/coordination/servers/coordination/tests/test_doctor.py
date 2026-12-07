@@ -862,7 +862,6 @@ def test_a_leftover_settings_file_is_a_warning_with_the_mapped_keys_and_no_value
         "A2A_AGY_CARD=antigravity@box\n"
         "A2A_KEY_FILE=/SECRETVAL/claude\n"
         "A2A_AGY_KEY_FILE=/SECRETVAL/agy\n"
-        "A2A_LISTEN_BACKGROUND=1\n"
         "A2A_SERVER_URL=http://duplicate.example:1\n"
         "OTHER=1\n"
     )
@@ -877,7 +876,6 @@ def test_a_leftover_settings_file_is_a_warning_with_the_mapped_keys_and_no_value
         "A2A_AGY_CARD -> harnesses.antigravity.card",
         "A2A_KEY_FILE -> harnesses.claude-code.key_file",
         "A2A_AGY_KEY_FILE -> harnesses.antigravity.key_file",
-        "A2A_LISTEN_BACKGROUND -> now an environment variable per job only",
     )
     assert "SECRETVAL" not in res.out and "duplicate.example" not in res.out
     (line,) = [m for m in res.of("WARN") if "leftover settings file" in m]
@@ -925,40 +923,28 @@ def test_a_group_writable_script_is_a_warning_with_its_fix_and_the_clean_tree_is
     assert res.code == 0
 
 
-# ---- decision Z24: the opt-in background listener line -----------------------------------------
+# ---- decision Z39: A2A_LISTEN_BACKGROUND is an ignored variable ---------------------------------
 
 
-def test_the_background_listener_line_says_off_and_how_to_set_it_when_unset(world):
-    res = world.run("--no-network", A2A_LISTEN_BACKGROUND=None)
-    res.expect("INFO", "A2A_LISTEN_BACKGROUND is not set", "A2A_LISTEN_BACKGROUND=1", "per-job variable, not a config.json key")
-    res.expect_none("WARN", "A2A_LISTEN_BACKGROUND")
-    res.expect_none("FAIL", "A2A_LISTEN_BACKGROUND")
-
-
-def test_the_background_listener_line_says_on_for_the_value_1(world):
-    res = world.run("--no-network", A2A_LISTEN_BACKGROUND="1")
-    res.expect("INFO", "A2A_LISTEN_BACKGROUND=1:", "runs the listener", "there is no file source")
-    res.expect_none("INFO", "is not set")
-    res.expect_none("WARN", "A2A_LISTEN_BACKGROUND")  # a per-job variable, not an ignored one
-
-
-@pytest.mark.parametrize("value", ["0", "true", "yes", "11"])
-def test_the_background_listener_line_says_off_for_any_other_value_without_echoing_it(world, value):
+@pytest.mark.parametrize("value", ["1", "0", "true"])
+def test_a2a_listen_background_is_listed_as_ignored_without_echoing_the_value(world, value):
     res = world.run("--no-network", A2A_LISTEN_BACKGROUND=value)
-    res.expect("INFO", "A2A_LISTEN_BACKGROUND is set but is not exactly 1")
-    res.expect_none("INFO", "runs the listener")
+    res.expect("WARN", "A2A_LISTEN_BACKGROUND is set in the environment: ignored", "numeric CLAUDE_PID")
     bg_lines = [line for line in res.out.splitlines() if "A2A_LISTEN_BACKGROUND" in line]
-    assert bg_lines and not any(f"={value}" in line for line in bg_lines)
-    if value in ("true", "yes"):
-        assert not any(value in line for line in bg_lines), "the value must not appear anywhere in the line"
+    assert len(bg_lines) == 1 and not any(f"={value}" in line for line in bg_lines)
     assert res.count("FAIL") == 0
+
+
+def test_nothing_is_printed_about_the_background_listener_when_the_variable_is_unset(world):
+    res = world.run("--no-network", A2A_LISTEN_BACKGROUND=None)
+    assert "A2A_LISTEN_BACKGROUND" not in res.out
+    assert "background Claude session is not woken" not in res.out
 
 
 def test_a_listen_background_line_in_config_json_is_an_unknown_key_not_a_source(world):
     write_raw(world.config_file, '{"client": {"listen_background": 1}}')
     res = world.run("--no-network", url=None)
     res.expect("FAIL", "config.json is invalid:", "client.listen_background: unknown key")
-    res.expect("INFO", "A2A_LISTEN_BACKGROUND is not set")
 
 
 def test_the_mode_falls_back_to_the_bsd_stat_form(world):

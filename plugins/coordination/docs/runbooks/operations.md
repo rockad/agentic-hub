@@ -47,7 +47,7 @@ Not addressable:
 
 - A bare name or a handle without `~sid8`: refused.
 - A job id: `a2a_peers` shows `job` for a Claude Code background job, as a display label only; it is never an address, and several sessions can show the same one [verified by the tests of PR #139].
-- A session that never registered: a background session has no handle until it calls `a2a_hello(name=...)`, or until the hook registers it with `A2A_LISTEN_BACKGROUND=1`; a resumed session must call `a2a_hello` again (ledger B23).
+- A session that never registered: a background session has no handle until it calls `a2a_hello(name=...)`, or until the hook registers it (since 0.3.1 the hook registers a background session like any other, Z39); a resumed session must call `a2a_hello` again (ledger B23).
 
 **Which channel: the shortest path (user decision, 2026-12-06).** Two channels exist, and the rule is to use the shorter one that reaches the target:
 
@@ -356,7 +356,7 @@ The server pins `a2a-sdk` to an exact version in `servers/coordination/pyproject
 
 ## 16. Known limits
 
-- **Interactive CLI by default.** Claude Code is woken in an interactive terminal session. `claude -p`, IDE and desktop sessions are not woken [reported]. A background session (`claude --bg`) can opt in with `A2A_LISTEN_BACKGROUND=1` (decision Z24; [`setup.md`](setup.md) section 11): the guards, the owner-pid rule and the cost are in [`../specs/claude-hooks.md`](../specs/claude-hooks.md) section 4. The real listener in a background job has not been run live ([`s1-gate-live-checklist.md`](s1-gate-live-checklist.md) L8).
+- **Interactive CLI by default.** Claude Code is woken in an interactive terminal session. IDE and desktop sessions are not woken [reported]. Since 0.3.1 a background session (`claude --bg`) takes the same path with nothing to set (decision Z39, which reverses Z21 item 4 and Z24); it needs a numeric `CLAUDE_PID` or `A2A_OWNER_PID` above 1, else its listener logs one line and exits 0. The guards, the owner-pid rule and the cost are in [`../specs/claude-hooks.md`](../specs/claude-hooks.md) section 4. [unverified: a real 900 s background round and an attended-to-background move have not been run on 0.3.1 ([`s1-gate-live-checklist.md`](s1-gate-live-checklist.md) L8).]
 - **Deferred tools, and a resumed session must say hello.** In Claude Code the `a2a_*` tools are deferred: call ToolSearch once before the first `a2a_` call (B17). A resumed or background session must call `a2a_hello` once (with `name=` when it has no handle) before the other `a2a_` tools work (B23) [reported, field test 2026-11-28 and 2026-11-29].
 - **One driver per card.** With two live sessions of one card, a task addressed to the card (not to a handle) wakes only one of them, the newest parked listener (B24; [`../specs/server-api.md`](../specs/server-api.md) 5.2 and 7.4). Address a handle to reach a particular session, and keep one PM or driver session per card [reported, field test; by the spec for the routing rule].
 - **The Esc gap.** `Stop` does not fire when Esc interrupts a turn, so a session whose turn was interrupted has no wake listener until its next turn ends or the next prompt. The plugin re-arms the listener from a `UserPromptSubmit` hook; whether Claude Code honours `asyncRewake` on that hook is **[unverified]** (a live check, L3 in [`../specs/claude-hooks.md`](../specs/claude-hooks.md) section 9). Tasks stay queued on the server in the meantime.

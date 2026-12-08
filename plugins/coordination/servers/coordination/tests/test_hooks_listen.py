@@ -128,6 +128,17 @@ def test_200_with_pending_and_sent_answered_headers_prints_combined_line(listen,
     assert r.stderr == "[a2a] 1 pending and 2 answers to your sent tasks. Call a2a_inbox, then a2a_inbox with sent=true and a2a_get.\n"
 
 
+@pytest.mark.parametrize("bad", ["abc", "-1", "12abc", "007"])
+def test_200_with_malformed_x_coord_pending_header_falls_back_safely(listen, stub, hook_env, bad):
+    stub.script(
+        "/wake/listen",
+        listen_reply(200, "2", **{"Content-Type": "text/plain", "X-Coord-Pending": bad, "X-Coord-Sent-Answered": "1"}),
+    )
+    r = run_script(listen, stdin=stop_input(), env=hook_env(stub.url))
+    assert r.returncode == 2 and r.stdout == ""
+    assert r.stderr == "[a2a] 1 answers to your sent tasks. Call a2a_inbox with sent=true, then a2a_get.\n"
+
+
 @pytest.mark.parametrize("body", ["1", "42\n", "9999", "7\r\n"])
 def test_200_with_one_integer_of_one_to_four_digits_wakes(listen, stub, hook_env, body):
     stub.script("/wake/listen", listen_reply(200, body))

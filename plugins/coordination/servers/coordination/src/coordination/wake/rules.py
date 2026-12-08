@@ -73,6 +73,23 @@ def anti_loop_blocked(
     return all(older.at + hold > newer.at for newer, older in zip(run, run[1:], strict=False))
 
 
+def reoffer_cap_reached(
+    newest_first: Sequence[WakeRow],
+    key: str,
+    reoffer_max: int,
+    changed_at: datetime | None = None,
+) -> bool:
+    """True when a sent-answer set `key` has already been woken and confirmed at least
+    `max(reoffer_max, 1)` times since `changed_at`, bounding sent-answer re-offers."""
+    cap = max(reoffer_max, 1)
+    confirmed = sum(
+        1
+        for r in newest_first
+        if r.set_hash == key and r.confirmed_at is not None and (changed_at is None or r.at >= changed_at)
+    )
+    return confirmed >= cap
+
+
 def reoffer_hold_remaining(
     newest_first: Sequence[WakeRow],
     key: str,

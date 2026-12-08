@@ -53,6 +53,7 @@ from coordination.wake.rules import (
     ParkLimiter,
     anti_loop_blocked,
     fingerprint,
+    reoffer_cap_reached,
     reoffer_hold_remaining,
 )
 from coordination.wake.store import BUDGET_WINDOW, WakeStore
@@ -184,8 +185,9 @@ class WakeService:
             self._exhausted.discard(handle)
             key = fingerprint(wake_set)
             streak = self._config.wake_antiloop_streak
+            latest = await self._store.latest(handle, max(streak, self._config.reoffer_max + streak, 20))
             if anti_loop_blocked(
-                await self._store.latest(handle, streak),
+                latest,
                 key,
                 now,
                 streak=streak,
@@ -198,6 +200,10 @@ class WakeService:
                     log.warning("wakes stopped for an unconfirmed pending set")  # no handle in the log, as in identity
                 return None
             self._stopped.discard((handle, key))
+            if snapshot.pending == 0 and snapshot.sent_answered > 0 and reoffer_cap_reached(
+                latest, key, self._config.reoffer_max, snapshot.changed_at
+            ):
+                return None
             window = min(timedelta(seconds=self._config.reoffer_after_s), BUDGET_WINDOW)
             held = reoffer_hold_remaining(rows, key, now, window, snapshot.changed_at)
             if held is not None:

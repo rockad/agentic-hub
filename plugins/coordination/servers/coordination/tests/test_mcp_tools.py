@@ -131,6 +131,17 @@ def test_hello_name_mode_registers_a_session_with_a_server_built_handle(env):
     assert c.call(env.keys.claude, "a2a_inbox").is_error is False
 
 
+def test_hello_name_after_handle_bind_returns_bound_handle_without_creating_second_session(env):
+    """Z40: if SessionStart registered a handle and a2a_hello(handle=...) bound it, a later
+    a2a_hello(name=...) in the same Mcp-Session-Id must not create a second session."""
+    c = bound(env, H_CLAUDE)
+    before_rows = len(env.session_rows())
+    again = c.call(env.keys.claude, "a2a_hello", {"name": "pm"})
+    assert again.is_error is False
+    assert again.data["handle"] == H_CLAUDE
+    assert len(env.session_rows()) == before_rows
+
+
 def test_hello_name_that_reduces_to_nothing_falls_back_to_the_session_id(env):
     c = env.client()
     c.initialize(env.keys.claude)
@@ -809,7 +820,12 @@ def test_peers_lists_handle_names_and_liveness_only(env):
     env.add_session(H_AGY)
     env.add_session(f"{CARD_CLAUDE}/gone~aaaaaaa9", ended=True)
     result = c.call(env.keys.claude, "a2a_peers")
-    assert result.data["self"] == {"handle": H_CLAUDE, "card": CARD_CLAUDE}
+    assert result.data["self"] == {
+        "handle": H_CLAUDE,
+        "card": CARD_CLAUDE,
+        "liveness": "active",
+        "listener_parked": False,
+    }
     cards = {card["card"]: card for card in result.data["cards"]}
     assert set(cards) == {CARD_CLAUDE, CARD_AGY, "claude-code@mac"}
     assert cards[CARD_AGY]["harness"] == "antigravity" and cards[CARD_AGY]["machine"] == "box"

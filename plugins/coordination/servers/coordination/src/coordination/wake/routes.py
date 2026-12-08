@@ -73,7 +73,9 @@ def response_for(release: Release) -> Response:
     if release.retry_after is not None:
         headers["Retry-After"] = str(release.retry_after)
     if release.status == 200:
-        response = Response(release.body, status_code=200, media_type="text/plain")
+        headers["X-Coord-Pending"] = str(release.inbox_pending)
+        headers["X-Coord-Sent-Answered"] = str(release.sent_answered)
+        response = Response(release.body, status_code=200, media_type="text/plain", headers=headers)
         response.headers["Cache-Control"] = "no-store"
         return response
     if release == GONE:

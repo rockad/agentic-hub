@@ -28,6 +28,8 @@ class Release:
     reason: str | None = None
     retry_after: int | None = None
     body: str = ""
+    inbox_pending: int = 0
+    sent_answered: int = 0
 
     def __post_init__(self) -> None:
         if self.status == 200:
@@ -55,7 +57,12 @@ def shutdown(retry_after_s: int | None = None) -> Release:
     return Release(503, retry_after=tunables.get().wake_shutdown_retry_after_s if retry_after_s is None else retry_after_s)
 
 
-def woken(count: int) -> Release:
+def woken(count: int, *, inbox_pending: int = 0, sent_answered: int = 0) -> Release:
     """200 with the pending count as the whole body, clamped to 1..9999 (spec 7.1)."""
     n = min(max(int(count), 1), MAX_COUNT)
-    return Release(200, body=str(n))
+    return Release(
+        200,
+        body=str(n),
+        inbox_pending=min(max(int(inbox_pending), 0), MAX_COUNT),
+        sent_answered=min(max(int(sent_answered), 0), MAX_COUNT),
+    )

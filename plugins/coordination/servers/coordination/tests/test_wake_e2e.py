@@ -438,3 +438,50 @@ def test_sigterm_answers_a_parked_listener_503_with_the_configured_retry_after_a
             proc.kill()
             proc.wait(timeout=10)
         run(env.engine.dispose())
+
+
+def test_sent_answer_wakes_parked_sender_end_to_end_on_real_server(served):
+    """Z41 NO-MOCK E2E: two sessions on the real server; A sends to B, A parks /wake/listen,
+    B responds completed, and A's parked listener returns 200 promptly with X-Coord-Sent-Answered: 1."""
+    insert_sessions(served.env, 2)
+    sender_handle = handle_of(0)
+    sender_hsid = hsid_of(0)
+    receiver_handle = handle_of(1)
+    service = served.app.state.service
+    sender = local_caller(CARD_CLAUDE, sender_handle, key_id=served.env.keys.ids["claude"])
+    receiver = local_caller(CARD_CLAUDE, receiver_handle, key_id=served.env.keys.ids["claude"])
+    key = served.env.keys.claude
+
+    async def scenario() -> None:
+        task = await asyncio.wrap_future(
+            asyncio.run_coroutine_threadsafe(
+                service.send_message(sender, CARD_CLAUDE, message("run check"), metadata={"coord": {"to": receiver_handle}}),
+                served.loop,
+            )
+        )
+        async with httpx.AsyncClient(base_url=served.url, timeout=30) as http:
+            listener = asyncio.ensure_future(
+                http.post(
+                    "/wake/listen",
+                    headers={**bearer(key), "X-Coord-Session": sender_hsid, "X-Coord-Wait": "30"},
+                )
+            )
+            deadline = time.monotonic() + 5
+            while not served.app.state.wake.table.is_listening(sender_handle):
+                assert time.monotonic() < deadline
+                await asyncio.sleep(0.02)
+            t0 = time.monotonic()
+            await asyncio.wrap_future(
+                asyncio.run_coroutine_threadsafe(
+                    service.respond(receiver, task.id, "completed", text="done"),
+                    served.loop,
+                )
+            )
+            r = await asyncio.wait_for(listener, 5)
+            took = time.monotonic() - t0
+            assert r.status_code == 200 and r.text == "1"
+            assert r.headers.get("x-coord-pending") == "0"
+            assert r.headers.get("x-coord-sent-answered") == "1"
+            assert took < 3, f"wake took {took:.2f}s"
+
+    asyncio.run(scenario())

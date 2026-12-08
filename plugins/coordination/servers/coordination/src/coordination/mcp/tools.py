@@ -760,8 +760,10 @@ class McpTools:
                 raise ToolError("invalid_params", "include_followups does not apply with sent")
             if cursor_token is not None:
                 raise ToolError("invalid_params", "cursor does not apply with sent")
-            # B16 / WS2 of Z25: the tasks this session sent. Read only and no `_confirmed`: it is not
-            # the inbox, so it must not confirm a wake for tasks that were never listed (B4).
+            # B16 / WS2 of Z25: the tasks this session sent. Confirm only when no incoming inbox
+            # tasks are waiting (so sent=true never confirms unread inbox tasks, B4).
+            if await self._service.pending_count(handle) == 0:
+                await self._confirmed(handle)
             return ok(self._sent_frame(await self._service.sent_tasks(caller, limit=args.get("limit", 10))))
         if cursor_token is not None:
             return ok(await self._inbox_next_page("a2a_inbox", handle, caller, cursor_token))
@@ -862,6 +864,7 @@ class McpTools:
             task = await self._read_again(caller, task_id, length)
             return ok(self._page("a2a_get", handle, [self._dict(task, artifacts=True)], state, cursor=cursor))
         task = await self._service.get_task(caller, task_id, history_length=length, mark_seen=True)
+        await self._confirmed(handle)
         return ok(self._page("a2a_get", handle, [self._dict(task, artifacts=True)], state))
 
     async def _read_again(self, caller: Caller, task_id: str, history_length: int | None = None) -> pb.Task:

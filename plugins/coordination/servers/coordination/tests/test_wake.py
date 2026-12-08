@@ -1140,3 +1140,45 @@ def test_a_new_task_wakes_the_parked_listener_by_notification_not_by_the_periodi
             assert (await wk.settle(listener, 5)).status_code == 200
 
     run_wake(wk, scenario)
+
+
+def test_responding_to_sent_task_wakes_sender_and_prevents_ping_pong(wk):
+    """Z41: Session A sends to Session B; B responds completed; A's parked listener wakes 200 with
+    X-Coord-Sent-Answered; A reads with a2a_get (confirming and clearing); neither A nor B wakes again."""
+
+    async def scenario(wk):
+        await two_sessions(wk)
+        async with wk.client() as http:
+            sender = wk.mcp(http, wk.keys.claude)
+            await sender.call("a2a_hello", {"handle": H_CLAUDE})
+            receiver = wk.mcp(http, wk.keys.claude_other)
+            await receiver.call("a2a_hello", {"handle": H_CLAUDE2})
+
+            sent = await sender.call("a2a_send", {"to": H_CLAUDE2, "text": "please run check"})
+            task_id = sent["structuredContent"]["task_id"]
+            await receiver.call("a2a_inbox", {})
+
+            # Sender parks while receiver works
+            listener_a = wk.listen(http, wk.keys.claude, HS_CLAUDE, wait=5)
+            await wk.parked_and_checked(H_CLAUDE)
+
+            await receiver.call("a2a_respond", {"task_id": task_id, "state": "completed", "text": "all green"})
+            woke = await wk.settle(listener_a, 5)
+            assert woke.status_code == 200 and woke.text == "1"
+            assert woke.headers.get("x-coord-pending") == "0"
+            assert woke.headers.get("x-coord-sent-answered") == "1"
+
+            # Receiver parks; sender reads via a2a_get -> confirms & clears, no wake to receiver or sender
+            listener_b = wk.listen(http, wk.keys.claude_other, HS_CLAUDE2, wait=1)
+            await wk.parked_and_checked(H_CLAUDE2)
+            got = await sender.call("a2a_get", {"task_id": task_id})
+            assert got["structuredContent"]["tasks"][0]["state"] == "TASK_STATE_COMPLETED"
+            (row,) = await wk.wake_rows(H_CLAUDE)
+            assert row.confirmed_at is not None
+
+            listener_a2 = wk.listen(http, wk.keys.claude, HS_CLAUDE, wait=1)
+            await wk.parked_and_checked(H_CLAUDE)
+            assert (await wk.settle(listener_a2, 3)).status_code == 408
+            assert (await wk.settle(listener_b, 3)).status_code == 408
+
+    run_wake(wk, scenario)

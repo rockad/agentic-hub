@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "coordination"
-version = "0.3.2"
+version = "0.3.3"
 description = "A2A 1.0.1 coordination server for side-by-side coding-agent sessions"
 readme = "README.md"
 requires-python = ">=3.14"  # dev box and image both 3.14

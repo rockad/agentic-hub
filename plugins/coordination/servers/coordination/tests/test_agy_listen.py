@@ -110,6 +110,24 @@ def test_200_with_one_integer_of_one_to_four_digits_wakes(listen, stub, hook_env
     assert r.stdout == wake_text(int(body))
 
 
+def test_200_with_sent_answered_header_prints_sent_answer_line(listen, stub, hook_env):
+    stub.script(
+        "/wake/listen",
+        listen_reply(200, "2", **{"Content-Type": "text/plain", "X-Coord-Pending": "0", "X-Coord-Sent-Answered": "2"}),
+    )
+    r = quiet(run_script(listen, [CONV], env=env_for(hook_env, stub.url)))
+    assert r.stdout == "[a2a] 2 answers to your sent tasks. Call a2a_inbox with sent=true, then a2a_get. Then re-arm the listener.\n"
+
+
+def test_200_with_pending_and_sent_answered_headers_prints_combined_line(listen, stub, hook_env):
+    stub.script(
+        "/wake/listen",
+        listen_reply(200, "3", **{"Content-Type": "text/plain", "X-Coord-Pending": "1", "X-Coord-Sent-Answered": "2"}),
+    )
+    r = quiet(run_script(listen, [CONV], env=env_for(hook_env, stub.url)))
+    assert r.stdout == "[a2a] 1 pending and 2 answers to your sent tasks. Call a2a_inbox, then a2a_inbox with sent=true and a2a_get. Then re-arm the listener.\n"
+
+
 @pytest.mark.parametrize(
     "body",
     ["", "0 pending", "12345", "-1", "abc", "1\n2", "1 2", " 3", "3.5", "[a2a] 2 pending", "٣", "<x>", "0", "007"],

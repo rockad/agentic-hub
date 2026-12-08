@@ -539,39 +539,14 @@ class CoordinationService:
     # Reads
     # ======================================================================================
 
-    async def get_task_marking_seen(
-        self, caller: Caller, task_id: str, *, history_length: int | None = None
-    ) -> tuple[pb.Task, bool]:
-        """Like `get_task(..., mark_seen=True)`, also returning whether the task was a sent task of
-        `caller.handle` with an unseen answer (so `a2a_get` confirms a wake only for those)."""
-        stored = await self._store.get(task_id, caller.viewer)
-        if stored is None:
-            raise TaskNotFound(task_id)
-        index = await self._store.get_index(task_id)
-        await self._require_peer_card_grant(caller, index.to_card if index is not None else None)
-        view = await self._view(stored.task, index)
-        ver = version_number(stored.version)
-        cur_state = logical_state(stored.task)
-        was_unseen_sent = (
-            index is not None
-            and index.hold is None
-            and caller.local
-            and caller.handle is not None
-            and _sent_by(stored.task, caller.handle)
-            and index.from_principal == caller.principal
-            and (cur_state in TERMINAL or cur_state is State.INPUT_REQUIRED)
-            and ver is not None
-            and (index.sender_seen_version is None or index.sender_seen_version < ver)
-        )
-        await self._mark_seen(caller, stored.task, index, ver)
-        if history_length is not None and history_length >= 0 and len(view.history) > history_length:
-            kept = list(view.history)[len(view.history) - history_length :] if history_length else []
-            del view.history[:]
-            view.history.extend(kept)
-        return view, was_unseen_sent
-
     async def get_task(
-        self, caller: Caller, task_id: str, *, history_length: int | None = None, mark_seen: bool = False
+        self,
+        caller: Caller,
+        task_id: str,
+        *,
+        history_length: int | None = None,
+        mark_seen: bool = False,
+        _unseen_sent: list[bool] | None = None,
     ) -> pb.Task:
         """`GetTask` / `a2a_get`. A task the caller may not see is `TaskNotFound`, never a hint.
         A remote-peer caller whose card grant for the task's card was removed gets `CardNotAllowed`.
@@ -580,15 +555,29 @@ class CoordinationService:
         the task has read it at the version just read, which clears it from the sender's "has an
         answer" count. It does nothing for a reader that is not the sender session, so a sibling
         session of the same card reading the task leaves the sender's count alone."""
-        if mark_seen:
-            view, _ = await self.get_task_marking_seen(caller, task_id, history_length=history_length)
-            return view
         stored = await self._store.get(task_id, caller.viewer)
         if stored is None:
             raise TaskNotFound(task_id)
         index = await self._store.get_index(task_id)
         await self._require_peer_card_grant(caller, index.to_card if index is not None else None)
         view = await self._view(stored.task, index)
+        if mark_seen:
+            ver = version_number(stored.version)
+            cur_state = logical_state(stored.task)
+            if (
+                _unseen_sent is not None
+                and index is not None
+                and index.hold is None
+                and caller.local
+                and caller.handle is not None
+                and _sent_by(stored.task, caller.handle)
+                and index.from_principal == caller.principal
+                and (cur_state in TERMINAL or cur_state is State.INPUT_REQUIRED)
+                and ver is not None
+                and (index.sender_seen_version is None or index.sender_seen_version < ver)
+            ):
+                _unseen_sent.append(True)
+            await self._mark_seen(caller, stored.task, index, ver)
         if history_length is not None and history_length >= 0 and len(view.history) > history_length:
             kept = list(view.history)[len(view.history) - history_length :] if history_length else []
             del view.history[:]

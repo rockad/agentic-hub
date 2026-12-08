@@ -96,7 +96,7 @@ An idle stack with nothing in it prints the same lines with zero counts and with
 | `wake budgets` | Wakes per handle in the last hour against the limit (`server.wake_budget_per_h`, 20 by default; see section 2 to change it) | A handle near its limit: something is looping |
 | `stale offers` | Submitted tasks offered `server.reoffer_max` times (5 by default) and still unconfirmed, with up to 20 ids | Tasks nobody picks up; the recipient session may be gone |
 | `schema` | The database schema version of this code and the SDK's migration revision | After an upgrade, to see what the database is at |
-| `backup` | Age in hours of the last good dump; `null` is unknown (no good dump yet), not fresh | See section 6: `null` after the first dump, or a value above 36 with a nightly loop running, means backups are not working. With no nightly loop (decision Z29) the number only grows until you take a dump |
+| `backup` | Age in hours of the last good dump (`[STALE]` appended when `dump_age_h > server.stale_dump_after_h`, 36 h by default); `null` is unknown (no good dump yet), not fresh | See section 6: `null` after the first dump, or a value above 36 (`[STALE]`) with a nightly loop running, means backups are not working. With no nightly loop (decision Z29) the number only grows until you take a dump |
 
 `status` does not flag a stale dump by itself: read the number. The 36-hour stale rule is applied by the server's `POST /status` (a `warning` log line "database dump is stale") for the later status client, and by `expose check`, whose `backup_dump_fresh` line is a FAIL above 36 hours and for `null` [verified 2026-11-29: `PASS (dump_age_h: 4.82)` on the running stack].
 

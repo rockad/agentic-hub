@@ -117,7 +117,7 @@ The key file of a harness is, in this order: the override (`harnesses.<harness>.
 | --- | --- |
 | `keys` directory exists and is not a directory | `FAIL` |
 | `keys` directory mode wider than 0700 | `WARN` "chmod 700" |
-| no canonical file and no fallback | `FAIL`, with how to create it: you create it, the doctor never does; `mkdir -p -m 700 ~/.config/a2a-coord/keys`, then a mode-0600 file whose first line is the API key issued by the server's admin tool |
+| no canonical file and no fallback | `FAIL`, with how to create it: you create it, the doctor never does; `mkdir -p -m 700 ~/.config/a2a-coord/keys`, then a mode-0600 file whose first line is the API key issued by the server's admin tool (or point `harnesses.<harness>.key_file` in `config.json` at another file) |
 | no canonical file, fallback in use | `WARN` naming the fallback and printing the migration commands of [`harness-keys.md`](harness-keys.md) section 9; the fallback file gets the same mode and shape checks (`FAIL` for a non-regular or unreadable file) |
 | a directory, not a regular file, missing (override) or not readable | `FAIL` |
 | mode with any group or other bit (S3-SEC d1) | `FAIL` "lets group or other access it" |

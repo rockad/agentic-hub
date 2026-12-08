@@ -362,7 +362,8 @@ The CLI command `a2a-coord expose check` runs read-only against the admin socket
   - fuzz report green
   - honest card
   - extension URI fixed
-- A proposal, not adopted: the agy draft of 2026-11-10 checked a fuzz-report file path with a 30-day freshness rule and a card-honesty query against `GET /.well-known/agent-card.json`. These are not adopted; the three manual items above stay manual.
+  - Cloudflare route (`cloudflare_tunnel_route`)
+- A proposal, not adopted: the agy draft of 2026-11-10 checked a fuzz-report file path with a 30-day freshness rule and a card-honesty query against `GET /.well-known/agent-card.json`. These are not adopted; the four manual items above stay manual.
 
 ## 2. Endpoint map [D5]
 
@@ -664,7 +665,7 @@ Admin access [D15]:
 - **There is no admin HTTP endpoint and no admin API-key scope.** No route under any prefix, no `/admin`, no scope that grants admin rights, at any stage. The three scopes in 8.1 are the only ones.
 - The credential is the ability to run a command inside the container, which already implies control of the host's Docker. Docker access on the host is the credential [D15].
 - `review` requires a TTY. `-it` is therefore part of the command; without a TTY the command refuses (8.3). `key create` and `key rotate` need one as well, so a secret is printed only to a terminal.
-- The admin socket serves: API key create, list, rotate and revoke; review list, show, release and deny; `status` (sessions, parked listeners, pending counts, wake budgets, stale offers, schema version); `card check`; and, for the go-live migration, `admin-apply`.
+- The admin socket serves: API key create, list, rotate and revoke; review list, show, release and deny; `status` (sessions, parked listeners, pending counts, wake budgets, stale offers, schema version); and `card check` (`admin-apply` is not built/served on the admin socket).
 - Host-side parts: `a2a-coord install` (dropped, 11.0) and the channel-migration steps that read `~/.agents` and write backups (master-plan.md sections 9.7 and 9.13) run on the host, because they touch host files. They reach the server, when they need its state, through the same `docker compose exec` route, with the bundle on stdin. Nothing here opens a network path.
 
 ## 4. MCP tool catalogue
@@ -682,6 +683,7 @@ All tools are served at `/mcp`. Identity is the handle bound by `a2a_hello`. Too
 | `a2a_send` | write | yes | `server.allow_writes` true |
 | `a2a_respond` | write | yes | `server.allow_writes` true |
 | `a2a_cancel` | write | yes | `server.allow_writes` true |
+| `a2a_wake_off` | wake | yes | always on (Z23) |
 
 Class notes [design]:
 
@@ -1242,7 +1244,7 @@ When there is nothing to announce it returns `{}` with status 200. The string is
   - a parked listener looks again every 20 s for work no notification announced (a re-offer that came due, a queued card task), checks the session is still live (`410 ended` if not) and refreshes `last_seen_at`;
   - header, query and hook-body errors the 7.1 table does not list are `400` `application/problem+json`; a mismatched `X-Coord-Handle` is `403`; a key never reaches another card's session (it looks `410 unregistered`);
   - `429` is a park limiter, 30 parks per 60 s per handle (the spec names no number);
-  - the anti-loop state is in memory (the budget in the database is the hard bound);
+  - the anti-loop state is stored in Postgres (`wakes.set_hash`, [`wake.md`](wake.md); the budget in the database is the hard bound);
   - `GET /wake/pending` takes `announce=0|1`; a zero count observed with `announce=1` clears the dedupe memory; the `POST` hook form answers `{}` for an unknown or ended session;
   - the 200 body is the pending count clamped to 1 to 9999 (the same number `a2a_hello` and `/wake/pending` show).
   - BP7: the `410 unregistered` 15 s retry stays in the client (SP2 C7: the `SessionStart` hooks run in parallel); the server answers it at once.

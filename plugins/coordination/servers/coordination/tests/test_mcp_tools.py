@@ -142,6 +142,16 @@ def test_hello_name_after_handle_bind_returns_bound_handle_without_creating_seco
     assert len(env.session_rows()) == before_rows
 
 
+def test_hello_name_after_bound_session_ended_registers_fresh_session(env):
+    """If the bound session has ended, a2a_hello(name=...) registers a fresh session."""
+    c = bound(env, H_CLAUDE)
+    env.end_session(H_CLAUDE)
+    fresh = c.call(env.keys.claude, "a2a_hello", {"name": "fresh"})
+    assert fresh.is_error is False
+    assert fresh.data["handle"] != H_CLAUDE
+    assert fresh.data["handle"].startswith(f"{CARD_CLAUDE}/fresh~")
+
+
 def test_hello_name_that_reduces_to_nothing_falls_back_to_the_session_id(env):
     c = env.client()
     c.initialize(env.keys.claude)
@@ -834,6 +844,51 @@ def test_peers_lists_handle_names_and_liveness_only(env):
     assert cards[CARD_AGY]["sessions"][0]["liveness"] == "active"
     env.clock.advance(minutes=20)
     assert c.call(env.keys.claude, "a2a_peers").data["cards"][0]["sessions"][0]["liveness"] == "registered"
+
+
+def test_peers_self_reports_listening_when_parked_and_fallback_when_not_in_live_sessions(env, monkeypatch):
+    """Z40: self.liveness and self.listener_parked reflect a parked listener, and the
+    self_session is None fallback preserves liveness/listener_parked."""
+    class _StubListeners:
+        def __init__(self) -> None:
+            self.parked: set[str] = {H_CLAUDE}
+
+        def is_listening(self, handle: str) -> bool:
+            return handle in self.parked
+
+        def count(self) -> int:
+            return len(self.parked)
+
+    listeners = _StubListeners()
+    env.add_session(H_CLAUDE)
+    c = env.client(env.app(listeners=listeners))
+    c.initialize(env.keys.claude)
+    assert c.call(env.keys.claude, "a2a_hello", {"handle": H_CLAUDE}).is_error is False
+
+    parked = c.call(env.keys.claude, "a2a_peers")
+    assert parked.data["self"] == {
+        "handle": H_CLAUDE,
+        "card": CARD_CLAUDE,
+        "liveness": "listening",
+        "listener_parked": True,
+    }
+
+    from coordination.identity.registry import SessionRegistry
+
+    orig_live = SessionRegistry.live_sessions
+
+    async def live_without_self(self_reg):
+        return [s for s in await orig_live(self_reg) if s.handle != H_CLAUDE]
+
+    monkeypatch.setattr(SessionRegistry, "live_sessions", live_without_self)
+    fallback_parked = c.call(env.keys.claude, "a2a_peers")
+    assert fallback_parked.data["self"]["liveness"] == "listening"
+    assert fallback_parked.data["self"]["listener_parked"] is True
+
+    listeners.parked.clear()
+    fallback_active = c.call(env.keys.claude, "a2a_peers")
+    assert fallback_active.data["self"]["liveness"] == "active"
+    assert fallback_active.data["self"]["listener_parked"] is False
 
 
 def test_peers_shows_the_background_job_id_for_display_and_null_for_a_session_without_one(env):

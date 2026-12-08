@@ -750,7 +750,7 @@ Behaviour:
 - `handle` mode: the handle must exist and belong to the API key's card. Binds the `Mcp-Session-Id` to it. An ended handle is revived first, as a resumed registration would be (3.5, decided Z17). If another live `Mcp-Session-Id` of the same card is bound to the handle, this call takes it and that binding is dropped (rebind, 3.5, decided Z17).
 - `name` mode: registers a session (same rules as `POST /sessions`, `harness_session_id` taken from `Mcp-Session-Id`, so `<sid8>` comes from that id [design]; the supplied `name` is a hint that goes through the same derivation, and the returned handle is `<card-id>/<name>~<sid8>`) and binds. If this `Mcp-Session-Id` is already bound to a handle (for example via an earlier `a2a_hello(handle=...)` from `SessionStart`), `a2a_hello(name=...)` returns the already-bound handle without creating a second session (Z40, 0.3.2). This is the path for agy when the hooks failed or SP3 removed them, and for any harness without a registration hook.
 - Errors: `unknown_handle`, `wrong_card`. (`session_ended` is still the answer of the other tools for a bound session that has ended; `a2a_hello(handle)` is how it comes back.)
-- Idempotent. Calling again rebinds.
+- Idempotent. Calling again with `handle` rebinds; calling with `name` on an already-bound live session returns the bound handle without creating a second session (if the bound session has ended, `name` registers a fresh session).
 
 ### 4.3 `a2a_inbox` (read)
 

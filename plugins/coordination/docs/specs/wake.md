@@ -108,7 +108,7 @@ uvicorn runs the lifespan shutdown only after every open request has finished, a
 | `status` shows parked listeners | admin.md section 7 | `build_admin(..., listener_count=table.count)`; `listeners.parked` is a number, no longer `null` [verified over the socket]. The `budgets` part was already real and now has rows |
 | session end closes a parked listener with `410` | identity.md section 6 | `identity.end_hooks.register("wake", table.close_session)` [verified through `POST /sessions/end`, which answers `listeners_closed: 1`] |
 | replace MCP's `NoListeners` stand-in | mcp.md section 8 | `build_server_app` passes the table to the task service, the identity service, `build_endpoint` and `build_a2a`. `NoListeners` stays as the default for a caller that builds those parts alone (tests) [verified: `GET /sessions` and `a2a_peers` show `listening`, `a2a_send` says `recipient_listening: true`] |
-| the wake confirmation | mcp.md section 6 ("Not done") | `build_endpoint(..., confirm=wake.confirm)` |
+| the wake confirmation | mcp.md section 8 ("Not built here (handed on)") | `build_endpoint(..., confirm=wake.confirm)` |
 | a change notifier | mcp.md and service-layer.md | the task service already calls `Notifier.notify_pending` after every new or re-offered task, a follow-up, a release and a requeue; `WakeService` is that notifier. `a2a_wait` still polls once a second (its own loop is unchanged) |
 
 Two small changes to S1-STATE's code, both in `service/service.py` and both [design]:

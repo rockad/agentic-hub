@@ -70,7 +70,7 @@ Example (a sweep that just ended well):
   "run_id": "h2s1-20261104T141207Z-3f9a",
   "run_scope": "h2s1-20261104T141207Z-3f9a-s0",
   "state": "TASK_STATE_COMPLETED",
-  "report_path": "~/.local/state/cognitive-engine/harness2-stage1/h2s1-20261104T141207Z-3f9a/report.json",
+  "report_path": "/home/user/.local/state/cognitive-engine/harness2-stage1/h2s1-20261104T141207Z-3f9a/report.json",
   "ts": "2026-11-04T14:31:55Z"
 }
 ```
@@ -91,7 +91,7 @@ curl -sS -m 3 -X POST http://127.0.0.1:8120/status \
 The response carries an acknowledgement and one numeric operational field, `dump_age_h` (hours since the last good database dump, [server-api.md](https://github.com/rockad/agentic-hub/blob/main/plugins/coordination/docs/specs/server-api.md) 3.6, round-2 decision R5, 2026-11-09). A status client may display it and a stale flag (older than 36 h). Before the first successful dump the field is `null` (round-3 decision R12, 2026-11-09, default applied by the assistant; the user may veto), so a client must accept `null` and show it as "no dump yet"; a mis-set `backup` compose profile (R14) shows up as a stale value, or as `null` if no dump has ever succeeded. Nothing else: no pending messages, no instructions, no text a model could mistake for a command.
 
 ```json
-{ "ok": true, "run_id": "h2s1-20261104T141207Z-3f9a", "applied": true }
+{ "ok": true, "run_id": "h2s1-20261104T141207Z-3f9a", "applied": true, "dump_age_h": 2.4 }
 ```
 
 - **200**: accepted. `applied` is `false` for a duplicate, an out-of-order older update, or a post after a terminal state (section 7). Still 200, so the sender never needs to treat it as an error.

@@ -87,7 +87,7 @@ Request, strict (an unknown field is `400`; names are listed in the error, value
 
 ## 5. `GET /sessions`
 
-- `GET /sessions[?handle=][&card=][&include_ended=0|1][&limit=1..200]` returns `{"sessions": [{"handle", "card", "liveness", "registered_at", "last_seen_at", "pending", "aliases"}]}`, newest `last_seen_at` first. `aliases` is an addition **[design]**.
+- `GET /sessions[?handle=][&card=][&include_ended=0|1][&limit=1..200]` returns `{"sessions": [{"handle", "card", "liveness", "registered_at", "last_seen_at", "pending", "aliases", "job"}]}`, newest `last_seen_at` first. `aliases` is an addition **[design]**, and `job` was added in Z27 (`m0007`).
 - A `local-harness` key sees every card on the server (spec 3.5: own machines only). `include_ended` defaults to `0`, live sessions only (Z17, changed from the first build's `1`); `include_ended=1` adds the ended ones, with liveness `ended` [verified]. `limit` defaults to 100 **[design]**. A bad parameter is `400`; an unknown handle, or an ended one without `include_ended=1`, is an empty list.
 - `pending` is `CoordinationService.pending_count` (0 for an ended session).
 

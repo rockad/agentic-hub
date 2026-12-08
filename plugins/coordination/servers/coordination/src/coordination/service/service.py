@@ -540,7 +540,13 @@ class CoordinationService:
     # ======================================================================================
 
     async def get_task(
-        self, caller: Caller, task_id: str, *, history_length: int | None = None, mark_seen: bool = False
+        self,
+        caller: Caller,
+        task_id: str,
+        *,
+        history_length: int | None = None,
+        mark_seen: bool = False,
+        _unseen_sent: list[bool] | None = None,
     ) -> pb.Task:
         """`GetTask` / `a2a_get`. A task the caller may not see is `TaskNotFound`, never a hint.
         A remote-peer caller whose card grant for the task's card was removed gets `CardNotAllowed`.
@@ -556,7 +562,22 @@ class CoordinationService:
         await self._require_peer_card_grant(caller, index.to_card if index is not None else None)
         view = await self._view(stored.task, index)
         if mark_seen:
-            await self._mark_seen(caller, stored.task, index, version_number(stored.version))
+            ver = version_number(stored.version)
+            cur_state = logical_state(stored.task)
+            if (
+                _unseen_sent is not None
+                and index is not None
+                and index.hold is None
+                and caller.local
+                and caller.handle is not None
+                and _sent_by(stored.task, caller.handle)
+                and index.from_principal == caller.principal
+                and (cur_state in TERMINAL or cur_state is State.INPUT_REQUIRED)
+                and ver is not None
+                and (index.sender_seen_version is None or index.sender_seen_version < ver)
+            ):
+                _unseen_sent.append(True)
+            await self._mark_seen(caller, stored.task, index, ver)
         if history_length is not None and history_length >= 0 and len(view.history) > history_length:
             kept = list(view.history)[len(view.history) - history_length :] if history_length else []
             del view.history[:]
@@ -750,7 +771,7 @@ class CoordinationService:
             )
         sent_pairs = await self._store.sent_unseen(handle, card)
         ids = set(raw_ids)
-        ids.update(f"sent:{tid}:v{ver}" for tid, ver in sent_pairs)
+        ids.update(f"sent:{tid}" for tid, _ in sent_pairs)
         time_ids = raw_ids | {tid for tid, _ in sent_pairs}
         changed_at = await self._store.last_changed(time_ids) if time_ids else None
         return WakeSnapshot(

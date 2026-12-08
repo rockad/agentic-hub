@@ -324,8 +324,8 @@ EOF
       case $body in ''|*[!0-9]*|0*) body='' ;; esac # [1-9][0-9]{0,3}: no 0, no leading zero
       if [ -n "$body" ] && [ "${#body}" -le 4 ]; then
         rm -f "$NOTICE"
-        inbox_n=$(grep -i '^x-coord-pending:' "$TMP.hdr" 2>/dev/null | head -n 1 | sed 's/^[^:]*:[[:space:]]*//;s/[^0-9].*//')
-        sent_n=$(grep -i '^x-coord-sent-answered:' "$TMP.hdr" 2>/dev/null | head -n 1 | sed 's/^[^:]*:[[:space:]]*//;s/[^0-9].*//')
+        inbox_n=$(grep -i '^x-coord-pending:' "$TMP.hdr" 2>/dev/null | head -n 1 | sed 's/^[^:]*:[[:space:]]*//;s/[[:space:]]*$//')
+        sent_n=$(grep -i '^x-coord-sent-answered:' "$TMP.hdr" 2>/dev/null | head -n 1 | sed 's/^[^:]*:[[:space:]]*//;s/[[:space:]]*$//')
         case $inbox_n in ''|*[!0-9]*|0*) inbox_n=0 ;; esac
         case $sent_n in ''|*[!0-9]*|0*) sent_n=0 ;; esac
         if [ "${#inbox_n}" -gt 4 ]; then inbox_n=9999; fi

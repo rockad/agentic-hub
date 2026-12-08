@@ -1182,3 +1182,80 @@ def test_responding_to_sent_task_wakes_sender_and_prevents_ping_pong(wk):
             assert (await wk.settle(listener_b, 3)).status_code == 408
 
     run_wake(wk, scenario)
+
+
+def test_a2a_get_confirms_wake_only_for_unseen_sent_answer(wk):
+    """Z41 minor (b): a2a_get confirms an in-flight wake only when the task is a sent task
+    with an unseen answer, not for incoming tasks, unfinished sent tasks, or already-seen tasks."""
+
+    async def scenario(wk):
+        await two_sessions(wk)
+        async with wk.client() as http:
+            sender = wk.mcp(http, wk.keys.claude)
+            await sender.call("a2a_hello", {"handle": H_CLAUDE})
+            receiver = wk.mcp(http, wk.keys.claude_other)
+            await receiver.call("a2a_hello", {"handle": H_CLAUDE2})
+
+            # B sends an incoming task to A -> A wakes (unconfirmed row)
+            inc = await receiver.call("a2a_send", {"to": H_CLAUDE, "text": "incoming"})
+            inc_id = inc["structuredContent"]["task_id"]
+            listener_a = wk.listen(http, wk.keys.claude, HS_CLAUDE, wait=5)
+            await wk.parked_and_checked(H_CLAUDE)
+            assert (await wk.settle(listener_a, 5)).status_code == 200
+
+            # A reads incoming task via a2a_get -> does NOT confirm
+            await sender.call("a2a_get", {"task_id": inc_id})
+            (row1,) = await wk.wake_rows(H_CLAUDE)
+            assert row1.confirmed_at is None
+
+            # A sends a task to B (still SUBMITTED) -> a2a_get does NOT confirm
+            sent = await sender.call("a2a_send", {"to": H_CLAUDE2, "text": "sent"})
+            sent_id = sent["structuredContent"]["task_id"]
+            await sender.call("a2a_get", {"task_id": sent_id})
+            (row1,) = await wk.wake_rows(H_CLAUDE)
+            assert row1.confirmed_at is None
+
+            # B responds completed -> A reads via a2a_get -> DOES confirm
+            await receiver.call("a2a_respond", {"task_id": sent_id, "state": "completed", "text": "done"})
+            await sender.call("a2a_get", {"task_id": sent_id})
+            (row1,) = await wk.wake_rows(H_CLAUDE)
+            assert row1.confirmed_at is not None
+
+    run_wake(wk, scenario)
+
+
+def test_sent_answer_reoffer_max_and_task_id_antiloop_fingerprint(pg_db):
+    """Z41 minor (c): (1) wake_snapshot uses sent:<task_id> without version so a new version
+    on the same task does not reset the anti-loop streak; (2) reoffer_max bounds sent-answer re-offers."""
+    wk = make_wake_env(pg_db, reoffer_max=2, reoffer_after_s=10)
+
+    async def scenario(wk):
+        await two_sessions(wk)
+        service = wk.app.state.service
+        async with wk.client() as http:
+            sender = wk.mcp(http, wk.keys.claude)
+            await sender.call("a2a_hello", {"handle": H_CLAUDE})
+            receiver = wk.mcp(http, wk.keys.claude_other)
+            await receiver.call("a2a_hello", {"handle": H_CLAUDE2})
+
+            sent = await sender.call("a2a_send", {"to": H_CLAUDE2, "text": "check"})
+            task_id = sent["structuredContent"]["task_id"]
+            await receiver.call("a2a_respond", {"task_id": task_id, "state": "input_required", "text": "q1"})
+
+            snap = await service.wake_snapshot(H_CLAUDE)
+            assert f"sent:{task_id}" in snap.ids
+            assert all(":v" not in x for x in snap.ids)
+
+            # 2 confirmed wakes reach reoffer_max=2; 3rd after reoffer_after_s must not wake
+            for _ in range(2):
+                listener = wk.listen(http, wk.keys.claude, HS_CLAUDE, wait=2)
+                await wk.parked_and_checked(H_CLAUDE)
+                assert (await wk.settle(listener, 5)).status_code == 200
+                await wk.wake.confirm(H_CLAUDE)
+                wk.clock.advance(seconds=15)
+
+            listener3 = wk.listen(http, wk.keys.claude, HS_CLAUDE, wait=1)
+            await wk.parked_and_checked(H_CLAUDE)
+            assert (await wk.settle(listener3, 3)).status_code == 408
+
+    run_wake(wk, scenario)

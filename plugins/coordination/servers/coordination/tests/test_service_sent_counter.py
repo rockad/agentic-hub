@@ -212,7 +212,7 @@ def test_an_answer_wakes_the_sender_and_leaves_pending_counts_untouched(config):
 
     task_id, count, new_calls, wake, wake_ids, pending_sender, pending_recipient = run(go())
     assert count == 1 and new_calls == [H_A1]
-    assert wake is True and any(wid.startswith(f"sent:{task_id}:") for wid in wake_ids)
+    assert wake is True and f"sent:{task_id}" in wake_ids
     assert (pending_sender, pending_recipient) == (0, 0)
 
 

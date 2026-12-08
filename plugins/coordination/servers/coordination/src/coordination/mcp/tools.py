@@ -863,8 +863,12 @@ class McpTools:
                 raise ToolError("invalid_cursor", "invalid or expired cursor")
             task = await self._read_again(caller, task_id, length)
             return ok(self._page("a2a_get", handle, [self._dict(task, artifacts=True)], state, cursor=cursor))
-        task = await self._service.get_task(caller, task_id, history_length=length, mark_seen=True)
-        await self._confirmed(handle)
+        unseen_sent: list[bool] = []
+        task = await self._service.get_task(
+            caller, task_id, history_length=length, mark_seen=True, _unseen_sent=unseen_sent
+        )
+        if unseen_sent:
+            await self._confirmed(handle)
         return ok(self._page("a2a_get", handle, [self._dict(task, artifacts=True)], state))
 
     async def _read_again(self, caller: Caller, task_id: str, history_length: int | None = None) -> pb.Task:

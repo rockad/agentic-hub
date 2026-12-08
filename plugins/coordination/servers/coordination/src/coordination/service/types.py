@@ -191,6 +191,8 @@ class WakeSnapshot:
     #: A confirmed wake older than this was for an earlier state of the set, so it holds nothing (B4).
     #: None: not known, or `ids` is empty.
     changed_at: datetime | None = None
+    #: Unread answers on tasks this session sent (Z41): included in `ids` as `sent:<id>:v<ver>`.
+    sent_answered: int = 0
 
 
 @dataclass(frozen=True)

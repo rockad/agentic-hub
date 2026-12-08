@@ -192,26 +192,27 @@ def test_a_mark_made_from_an_older_read_never_hides_a_newer_state(config):
     assert (changed_fresh, backwards, final) == (True, False, 0)
 
 
-def test_an_answer_does_not_wake_anybody_and_is_not_pending_for_either_side(config):
+def test_an_answer_wakes_the_sender_and_leaves_pending_counts_untouched(config):
     async def go():
         async with service_env(config) as env:
             await setup(env)
-            env.listeners.park(H_A1)  # the sender is parked: an answer must not wake it
+            env.listeners.park(H_A1)
             task = await sent_task(env)
-            notified = list(env.notifier.calls)
+            before = len(env.notifier.calls)
             await env.service.respond(local(CARD_B, H_B1), task.id, "completed", text="done")
             return (
+                task.id,
                 await answered(env, H_A1),
-                env.notifier.calls == notified,
+                env.notifier.calls[before:],
                 await env.service.has_wake_pending(H_A1),
                 await env.service.wake_pending_set(H_A1),
                 await env.service.pending_count(H_A1),
                 await env.service.pending_count(H_B1),
             )
 
-    count, no_notification, wake, wake_ids, pending_sender, pending_recipient = run(go())
-    assert count == 1 and no_notification
-    assert wake is False and wake_ids == frozenset()
+    task_id, count, new_calls, wake, wake_ids, pending_sender, pending_recipient = run(go())
+    assert count == 1 and new_calls == [H_A1]
+    assert wake is True and any(wid.startswith(f"sent:{task_id}:") for wid in wake_ids)
     assert (pending_sender, pending_recipient) == (0, 0)
 
 

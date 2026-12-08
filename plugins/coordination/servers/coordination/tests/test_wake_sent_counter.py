@@ -8,8 +8,7 @@ clock (so "ten minutes" passes at once). What it pins:
   without `announce=1`, and false again once the sender read the task;
 - `POST /wake/pending` (the Claude `UserPromptSubmit` HTTP form) adds the constant sentence after the
   pending one, each deduped on its own, and nothing else of the answer;
-- it is a count, not a wake: a listener parked for the sender is not answered, no `wakes` row is
-  written, and the pending count and the anti-loop rule are untouched.
+- it is a wake as well as a count (Z41): answering a sent task wakes the sender's parked listener with `X-Coord-Sent-Answered`, and reading via `a2a_get` clears it with no ping-pong loop.
 """
 
 from __future__ import annotations
@@ -164,7 +163,7 @@ def test_the_announcement_never_carries_what_the_answer_said(pg_db):
     run_wake(wk, scenario)
 
 
-def test_an_answer_is_a_count_not_a_wake(pg_db):
+def test_an_answer_wakes_the_parked_sender_and_reading_clears_without_ping_pong(pg_db):
     wk = make_wake_env(pg_db)
 
     async def scenario(wk):
@@ -172,12 +171,19 @@ def test_an_answer_is_a_count_not_a_wake(pg_db):
         async with wk.client() as http:
             listener = wk.listen(http, wk.keys.claude, HS_CLAUDE, wait=2)
             await wk.parked_and_checked(H_CLAUDE)
-            await answered(wk)
-            assert await wk.not_done(listener, seconds=0.6), "the parked sender must not be answered 200"
+            task = await answered(wk)
+            woke = await wk.settle(listener, 5)
+            assert woke.status_code == 200 and woke.text == "1"
+            assert woke.headers.get("x-coord-pending") == "0"
+            assert woke.headers.get("x-coord-sent-answered") == "1"
+            assert len(await wk.wake_rows()) == 1 and len(await wk.audit_events("wake_sent")) == 1
+            await wk.app.state.service.get_task(wk.caller(H_CLAUDE), task.id, mark_seen=True)
             view = await get(http, wk)
-            assert (view["sent_answered"], view["pending"], view["listening"]) == (1, 0, True)
-            assert (await wk.settle(listener)).status_code == 408  # round end, not a wake
-            assert await wk.wake_rows() == [] and await wk.audit_events("wake_sent") == []
+            assert (view["sent_answered"], view["pending"]) == (0, 0)
+            # Re-arming after reading stays quiet (no ping-pong)
+            listener2 = wk.listen(http, wk.keys.claude, HS_CLAUDE, wait=1)
+            await wk.parked_and_checked(H_CLAUDE)
+            assert (await wk.settle(listener2, 3)).status_code == 408
 
     run_wake(wk, scenario)
 

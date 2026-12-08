@@ -108,6 +108,26 @@ def test_200_prints_the_constant_stub_on_stderr_and_exits_2(listen, stub, hook_e
     assert not {"x-session", "x-wait", "x-again"} & set(req.headers)
 
 
+def test_200_with_sent_answered_header_prints_sent_answer_line_and_exits_2(listen, stub, hook_env):
+    stub.script(
+        "/wake/listen",
+        listen_reply(200, "2", **{"Content-Type": "text/plain", "X-Coord-Pending": "0", "X-Coord-Sent-Answered": "2"}),
+    )
+    r = run_script(listen, stdin=stop_input(), env=hook_env(stub.url))
+    assert r.returncode == 2 and r.stdout == ""
+    assert r.stderr == "[a2a] 2 answers to your sent tasks. Call a2a_inbox with sent=true, then a2a_get.\n"
+
+
+def test_200_with_pending_and_sent_answered_headers_prints_combined_line(listen, stub, hook_env):
+    stub.script(
+        "/wake/listen",
+        listen_reply(200, "3", **{"Content-Type": "text/plain", "X-Coord-Pending": "1", "X-Coord-Sent-Answered": "2"}),
+    )
+    r = run_script(listen, stdin=stop_input(), env=hook_env(stub.url))
+    assert r.returncode == 2 and r.stdout == ""
+    assert r.stderr == "[a2a] 1 pending and 2 answers to your sent tasks. Call a2a_inbox, then a2a_inbox with sent=true and a2a_get.\n"
+
+
 @pytest.mark.parametrize("body", ["1", "42\n", "9999", "7\r\n"])
 def test_200_with_one_integer_of_one_to_four_digits_wakes(listen, stub, hook_env, body):
     stub.script("/wake/listen", listen_reply(200, body))

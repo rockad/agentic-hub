@@ -701,7 +701,9 @@ class CoordinationService:
             return True
         if any(C.coord_unread(t) > 0 for t in await self._store.working_for_handle(handle)):
             return True
-        return include_queued and counts.queued_wakeable > 0
+        if include_queued and counts.queued_wakeable > 0:
+            return True
+        return (await self._store.count_sent_answered(handle, card)) > 0
 
     def _queued_wake_role(self, card: str, handle: str) -> tuple[bool, str | None]:
         """Which queued card tasks wake `handle` (spec 5.2, B9). The wake target of a queued task is
@@ -734,9 +736,9 @@ class CoordinationService:
             handle, card, self._clock.now(), self._s.reoffer_max, queued_only_from=only_from
         )
         unread = {t.id for t in await self._store.working_for_handle(handle) if C.coord_unread(t) > 0}
-        ids = set(unread)
+        raw_ids = set(unread)
         if counts.own_wakeable > 0 or (include_queued and counts.queued_wakeable > 0):
-            ids.update(
+            raw_ids.update(
                 await self._store.wakeable_task_ids(
                     handle,
                     card,
@@ -746,8 +748,17 @@ class CoordinationService:
                     queued_only_from=only_from,
                 )
             )
-        changed_at = await self._store.last_changed(ids) if ids else None
-        return WakeSnapshot(frozenset(ids), counts.own_submitted + counts.queued_card + len(unread), changed_at)
+        sent_pairs = await self._store.sent_unseen(handle, card)
+        ids = set(raw_ids)
+        ids.update(f"sent:{tid}:v{ver}" for tid, ver in sent_pairs)
+        time_ids = raw_ids | {tid for tid, _ in sent_pairs}
+        changed_at = await self._store.last_changed(time_ids) if time_ids else None
+        return WakeSnapshot(
+            frozenset(ids),
+            counts.own_submitted + counts.queued_card + len(unread),
+            changed_at,
+            sent_answered=len(sent_pairs),
+        )
 
     async def wake_pending_set(self, handle: str) -> frozenset[str]:
         """The ids of the tasks that make a wake pending for `handle` (see `wake_snapshot`)."""
@@ -894,7 +905,10 @@ class CoordinationService:
                 if after is not None and after.to_handle is not None and after.to_handle != handle:
                     raise AlreadyClaimed(task_id) from None
             raise
-        return await self._view(result.task, await self._store.get_index(task_id))
+        fresh = await self._store.get_index(task_id)
+        if to_state in (State.COMPLETED, State.FAILED, State.REJECTED, State.INPUT_REQUIRED):
+            await self._notify_sender(result.task, exclude=handle)
+        return await self._view(result.task, fresh)
 
     async def _progress(
         self, caller: Caller, task_id: str, message: pb.Message | None, art: list[pb.Artifact]
@@ -1254,6 +1268,19 @@ class CoordinationService:
             await self._notifier.notify_pending(handle)
         except Exception as exc:  # noqa: BLE001
             log.warning("notify_pending failed: %s", type(exc).__name__)
+
+    async def _notify_sender(self, task: pb.Task, *, exclude: str) -> None:
+        """Z41: wake the originator when a task it sent receives an answer (`completed`, `failed`,
+        `rejected`, `input_required`), unless the responder is the originator itself."""
+        if self._notifier is None:
+            return
+        sender = C.coord_get(task).get("from")
+        if not sender or sender == exclude:
+            return
+        try:
+            await self._notifier.notify_pending(sender)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("notify_sender failed: %s", type(exc).__name__)
 
     # -- views ---------------------------------------------------------------------------
 

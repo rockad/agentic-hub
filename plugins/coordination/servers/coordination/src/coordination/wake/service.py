@@ -202,11 +202,11 @@ class WakeService:
             held = reoffer_hold_remaining(rows, key, now, window, snapshot.changed_at)
             if held is not None:
                 return held.total_seconds()  # woken for, confirmed, not yet due for a re-offer (B4)
-            count = min(max(snapshot.pending, len(wake_set)), MAX_COUNT)
+            count = min(max(snapshot.pending + snapshot.sent_answered, len(wake_set)), MAX_COUNT)
             if entry.done:
                 return None
             await self._store.insert(handle, now, count, key)
-            entry.release(woken(count))
+            entry.release(woken(count, inbox_pending=snapshot.pending, sent_answered=snapshot.sent_answered))
             await self._audit_wake(handle, count)
             return None
 

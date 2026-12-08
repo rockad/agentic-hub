@@ -423,9 +423,21 @@ Tick a box when it is done and say so in the commit that changes it. Items marke
 
 ### 4.2 S1: now running
 
-**State on 2026-12-08 (plugin 0.3.1 in review; live stack still 0.2.13; `main` 0.3.0 not deployed) [reported by the PM, not re-checked for this entry].**
+**State on 2026-12-08 (coordination 0.3.3 live; Z39, Z40, Z41 deployed; Z36/Z37 spec merged, build parked).**
 
-- [ ] Drop the attended-session guard (decision Z39, user, `/clarify` round 2026-12-08, reverses Z21 item 4 and Z24 and supersedes the opt-in of Z28): branch `feat/coordination-drop-attended-guard`, plugin `0.3.1` (service behaviour is unchanged and no redeploy is needed; the server package only carries the version and the retired-variable text). A background Claude session registers and listens like an attended one; the owner-pid rule, the 7-day safety cap, `server.wake_budget_per_h`, `a2a_wake_off` and the hold of remote tasks stay. `A2A_LISTEN_BACKGROUND` is an ignored variable the doctor lists. Acceptance after merge, both **[unverified]**: one real 900 s background round, and the attended-to-background move test (`docs/runbooks/s1-gate-live-checklist.md` L8).
+- [x] **Z39 (`0.3.1`), Z40 (`0.3.2`), and Z41 (`0.3.3`) merged and deployed** (`main` @ `b59821e`, `coordination-coordination-1` healthy, `/healthz` `{"ok":true}`, `version=0.3.3`, `a2a-doctor: 0 FAIL, 10 WARN`, verified dump `a2a-20261208T115200Z.dump`):
+  - **Z40 (`0.3.2`):** `McpTools._hello` returns the already-bound handle when `Mcp-Session-Id` is already bound; `a2a_peers` reports `self.liveness` and `self.listener_parked`.
+  - **Z41 (`0.3.3`, PR #168 `caf164a` + minors PR #169 `31924d3`):** unread sent answers (`sent_unseen`) wake parked `/wake/listen` listeners with `X-Coord-Pending` and `X-Coord-Sent-Answered` headers; `a2a_get` confirms only for sent tasks with an unseen answer and clears `sender_seen_version` without notifying the responder (no ping-pong); `wake_snapshot` fingerprints on task id (`sent:<tid>`) and `reoffer_max` bounds sent-answer re-offers.
+  - **Plugins updated:** Antigravity `coordination` `0.3.3` installed; Claude Code marketplace `agentic-hub` updated (`coordination@agentic-hub` `0.3.3`).
+- [x] **Z36/Z37 spec merged** (PR #158 and follow-up PR #165 `b59821e`): `docs/specs/addressing-and-peer-trust.md` and `master-plan.md` updated with closed `state.working_max_s` (`3600` s, `60..86400`) and `a2a.route` rulings.
+- [ ] **Parked next steps (when resuming after Claude weekly quota resets):**
+  - Run live CLI wake-on-answer check (`Z41` `[unverified]` against a real Claude Code / agy CLI session, e.g. `agy-answer-wake-test`).
+  - Run `/reload-plugins` in active Claude Code sessions to load `0.3.3` listener scripts.
+  - Run the narrow security re-check on `docs/specs/addressing-and-peer-trust.md` before starting the `Z36`/`Z37` build (WS1–WS5).
+
+**State on 2026-12-08 (earlier: plugin 0.3.1 in review; live stack still 0.2.13; `main` 0.3.0 not deployed) [superseded above].**
+
+- [x] Drop the attended-session guard (decision Z39, user, `/clarify` round 2026-12-08, reverses Z21 item 4 and Z24 and supersedes the opt-in of Z28): branch `feat/coordination-drop-attended-guard`, plugin `0.3.1` (service behaviour is unchanged and no redeploy is needed; the server package only carries the version and the retired-variable text). A background Claude session registers and listens like an attended one; the owner-pid rule, the 7-day safety cap, `server.wake_budget_per_h`, `a2a_wake_off` and the hold of remote tasks stay. `A2A_LISTEN_BACKGROUND` is an ignored variable the doctor lists. Acceptance after merge, both **[unverified]**: one real 900 s background round, and the attended-to-background move test (`docs/runbooks/s1-gate-live-checklist.md` L8).
 
 **State on 2026-12-07 (live stack still 0.2.13; `main` is 0.3.0, NOT deployed) [reported by the PM, not re-checked for this entry].**
 

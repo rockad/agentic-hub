@@ -687,6 +687,11 @@ class McpTools:
             # An ended handle is revived here, like a resumed registration (Z17).
             handle = (await self._identity.bind_handle(card, key_id, args["handle"])).handle
             await self._bind(ctx, key_id, card, handle)
+        elif ctx.session.handle is not None:
+            # Z40: already bound in this Mcp-Session-Id (e.g. via SessionStart handle); a later
+            # a2a_hello(name=...) must not create a second session or move the binding off the
+            # parked listener. Return the already-bound handle.
+            handle = await self._checked_handle(card, ctx.session.handle)
         else:
             # `name` mode: register a session whose id is this Mcp-Session-Id (spec 4.2), so the
             # sid8 of the handle comes from it; the handle is built by the server.
@@ -863,8 +868,10 @@ class McpTools:
         handle = await self._handle(ctx, args)
         now = self._clock.now()
         by_card: dict[str, list[dict[str, Any]]] = {}
+        self_session = None
         for s in await self._registry.live_sessions():
             if s.handle == handle:
+                self_session = s
                 continue
             by_card.setdefault(s.card_id, []).append(
                 {
@@ -875,6 +882,12 @@ class McpTools:
                     "job": sanitize_preview(s.job_id) if s.job_id is not None else None,
                 }
             )
+        self_parked = self._listeners.is_listening(handle)
+        self_liveness = (
+            self_session.liveness(now, self_parked)
+            if self_session is not None
+            else ("listening" if self_parked else "active")
+        )
         cards = [
             {
                 "card": sanitize_preview(c.card_id),
@@ -888,7 +901,12 @@ class McpTools:
             {
                 "untrusted": True,
                 "notice": PEERS_NOTICE,
-                "self": {"handle": sanitize_preview(handle), "card": sanitize_preview(ctx.principal.card_id or "")},
+                "self": {
+                    "handle": sanitize_preview(handle),
+                    "card": sanitize_preview(ctx.principal.card_id or ""),
+                    "liveness": self_liveness,
+                    "listener_parked": self_parked,
+                },
                 "cards": cards,
             }
         )

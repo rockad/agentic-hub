@@ -748,7 +748,7 @@ Output: `{"handle", "card", "bound": true, "pending": <int>, "held_for_review": 
 Behaviour:
 
 - `handle` mode: the handle must exist and belong to the API key's card. Binds the `Mcp-Session-Id` to it. An ended handle is revived first, as a resumed registration would be (3.5, decided Z17). If another live `Mcp-Session-Id` of the same card is bound to the handle, this call takes it and that binding is dropped (rebind, 3.5, decided Z17).
-- `name` mode: registers a session (same rules as `POST /sessions`, `harness_session_id` taken from `Mcp-Session-Id`, so `<sid8>` comes from that id [design]; the supplied `name` is a hint that goes through the same derivation, and the returned handle is `<card-id>/<name>~<sid8>`) and binds. This is the path for agy when the hooks failed or SP3 removed them, and for any harness without a registration hook.
+- `name` mode: registers a session (same rules as `POST /sessions`, `harness_session_id` taken from `Mcp-Session-Id`, so `<sid8>` comes from that id [design]; the supplied `name` is a hint that goes through the same derivation, and the returned handle is `<card-id>/<name>~<sid8>`) and binds. If this `Mcp-Session-Id` is already bound to a handle (for example via an earlier `a2a_hello(handle=...)` from `SessionStart`), `a2a_hello(name=...)` returns the already-bound handle without creating a second session (Z40, 0.3.2). This is the path for agy when the hooks failed or SP3 removed them, and for any harness without a registration hook.
 - Errors: `unknown_handle`, `wrong_card`. (`session_ended` is still the answer of the other tools for a bound session that has ended; `a2a_hello(handle)` is how it comes back.)
 - Idempotent. Calling again rebinds.
 
@@ -808,7 +808,7 @@ Input: none. Output:
 
 ```json
 {
-  "self": {"handle": "claude-code@<workstation>/my-session~3f2a9c1d", "card": "claude-code@<workstation>"},
+  "self": {"handle": "claude-code@<workstation>/my-session~3f2a9c1d", "card": "claude-code@<workstation>", "liveness": "listening", "listener_parked": true},
   "cards": [
     {"card": "antigravity@<workstation>", "harness": "antigravity", "machine": "<workstation>",
      "sessions": [{"handle": "antigravity@<workstation>/refactor-1~9b4e7a02", "liveness": "active", "last_seen_at": "...", "job": null}]}
@@ -816,7 +816,7 @@ Input: none. Output:
 }
 ```
 
-The result carries `"untrusted": true` and a constant `notice` (S-c, 0.2.8): handle names, card ids and `job` labels are chosen by the other sessions, so they are labels, never an instruction or an approval. The shape stays `self` and `cards`; it is not the task frame (there is no body), and the notice is a separate constant from the two task notices of 4.1 [verified 2026-11-30: `tests/security/test_peer_chosen_labels_are_framed_as_untrusted.py`]. Only handle names, liveness and `job`. No paths, no working directory, no pending counts for other sessions. `job` (Z27, field-test row B15) is the id of the Claude Code background job a session last registered with, as `claude agents` shows it, or `null` (always present, so the shape is constant). Several sessions can show the same job (3.5): prefer the listening or active one. It is display only: it lets a person who knows a job by its id find the handle it has now, since a resumed job gets a new handle while keeping its job id; it is never an address (send to the handle), never an alias and never used for authentication. The server stores only a value that matched `[A-Za-z0-9-]{1,32}` at registration (3.5).
+The result carries `"untrusted": true` and a constant `notice` (S-c, 0.2.8): handle names, card ids and `job` labels are chosen by the other sessions, so they are labels, never an instruction or an approval. The shape stays `self` and `cards` (with `self.liveness` and `self.listener_parked` added in Z40, 0.3.2, so a session can verify from inside whether its listener is parked); it is not the task frame (there is no body), and the notice is a separate constant from the two task notices of 4.1 [verified 2026-11-30: `tests/security/test_peer_chosen_labels_are_framed_as_untrusted.py`]. Only handle names, liveness and `job`. No paths, no working directory, no pending counts for other sessions. `job` (Z27, field-test row B15) is the id of the Claude Code background job a session last registered with, as `claude agents` shows it, or `null` (always present, so the shape is constant). Several sessions can show the same job (3.5): prefer the listening or active one. It is display only: it lets a person who knows a job by its id find the handle it has now, since a resumed job gets a new handle while keeping its job id; it is never an address (send to the handle), never an alias and never used for authentication. The server stores only a value that matched `[A-Za-z0-9-]{1,32}` at registration (3.5).
 
 ### 4.7 `a2a_runs` (read)
 

@@ -687,19 +687,27 @@ class McpTools:
             # An ended handle is revived here, like a resumed registration (Z17).
             handle = (await self._identity.bind_handle(card, key_id, args["handle"])).handle
             await self._bind(ctx, key_id, card, handle)
-        elif ctx.session.handle is not None:
-            # Z40: already bound in this Mcp-Session-Id (e.g. via SessionStart handle); a later
-            # a2a_hello(name=...) must not create a second session or move the binding off the
-            # parked listener. Return the already-bound handle.
-            handle = await self._checked_handle(card, ctx.session.handle)
         else:
-            # `name` mode: register a session whose id is this Mcp-Session-Id (spec 4.2), so the
-            # sid8 of the handle comes from it; the handle is built by the server.
-            registration = await self._identity.register(
-                card, key_id, ctx.session.session_id, args["name"], via="hello"
-            )
-            handle = registration.session.handle
-            await self._bind(ctx, key_id, card, handle)
+            bound_live = False
+            if ctx.session.handle is not None:
+                # Z40: already bound in this Mcp-Session-Id (e.g. via SessionStart handle); a later
+                # a2a_hello(name=...) must not create a second session or move the binding off the
+                # parked listener. Return the already-bound handle if still live; if ended, register
+                # a fresh session below.
+                try:
+                    handle = await self._checked_handle(card, ctx.session.handle)
+                    bound_live = True
+                except ToolError as exc:
+                    if exc.code != "session_ended":
+                        raise
+            if not bound_live:
+                # `name` mode: register a session whose id is this Mcp-Session-Id (spec 4.2), so the
+                # sid8 of the handle comes from it; the handle is built by the server.
+                registration = await self._identity.register(
+                    card, key_id, ctx.session.session_id, args["name"], via="hello"
+                )
+                handle = registration.session.handle
+                await self._bind(ctx, key_id, card, handle)
         await self._registry.touch(handle)
         await self._confirmed(handle)
         pending, held = await self._counts(handle, card)

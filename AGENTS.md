@@ -23,7 +23,7 @@ agentic-hub/
 │   │   ├── servers/lookup/ # Relocated FTS5 search engine & extractors
 │   │   ├── skills/       # memory, lookup, recall
 │   │   └── docker-compose.yml # Resident daemon compose stack
-│   ├── subagents/        # Specialised engineering, QA, research and operations subagents
+│   ├── subagents/        # Specialised engineering, QA, research and operations subagents (edit src/, then run scripts/build-agents.ts)
 │   └── todo/             # Shortcut to the harness's built-in todo (Claude Code and Antigravity)
 ├── skills/               # Standalone agent skills
 │   ├── handoff/          # Living HANDOFF.md (optional HANDOFF_DIR), switch mode, optional drift hook

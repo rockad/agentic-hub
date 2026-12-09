@@ -19,7 +19,7 @@ agentic-hub/
 │   │   ├── servers/lookup/ # Resident SQLite FTS5 search engine & extractors
 │   │   ├── skills/       # memory, lookup, recall
 │   │   └── docker-compose.yml # Dual-service daemon stack for recall & lookup
-│   ├── subagents/        # Specialised engineering, QA, research and operations subagents
+│   ├── subagents/        # Specialised engineering, QA, research and operations subagents (edit src/, then run scripts/build-agents.ts)
 │   └── todo/             # Shortcut to the harness's built-in todo (Claude Code and Antigravity)
 ├── skills/               # Standalone agent skills
 │   ├── clarify/          # Interactive design clarification skill

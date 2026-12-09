@@ -87,7 +87,8 @@ def test_a_task_wakes_the_listener_and_the_hook_then_asks_for_a_rearm_once(serve
     proc = start_listener(agy_env)
     try:
         wait_for(lambda: view(served)["listening"] is True, 15, "the listener to park")
-        assert view(served)["wake_opted_in"] is True
+        # The server parks the listener first and saves the opt-in right after, so a view in between shows only the park.
+        wait_for(lambda: view(served)["wake_opted_in"] is True, 15, "the park to opt the session in")
         assert run_hook(PENDING, hook_input(CONV), agy_env).out == "{}\n"  # listening: nothing to re-arm
 
         send_to_agy(served, HOSTILE)

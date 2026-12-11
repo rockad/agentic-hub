@@ -43,13 +43,7 @@ export const FALLBACK_MODEL = process.env.JEV_FALLBACK_MODEL || JEV_ROUTER_MODEL
 export const FREE_MODEL = process.env.JEV_FREE_MODEL || 'openrouter/free';
 
 export const FREE_MODELS_POOL = [
-  'openrouter/free',
-  'nvidia/nemotron-3-ultra-550b-a55b:free',
-  'nvidia/nemotron-3.5-super-vl:free',
-  'meta/muse-ember-1.1:free',
-  'google/gemma-4-31b-it:free',
-  'google/gemma-4-26b-a4b-it:free',
-  'nvidia/nemotron-3.5-lightning:free'
+  'openrouter/free'
 ];
 
 export const JEV_TIMEOUT_MS = Number(process.env.JEV_TIMEOUT_MS || 3500);

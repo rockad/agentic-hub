@@ -530,14 +530,9 @@ export async function callOpenRouterFree(
   const timeouts = getJevTimeouts();
   const pool = getFreeModelsPool();
 
-  const keysToTry = Array.from(new Set([
-    process.env.OPENROUTER_API_KEY,
-    process.env.JEV_OPENROUTER_API_KEY,
-    getOpenRouterApiKey()
-  ])).filter((k): k is string => Boolean(k && k.trim() !== ''));
-
-  if (keysToTry.length === 0) {
-    throw new Error('Neither OPENROUTER_API_KEY nor JEV_OPENROUTER_API_KEY is set');
+  const apiKey = process.env.OPENROUTER_API_KEY?.trim();
+  if (!apiKey) {
+    throw new Error('OPENROUTER_API_KEY is not set (required for free-tier execution; JEV_OPENROUTER_API_KEY is reserved for Jev routing)');
   }
 
   const messages: Array<{ role: string; content: string }> = [];
@@ -557,8 +552,7 @@ export async function callOpenRouterFree(
   const extraDirs = cwd ? [cwd] : [];
   let lastError: any = null;
 
-  for (const apiKey of keysToTry) {
-    for (const m of modelsToTry) {
+  for (const m of modelsToTry) {
       try {
         const res = await fetchWithTimeout(OPENROUTER_CHAT_URL, {
           method: 'POST',
@@ -605,7 +599,6 @@ export async function callOpenRouterFree(
         lastError = err;
         continue;
       }
-    }
   }
 
   throw lastError || new Error('All free model candidates failed');

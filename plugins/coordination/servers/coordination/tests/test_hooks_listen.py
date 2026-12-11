@@ -253,10 +253,11 @@ def test_410_unregistered_inside_the_start_window_is_retried_until_the_registrat
 def test_410_unregistered_after_the_window_is_final(listen, stub, hook_env):
     stub.script("/wake/listen", listen_reply(410, "", **{"X-Coord-Reason": "unregistered"}))
     t0 = time.monotonic()
-    r = run_script(listen, stdin=stop_input(), env=hook_env(stub.url, client={"listen_retry_410_s": 2}))
+    r = run_script(listen, stdin=stop_input(), env=hook_env(stub.url, client={"listen_retry_410_s": 3}))
     assert r.returncode == 2 and r.stderr == stopped_text(410)
-    # The script counts whole seconds (`date +%s`), so a 2 s window ends between 1 and 2 s after the start.
-    assert 0.9 <= time.monotonic() - t0 < 8, "retried for about the window, then gave up"
+    # The script counts whole seconds (`date +%s`), so a 3 s window can end just over 2 s after the start. Not 2 s:
+    # a first round that takes one poll (1 s) can cross two second boundaries, and then there is no retry at all.
+    assert 1.9 <= time.monotonic() - t0 < 8, "retried for about the window, then gave up"
     assert 2 <= len(stub.requests("/wake/listen")) <= 4
 
 

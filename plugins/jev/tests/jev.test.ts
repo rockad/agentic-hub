@@ -138,7 +138,7 @@ describe('Jev Plugin Unit & Integration Tests', () => {
 
     it('assertFreeModel throws on paid models and passes free models', () => {
       expect(assertFreeModel('openrouter/free')).toBe('openrouter/free');
-      expect(assertFreeModel('cohere/north-mini-code:free')).toBe('cohere/north-mini-code:free');
+      expect(assertFreeModel('nvidia/nemotron-3-ultra-550b-a55b:free')).toBe('nvidia/nemotron-3-ultra-550b-a55b:free');
 
       expect(() => assertFreeModel('anthropic/claude-3.7-sonnet')).toThrow(/not a free model/);
       expect(() => assertFreeModel('google/gemini-2.5-pro')).toThrow(/not a free model/);

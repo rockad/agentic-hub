@@ -44,8 +44,11 @@ export const FREE_MODEL = process.env.JEV_FREE_MODEL || 'openrouter/free';
 
 export const FREE_MODELS_POOL = [
   'openrouter/free',
+  'nvidia/nemotron-3-ultra-550b-a55b:free',
+  'nvidia/nemotron-3.5-super-vl:free',
+  'meta/muse-ember-1.1:free',
   'google/gemma-4-31b-it:free',
-  'cohere/north-mini-code:free',
+  'google/gemma-4-26b-a4b-it:free',
   'nvidia/nemotron-3.5-lightning:free'
 ];
 

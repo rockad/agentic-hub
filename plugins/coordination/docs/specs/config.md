@@ -33,7 +33,7 @@ One JSON file holds every setting that is not a secret and not a bootstrap value
 
 Per key, highest first:
 
-1. **Environment**, only for a key the schema marks `env override` (two: `server.log_level` as `A2A_LOG_LEVEL`, and `client.a2a_route` as `A2A_ROUTE`, which is reserved for the Z36 work streams and has no reader yet). `harnesses.antigravity.listen_max_s` (the old `A2A_LISTEN_MAX_S`) is **not** an env override: a positive value lifts the listener's owner-is-pid-1 refusal, so it is a file-only security key. An invalid value is an error, not a fallback.
+1. **Environment**, only for a key the schema marks `env override` (two: `server.log_level` as `A2A_LOG_LEVEL`, and `client.a2a_route` as `A2A_ROUTE`). `harnesses.antigravity.listen_max_s` (the old `A2A_LISTEN_MAX_S`) is **not** an env override: a positive value lifts the listener's owner-is-pid-1 refusal, so it is a file-only security key. An invalid value is an error, not a fallback.
 2. `harnesses.<harness>` in the file.
 3. The `client` or `server` section in the file.
 4. The schema default.
@@ -182,9 +182,9 @@ Class: `file only` keys are set in the file; an `env override` key can also be s
 | `client.end_max_time_s` | `1` | 0.1..1.5 | file only | no | next hook run | literal 1 in a2a-register and a2a-listen | Total time limit of the end-of-session and touch calls. |
 | `client.cli_connect_timeout_s` | `5` | 0.5..120 | file only | no | none | CONNECT_TIMEOUT_S (cli/client.py) | Connect timeout of the a2a-coord admin socket client. |
 | `client.cli_reply_timeout_s` | `60` | 1..600 | file only | no | none | REPLY_TIMEOUT_S (cli/client.py) | Reply timeout of the a2a-coord admin socket client. |
-| `client.a2a_route` | `"shortest"` | shortest\|a2a-first | env override `A2A_ROUTE` | no | next hook run | new in Z36 (a2a.route) | Reserved for WS1-WS5: it has no effect yet. How the /a2a:to skill chooses a route: shortest, or a2a-first. |
-| `client.picker_max_candidates` | `40` | 4..200 | file only | no | next hook run | new in Z36 (picker.max_candidates) | Reserved for WS1-WS5: it has no effect yet. Length of the pick list of the /a2a:to skill. |
-| `client.picker_preview_chars` | `400` | 80..2000 | file only | no | next hook run | new in Z36 (picker.preview_chars) | Reserved for WS1-WS5: it has no effect yet. Characters of the message preview in the /a2a:to dialog. |
+| `client.a2a_route` | `"shortest"` | shortest\|a2a-first | env override `A2A_ROUTE` | no | next hook run | new in Z36 (a2a.route) | How the /coordination:to skill chooses a route: shortest, or a2a-first. |
+| `client.picker_max_candidates` | `40` | 4..200 | file only | no | next hook run | new in Z36 (picker.max_candidates) | Length of the pick list of the /coordination:to skill. |
+| `client.picker_preview_chars` | `400` | 80..2000 | file only | no | next hook run | new in Z36 (picker.preview_chars) | Characters of the message preview in the /coordination:to dialog. |
 | `client.hook_connect_timeout_s` | `1` | 1..5 | file only | no | next hook run | new in Z36 (hook.connect_timeout_s) | Connect limit of the a2a-state hook call. |
 | `client.hook_max_time_s` | `2` | 1..10 | file only | no | next hook run | new in Z36 (hook.max_time_s) | Total time limit of the a2a-state hook call. |
 | `harnesses.<h>.card (claude-code, antigravity)` | `null` | card | file only | no | next hook run | A2A_CARD (claude-code), A2A_AGY_CARD (antigravity) | This machine's card for the harness. null: <harness>@<short host name>. |

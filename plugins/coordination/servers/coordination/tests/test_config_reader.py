@@ -69,8 +69,9 @@ NAMES = [
     *("SERVER_URL", "LISTEN_ROUND_S", "LISTEN_POLL_S", "LISTEN_BACKOFF_MAX_S", "LISTEN_BACKOFF_RESET_S", "LISTEN_RETRY_410_S"),
     *("LISTEN_CONNECT_TIMEOUT_S", "LISTEN_ROUND_GRACE_S", "PENDING_CONNECT_TIMEOUT_S", "PENDING_MAX_TIME_S"),
     *("REGISTER_CONNECT_TIMEOUT_S", "REGISTER_MAX_TIME_S", "END_CONNECT_TIMEOUT_S", "END_MAX_TIME_S", "CLI_CONNECT_TIMEOUT_S"),
-    *("CLI_REPLY_TIMEOUT_S", "HOOK_CONNECT_TIMEOUT_S", "HOOK_MAX_TIME_S", "CARD", "KEY_FILE", "LISTEN_MAX_S"),
-    *("LISTEN_SAFETY_CAP_S", "SESSION_CONNECT_TIMEOUT_S", "H_PENDING_CONNECT_TIMEOUT_S", "MAX_TIME_S"),
+    *("CLI_REPLY_TIMEOUT_S", "A2A_ROUTE", "PICKER_MAX_CANDIDATES", "PICKER_PREVIEW_CHARS", "HOOK_CONNECT_TIMEOUT_S"),
+    *("HOOK_MAX_TIME_S", "CARD", "KEY_FILE", "LISTEN_MAX_S", "LISTEN_SAFETY_CAP_S"),
+    *("SESSION_CONNECT_TIMEOUT_S", "H_PENDING_CONNECT_TIMEOUT_S", "MAX_TIME_S"),
 ]
 
 # The driver: source the lib, call the function, print the status, the note, the log line and one line per name.
@@ -314,10 +315,34 @@ def test_a_float_timeout_is_printed_the_way_curl_reads_it(tmp_path, raw, expecte
     assert out.status == 0 and out.values["PENDING_MAX_TIME_S"] == expected
 
 
-def test_a_reserved_key_is_accepted_by_the_file_and_assigns_nothing(tmp_path):
-    """client.a2a_route and the picker keys have no consumer yet: valid in the file, no A2A_C_ name, no case branch."""
-    out = run_lib(tmp_path, {"client": {"a2a_route": "shortest", "picker_max_candidates": 50}})
-    assert out.status == 0 and out.values == defaults("claude-code")
+def test_the_to_skill_keys_are_assigned_and_a_reserved_key_is_not_emitted(tmp_path):
+    """WS4 unreserved client.a2a_route and picker_* keys: assigned from config.json; a reserved schema key is omitted."""
+    out = run_lib(
+        tmp_path,
+        {"client": {"a2a_route": "a2a-first", "picker_max_candidates": 50, "picker_preview_chars": 600}},
+    )
+    assert out.status == 0
+    assert out.values["A2A_ROUTE"] == "a2a-first"
+    assert out.values["PICKER_MAX_CANDIDATES"] == "50"
+    assert out.values["PICKER_PREVIEW_CHARS"] == "600"
+
+    # Synthetic schema with a reserved client key: valid in config.json, omitted by a2a_jq_config load.
+    synth_schema = json.loads(SCHEMA.read_text())
+    synth_schema["keys"].append(
+        {"key": "client.future_reserved", "type": "int", "min": 1, "max": 10, "default": 5, "reserved": "future"}
+    )
+    s_path = tmp_path / "synth_schema.json"
+    s_path.write_text(json.dumps(synth_schema))
+    c_path = tmp_path / "synth_cfg.json"
+    c_path.write_text('{"client": {"future_reserved": 7}}\n')
+    jq_res = subprocess.run(
+        ["sh", "-c", f'. "{LIB}"; a2a_jq_config load claude-code "{c_path}" "{s_path}"'],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    names = {line.split("\t", 1)[0] for line in jq_res.stdout.splitlines()}
+    assert "FUTURE_RESERVED" not in names
 
 
 # ---- the environment is not a source ---------------------------------------------------------------

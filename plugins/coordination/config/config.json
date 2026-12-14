@@ -88,6 +88,9 @@
     "end_max_time_s": 1,
     "cli_connect_timeout_s": 5,
     "cli_reply_timeout_s": 60,
+    "a2a_route": "shortest",
+    "picker_max_candidates": 40,
+    "picker_preview_chars": 400,
     "hook_connect_timeout_s": 1,
     "hook_max_time_s": 2
   },

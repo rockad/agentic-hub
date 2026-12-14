@@ -98,7 +98,7 @@ Every setting of the server, the hooks and the tools is one JSON file, `${XDG_CO
 ```
 
 - Create the first file with `bin/a2a-config init` (every key at its default, mode 0600, never overwrites). Change a value with `bin/a2a-config set <key> <value>` or by editing the file, check it with `bin/a2a-config validate`, list every key with its effective value and source with `bin/a2a-config list`. Keys flagged `security` (for example `client.server_url`) need a real terminal and a typed phrase. No MCP tool and no skill writes the file.
-- **Precedence**, per key: environment (only the keys the schema marks `env override`: `A2A_LOG_LEVEL`, and `A2A_ROUTE` once the `/a2a:to` skill exists), then `harnesses.<harness>`, then the `client` or `server` section, then the default. Any other `A2A_*` variable is ignored and `a2a-doctor` names it and the key it maps to. Environment is otherwise only for bootstrap values (where the file is, ports, secret-file paths), the per-job value `A2A_OWNER_PID` and tests.
+- **Precedence**, per key: environment (only the keys the schema marks `env override`: `A2A_LOG_LEVEL`, and `A2A_ROUTE` read by `/coordination:to` via `bin/a2a-to-config`), then `harnesses.<harness>`, then the `client` or `server` section, then the default. Any other `A2A_*` variable is ignored and `a2a-doctor` names it and the key it maps to. Environment is otherwise only for bootstrap values (where the file is, ports, secret-file paths), the per-job value `A2A_OWNER_PID` and tests.
 - **Missing or invalid file:** the server refuses to start with one line naming the file and the fix. A hook logs the same, prints `[a2a] config.json is missing or invalid: run bin/a2a-doctor` where it prints a line at all, and exits 0 so the harness is never wedged. `a2a-doctor` reports a `FAIL`.
 - **`jq` is a hard dependency** of the hooks and the doctor: a missing `jq` is a doctor `FAIL` and a log line in the hook, never a silent default.
 - **Trust rule:** a hook treats a file you do not own, or one that group or other can write, as invalid (another account could otherwise change `client.server_url` and collect the bearer key).
@@ -106,6 +106,7 @@ Every setting of the server, the hooks and the tools is one JSON file, `${XDG_CO
 - **Upgrading from 0.2.x is a hard cut.** The old `A2A_*` tunables and `~/.config/a2a-coord/settings` stop being read in 0.3.0, with no bridge and no migration command: run `bin/a2a-config init`, then `set` what you had changed ([`docs/specs/config.md`](docs/specs/config.md) section 7).
 - A key file keeps its own path and mode (`~/.config/a2a-coord/keys/<harness>.key`, 0600). `harnesses.<harness>.key_file` can name another path. Claude Code strips credential-named environment variables when it spawns `headersHelper`, which is why the path is in the file and not in the environment.
 - Relevant hook timing and listener cap keys in `config.json`: `client.hook_connect_timeout_s` (`1`, `1..5`) and `client.hook_max_time_s` (`2`, `1..10`) bound `bin/a2a-state` (`POST /sessions/state`); `harnesses.antigravity.listen_max_s` (`0`, `0..604800`) and `harnesses.antigravity.listen_safety_cap_s` (`604800`, `60..604800`, with `listen_max_s <= listen_safety_cap_s`) bound `bin/a2a-agy-listen`.
+- **Interactive routing (`/coordination:to`):** `skills/to/SKILL.md` provides `/coordination:to [filter] [message]` for both harnesses, fetching live targets via `a2a_peers`, presenting a 4-option paginated picker with untrusted-label quoting (`alias:<alias>` vs `name:"<session_name>"`), confirming cross-machine sends, and routing via `SendMessage` or `a2a_send` using `bin/a2a-to-config` (`client.a2a_route` / `A2A_ROUTE`, `client.picker_max_candidates`, `client.picker_preview_chars`).
 
 ### Background sessions (no opt-in since 0.3.1)
 
@@ -229,9 +230,11 @@ plugins/coordination/
 ├── claude/hooks.json             # Claude hooks (named by the Claude manifest): "${CLAUDE_PLUGIN_ROOT}/bin/..." commands
 ├── claude/mcp.json               # Claude MCP entry a2a-coord (agy never sees it; there is no mcp_config.json here)
 ├── skills/a2a-wake/SKILL.md      # arm or disarm the opt-in agy idle wake (the listener only, no timer)
+├── skills/to/SKILL.md            # `/coordination:to [filter] [message]` interactive target picker and cross-harness router
 ├── bin/
 │   ├── a2a-lib.sh                # sourced config.json reader (jq) & per-harness key resolver
 │   ├── a2a-mcp-headers           # Claude MCP headersHelper: reads keys/claude-code.key
+│   ├── a2a-to-config             # config.json + A2A_ROUTE resolver for `/coordination:to`
 │   ├── a2a-register, a2a-state, a2a-listen, a2a-pending # Claude hooks
 │   ├── a2a-agy-session, a2a-agy-pending                 # agy hooks (agy only)
 │   ├── a2a-agy-listen            # opt-in idle-wake listener for agy, started by the session itself (skill a2a-wake), never a hook

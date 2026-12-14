@@ -7,7 +7,7 @@ reach a hook. These tests parse the library text and fail on any drift, in both 
 
 - every `client.*` and `harness.*` key of the schema that is not reserved has a branch;
 - every branch is a key of the schema (a stale branch is a dead name);
-- a reserved key (WS1-WS5: `a2a_route`, `picker_*`) has none, and is not emitted by the jq program;
+- a reserved key (if any exist in the schema) has none, and is not emitted by the jq program;
 - the names the jq program really emits (for both harnesses, with the defaults only) are exactly the branches;
 - the constant line in the library is the one the tests and the doctor spec name.
 
@@ -63,9 +63,9 @@ def schema_keys() -> list[dict]:
     return json.loads(SCHEMA.read_text())["keys"]
 
 
-def schema_names(*, reserved: bool) -> set[str]:
+def schema_names(*, reserved: bool, keys: list[dict] | None = None) -> set[str]:
     """The `A2A_C_` names (without the prefix) of the client.* and harness.* keys of the schema."""
-    keys = schema_keys()
+    keys = schema_keys() if keys is None else keys
     client = {k["key"].split(".", 1)[1] for k in keys if k["key"].startswith("client.")}
     names: set[str] = set()
     for k in keys:
@@ -99,7 +99,6 @@ def test_every_branch_assigns_the_variable_of_its_own_name():
 
 def test_a_reserved_key_has_no_branch():
     reserved = schema_names(reserved=True)
-    assert reserved, "the schema has no reserved key any more: this guard has nothing to guard"
     assert not reserved & set(branches()), sorted(reserved & set(branches()))
 
 
@@ -165,8 +164,9 @@ def test_the_guard_notices_a_branch_that_has_no_key():
 
 
 def test_the_guard_notices_a_branch_for_a_reserved_key():
+    synthetic_keys = [*schema_keys(), {"key": "client.future_reserved", "reserved": "future"}]
     mutated = lib_text().replace(
         "      LISTEN_POLL_S) A2A_C_LISTEN_POLL_S=$a2a_cfg_val ;;\n",
-        "      LISTEN_POLL_S) A2A_C_LISTEN_POLL_S=$a2a_cfg_val ;;\n      PICKER_MAX_CANDIDATES) A2A_C_PICKER_MAX_CANDIDATES=$a2a_cfg_val ;;\n",
+        "      LISTEN_POLL_S) A2A_C_LISTEN_POLL_S=$a2a_cfg_val ;;\n      FUTURE_RESERVED) A2A_C_FUTURE_RESERVED=$a2a_cfg_val ;;\n",
     )
-    assert schema_names(reserved=True) & set(branches(mutated)) == {"PICKER_MAX_CANDIDATES"}
+    assert schema_names(reserved=True, keys=synthetic_keys) & set(branches(mutated)) == {"FUTURE_RESERVED"}

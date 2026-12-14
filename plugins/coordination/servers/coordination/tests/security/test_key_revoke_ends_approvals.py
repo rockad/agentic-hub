@@ -25,30 +25,30 @@ def env(pg_db):
     return make_env(pg_db)
 
 
-def _is_live(env, task_id: str) -> bool:
-    async def check() -> bool:
+def _is_live(env, task_id: str) -> tuple[bool, str | None]:
+    async def check() -> tuple[bool, str | None]:
         row = await ApprovalStore(env.engine).get(task_id)
-        if row is None or row.ended_at is not None:
-            return False
+        if row is None:
+            return (False, "missing")
+        if row.ended_at is not None:
+            return (False, row.end_reason)
         now = env.clock.now()
         stored = await env.store.get(task_id)
         index = await env.store.get_index(task_id)
         if stored is None or index is None:
-            return False
+            return (False, "missing")
         sess = await env.service._dir.session(row.bound_handle)  # noqa: SLF001
         async with env.engine.connect() as conn:
             active_key = await has_active_key_for_principal(conn, row.peer_principal, now)
-        return (
-            evaluate_live_predicate(
-                row,
-                task=stored.task,
-                index=index,
-                session=sess,
-                active_key=active_key,
-                now=now,
-            )
-            is None
+        reason = evaluate_live_predicate(
+            row,
+            task=stored.task,
+            index=index,
+            session=sess,
+            active_key=active_key,
+            now=now,
         )
+        return (reason is None, reason)
 
     return run(check())
 
@@ -104,7 +104,7 @@ def test_revoking_last_local_key_ends_approval_while_second_key_or_grace_keeps_i
     rotated = run(key_admin.rotate({"key_id": env.keys.ids["claude"], "grace": "2h"}, "admin:uid1000"))
     new_key_id = parse_key(rotated["token"]).key_id
     assert "approval" in c_recip.call(env.keys.claude, "a2a_get", {"task_id": task.id}).tasks[0]
-    assert _is_live(env, task.id) is True
+    assert _is_live(env, task.id) == (True, None)
 
     # Revoke new key while old rotated key is still inside 2h grace window -> still active
     run(key_admin.revoke({"key_id": new_key_id}, "admin:uid1000"))
@@ -112,7 +112,7 @@ def test_revoking_last_local_key_ends_approval_while_second_key_or_grace_keeps_i
 
     # Advance past grace window (2h+) so NO active key remains for CARD_CLAUDE -> approval no longer live
     env.clock.advance(hours=3)
-    assert _is_live(env, task.id) is False
+    assert _is_live(env, task.id) == (False, "key_revoked")
 
 
 def test_revoking_remote_peer_key_ends_approvals_for_peer_principal_immediately(env):
@@ -144,7 +144,7 @@ def test_revoking_remote_peer_key_ends_approvals_for_peer_principal_immediately(
             await store.insert_in(conn, row)
 
     run(insert_row())
-    assert _is_live(env, task.id) is True
+    assert _is_live(env, task.id) == (True, None)
 
     keys_store = SqlKeyAdminStore(env.engine)
 
@@ -153,4 +153,4 @@ def test_revoking_remote_peer_key_ends_approvals_for_peer_principal_immediately(
 
     key_admin = KeyAdmin(env.config, env.clock, keys_store, env.audit_log, RevokeHooks(), card_exists)
     run(key_admin.revoke({"key_id": env.keys.ids["peer"]}, "admin:uid1000"))
-    assert _is_live(env, task.id) is False
+    assert _is_live(env, task.id) == (False, "key_revoked")

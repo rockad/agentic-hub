@@ -16,7 +16,7 @@ def env(pg_db):
     return make_env(pg_db)
 
 
-def _setup_approved(env, sender_handle: str | None, *, peer_handle_override: str | None = "__USE_SENDER__"):
+def _setup_approved(env, sender_handle: str | None):
     from coordination.admin.protocol import PHRASE_CHARS
     from coordination.admin.review import ReviewAdmin
 
@@ -112,7 +112,7 @@ def test_null_peer_handle_carries_no_followup_over(env):
     from coordination.store.tables import task_approvals
 
     env.add_session(H_CLAUDE)
-    _app, c_recip, task = _setup_approved(env, None, peer_handle_override=None)
+    _app, c_recip, task = _setup_approved(env, None)
 
     follow = pb.Message(message_id=str(uuid.uuid4()), context_id=task.context_id, task_id=task.id, role=pb.Role.ROLE_USER)
     follow.parts.add(text="card-level sender follow-up")

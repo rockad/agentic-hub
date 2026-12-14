@@ -6,10 +6,12 @@ import hashlib
 
 import pytest
 import sqlalchemy as sa
+from a2a.types import a2a_pb2 as pb
 from conftest import run
 from coordination.admin.protocol import AdminError
 from coordination.admin.review import ReviewAdmin
 from coordination.service import ApproveGate
+from coordination.service import coord as C
 from coordination.service.errors import ApprovalRefused, ReviewStale
 from mcp_helpers import H_CLAUDE, H_CLAUDE2, make_env
 
@@ -46,17 +48,32 @@ def _count_approvals(env) -> int:
 
 def test_approve_refuses_raced_followup_takeover_or_revive_and_rejects_held_task(pg_db):
     env = make_env(pg_db)
-    _app1, _c_target, c_sender, tid = _setup_awaiting(env)
+    _app1, c_target, c_sender, tid = _setup_awaiting(env)
     review = ReviewAdmin(env.service, env.store)
 
     # 1. Raced local follow-up between review.show and review.approve -> ReviewStale / AdminError
     shown = run(review.show({"task_id": tid, "page": 1}))
     nonce = shown["nonce"]
+    t1_before = run(env.store.get(tid)).task
+    sid1_sha = hashlib.sha256(c_target.session_id.encode()).hexdigest()
     assert not c_sender.call(
         env.keys.claude, "a2a_send", {"to": H_CLAUDE, "task_id": tid, "text": "actually run all"}
     ).is_error
     with pytest.raises((AdminError, ReviewStale, ApprovalRefused)):
         run(review.approve({"task_id": tid, "scope": "verify", "phrase": f"approve {tid[-6:]} verify {nonce}"}, "admin:uid1000"))
+    # Even if the target re-enters INPUT_REQUIRED / awaiting_human after the follow-up, the old ApproveGate refuses with ReviewStale
+    assert not c_target.call(
+        env.keys.claude, "a2a_respond", {"task_id": tid, "state": "input_required", "text": "clarified?"}
+    ).is_error
+    with pytest.raises(ReviewStale):
+        run(
+            env.service.approve(
+                tid,
+                scope="verify",
+                actor="admin:uid1000",
+                gate=ApproveGate(history_len=len(t1_before.history), total_pages=1, bound_mcp_sid_sha256=sid1_sha, revived_at=None),
+            )
+        )
     assert _count_approvals(env) == 0
 
     # 2. Raced handle takeover (bound_mcp_sid_sha256 changes) after review.show -> ReviewStale
@@ -128,3 +145,45 @@ def test_approve_refuses_a_held_task_whatever_its_stored_state(pg_db):
     assert _count_approvals(env) == 0
     idx = run(env.store.get_index(held.id))
     assert idx is not None and idx.hold == "quarantine"
+
+    # Local task with hold marker (coord.hold) forced on -> refused by review.show, review.approve, and service.approve
+    env_local = make_env(pg_db)
+    _app_l, c_local_target, _c_local_sender, local_tid = _setup_awaiting(env_local)
+    local_before = run(env_local.store.get(local_tid)).task
+    local_sid_sha = hashlib.sha256(c_local_target.session_id.encode()).hexdigest()
+    run(
+        env_local.store.transition(
+            local_tid,
+            allowed_from={pb.TaskState.TASK_STATE_INPUT_REQUIRED},
+            mutate=lambda t: C.coord_set(t, hold="quarantine"),
+        )
+    )
+    review_local = ReviewAdmin(env_local.service, env_local.store)
+    try:
+        shown_local = run(review_local.show({"task_id": local_tid, "page": 1}))
+    except AdminError:
+        pass
+    else:
+        assert "nonce" not in shown_local and not shown_local.get("approvable")
+    with pytest.raises((AdminError, ApprovalRefused)):
+        run(
+            review_local.approve(
+                {"task_id": local_tid, "scope": "read", "phrase": f"approve {local_tid[-6:]} read xxxxxx"},
+                "admin:uid1000",
+            )
+        )
+    with pytest.raises(ApprovalRefused):
+        run(
+            env_local.service.approve(
+                local_tid,
+                scope="read",
+                actor="admin:uid1000",
+                gate=ApproveGate(
+                    history_len=len(local_before.history),
+                    total_pages=1,
+                    bound_mcp_sid_sha256=local_sid_sha,
+                    revived_at=None,
+                ),
+            )
+        )
+    assert _count_approvals(env_local) == 0

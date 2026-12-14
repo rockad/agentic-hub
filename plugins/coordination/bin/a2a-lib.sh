@@ -11,7 +11,7 @@
 # servers/coordination/src/coordination/config_schema.json, which ships with the plugin; the same schema
 # drives the server loader (coordination.configfile) and `a2a-coord config`. There is no settings file,
 # no bridge and no fallback: the hooks read no tunable from the environment (the two env-override keys of
-# the schema, server.log_level and client.a2a_route, are the server's and a reserved one with no consumer).
+# the schema, server.log_level and client.a2a_route, are read by the server and bin/a2a-to-config, not the hooks).
 # Only the bootstrap, per-job and test variables are read: A2A_CONFIG_FILE, A2A_STATE_DIR, A2A_PROC_DIR,
 # A2A_OWNER_PID, A2A_TEST_*. Any other A2A_* variable is ignored (the doctor lists it), A2A_LISTEN_BACKGROUND included.
 #
@@ -318,6 +318,9 @@ a2a_load_config() {
       END_MAX_TIME_S) A2A_C_END_MAX_TIME_S=$a2a_cfg_val ;;
       CLI_CONNECT_TIMEOUT_S) A2A_C_CLI_CONNECT_TIMEOUT_S=$a2a_cfg_val ;;
       CLI_REPLY_TIMEOUT_S) A2A_C_CLI_REPLY_TIMEOUT_S=$a2a_cfg_val ;;
+      A2A_ROUTE) A2A_C_A2A_ROUTE=$a2a_cfg_val ;;
+      PICKER_MAX_CANDIDATES) A2A_C_PICKER_MAX_CANDIDATES=$a2a_cfg_val ;;
+      PICKER_PREVIEW_CHARS) A2A_C_PICKER_PREVIEW_CHARS=$a2a_cfg_val ;;
       HOOK_CONNECT_TIMEOUT_S) A2A_C_HOOK_CONNECT_TIMEOUT_S=$a2a_cfg_val ;;
       HOOK_MAX_TIME_S) A2A_C_HOOK_MAX_TIME_S=$a2a_cfg_val ;;
       CARD) A2A_C_CARD=$a2a_cfg_val ;;

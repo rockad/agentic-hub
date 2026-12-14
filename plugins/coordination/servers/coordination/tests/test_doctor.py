@@ -562,10 +562,11 @@ def run_copy(world: World, script: Path, *args: str, path: str | None = None, ru
 
 def test_all_scripts_are_found_and_the_version_is_printed(world):
     res = world.run("--no-network")
-    for name in ("a2a-register", "a2a-listen", "a2a-pending", "a2a-state", "a2a-agy-session", "a2a-agy-pending", "a2a-agy-listen"):
+    for name in ("a2a-register", "a2a-listen", "a2a-pending", "a2a-state", "a2a-agy-session", "a2a-agy-pending", "a2a-agy-listen", "a2a-to-config"):
         res.expect("OK", name, "present and executable")
     res.expect("OK", "a2a-lib.sh found next to a2a-doctor")
     res.expect("OK", "skills/a2a-wake/SKILL.md present")
+    res.expect("OK", "skills/to/SKILL.md present")
     expected = json.loads((PLUGIN_DIR / "plugin.json").read_text())["version"]
     res.expect("INFO", f"plugin version {expected}")
 
@@ -2242,4 +2243,13 @@ def test_a_missing_wake_skill_is_a_warning_not_a_fail(world):
     script = copy_plugin(world.tmp)  # the copy has no skills/ folder
     res = run_copy(world, script, "--no-network")
     res.expect("WARN", "skills/a2a-wake/SKILL.md not found")
+    res.expect("WARN", "skills/to/SKILL.md not found")
     assert res.code == 0, res.out
+
+
+def test_a_missing_to_config_is_a_fail(world):
+    script = copy_plugin(world.tmp)
+    (script.parent / "a2a-to-config").unlink()
+    res = run_copy(world, script, "--no-network")
+    res.expect("FAIL", "a2a-to-config is missing")
+    assert res.code == 1

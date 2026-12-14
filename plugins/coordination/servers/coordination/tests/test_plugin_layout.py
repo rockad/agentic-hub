@@ -43,6 +43,8 @@ CLAUDE_ONLY = {"a2a-register", "a2a-listen", "a2a-pending", "a2a-state"}
 DOCTOR = "a2a-doctor"
 # The host wrapper of `a2a-coord config ...`, run by hand, never as a hook (docs/specs/config.md section 4).
 CONFIG_CLI = "a2a-config"
+# The /coordination:to config helper, run by the skill, never as a hook (docs/specs/addressing-and-peer-trust.md section 8).
+TO_CONFIG = "a2a-to-config"
 # The Claude Code MCP headersHelper is run by Claude Code via claude/mcp.json, never as a hook.
 MCP_HELPER = "a2a-mcp-headers"
 CLAUDE_ROOT_PREFIX = "${CLAUDE_PLUGIN_ROOT}/bin/"
@@ -171,9 +173,10 @@ def test_the_agy_only_scripts_are_listed_in_the_agy_hooks_only():
 
 def test_the_bin_directory_holds_exactly_the_known_scripts_the_doctor_the_config_cli_and_the_lib():
     bin_dir = PLUGIN_DIR / "bin"
-    assert {p.name for p in bin_dir.iterdir()} == AGY_ONLY | CLAUDE_ONLY | {DOCTOR, MCP_HELPER, AGY_LISTEN, CONFIG_CLI, "a2a-lib.sh"}
+    assert {p.name for p in bin_dir.iterdir()} == AGY_ONLY | CLAUDE_ONLY | {DOCTOR, MCP_HELPER, AGY_LISTEN, CONFIG_CLI, TO_CONFIG, "a2a-lib.sh"}
     assert not is_executable(bin_dir / "a2a-lib.sh"), "the lib is sourced, never run"
     assert is_executable(bin_dir / CONFIG_CLI), "the config CLI is run by hand: it must be executable"
+    assert is_executable(bin_dir / TO_CONFIG), "the /coordination:to config helper must be executable"
     assert is_executable(bin_dir / DOCTOR), "the doctor is run by hand: it must be executable"
     assert is_executable(bin_dir / MCP_HELPER), "the MCP headers helper is run by Claude Code: it must be executable"
 
@@ -186,6 +189,7 @@ def test_neither_hooks_file_names_the_doctor_or_mcp_helper():
         assert DOCTOR not in text, f"{path.name} names the doctor"
         assert MCP_HELPER not in text, f"{path.name} names the MCP helper"
         assert CONFIG_CLI not in text, f"{path.name} names the config CLI"
+        assert TO_CONFIG not in text, f"{path.name} names the /coordination:to helper"
     assert DOCTOR not in {Path(c).name for _e, c, _t in agy_commands()}
     assert DOCTOR not in {re.search(r"/bin/([a-z0-9-]+)", c).group(1) for _e, c in claude_commands()}  # type: ignore[union-attr]
 
@@ -198,7 +202,7 @@ def test_every_hook_loads_config_json_before_it_reads_a_setting_and_no_script_re
         "A2A_CONFIG_FILE", "A2A_STATE_DIR", "A2A_PROC_DIR", "A2A_OWNER_PID",
         "A2A_RESOLVED_KEYFILE", "A2A_AGY_KEY", "A2A_JQ_PROG", "A2A_CONFIG_PATH", "A2A_SCHEMA_PATH", "A2A_API_KEY",
     }  # fmt: skip
-    for name in sorted(AGY_ONLY | CLAUDE_ONLY | {MCP_HELPER, AGY_LISTEN}):
+    for name in sorted(AGY_ONLY | CLAUDE_ONLY | {MCP_HELPER, AGY_LISTEN, TO_CONFIG}):
         code = [line for line in (PLUGIN_DIR / "bin" / name).read_text().splitlines() if not line.lstrip().startswith("#")]
         source = next((i for i, line in enumerate(code) if "a2a_load_config" in line), None)
         assert source is not None, f"{name} never loads config.json"
@@ -212,7 +216,16 @@ def test_every_hook_loads_config_json_before_it_reads_a_setting_and_no_script_re
                 if var.startswith(("A2A_C_", "A2A_CFG_")) or var in allowed:
                     assert var != "A2A_API_KEY" or line.lstrip().startswith("unset"), f"{name} reads A2A_API_KEY: {line}"
                     continue
+                if var == "A2A_ROUTE" and name == "a2a-lib.sh" and line.strip() == "A2A_ROUTE) A2A_C_A2A_ROUTE=$a2a_cfg_val ;;":
+                    continue
                 raise AssertionError(f"{name} uses {var}, which is neither config.json, a bootstrap nor a per-job variable: {line}")
+    for line in (PLUGIN_DIR / "bin" / TO_CONFIG).read_text().splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        for var in re.findall(r"A2A_[A-Z0-9_]+", line):
+            if var.startswith(("A2A_C_", "A2A_CFG_")) or var in (allowed | {"A2A_ROUTE"}):
+                continue
+            raise AssertionError(f"{TO_CONFIG} uses unexpected {var}: {line}")
 
 
 def test_the_doctor_loads_the_lib_and_the_config_cli_is_a_uv_wrapper():
@@ -289,11 +302,25 @@ def test_the_agy_listener_is_executable_and_in_neither_hooks_file():
 
 def test_the_agy_manifest_lists_the_wake_skill_and_the_skill_exists():
     agy = load(PLUGIN_DIR / "plugin.json")
-    assert agy["skills"] == ["skills/a2a-wake"]
-    skill = PLUGIN_DIR / "skills" / "a2a-wake" / "SKILL.md"
-    assert skill.is_file()
-    head, _, _ = skill.read_text().partition("\n---\n")
+    claude = load(PLUGIN_DIR / ".claude-plugin" / "plugin.json")
+    assert agy["skills"] == ["skills/a2a-wake", "skills/to"]
+    assert claude["skills"] == ["./skills/a2a-wake", "./skills/to"]
+    assert [f"./{s}" for s in agy["skills"]] == claude["skills"]
+
+    wake_skill = PLUGIN_DIR / "skills" / "a2a-wake" / "SKILL.md"
+    assert wake_skill.is_file()
+    head, _, _ = wake_skill.read_text().partition("\n---\n")
     assert head.startswith("---\nname: a2a-wake\n")
+
+    to_skill = PLUGIN_DIR / "skills" / "to" / "SKILL.md"
+    assert to_skill.is_file()
+    to_text = to_skill.read_text()
+    assert "disable-model-invocation: false" not in to_text
+    to_head, _, to_body = to_text.partition("\n---\n")
+    assert to_head.startswith("---\nname: to\n")
+    assert "disable-model-invocation: true" in to_head
+    for needle in ("labels come from other sessions", "bin/a2a-to-config", "a2a_peers", "a2a_send"):
+        assert needle in to_body, needle
 
 
 def test_the_wake_skill_carries_the_exact_arming_recipe():

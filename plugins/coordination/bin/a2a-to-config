@@ -1,0 +1,145 @@
+#!/bin/sh
+# a2a-to-config: resolve client config for /coordination:to (WS4,
+# docs/specs/addressing-and-peer-trust.md sections 8, 10, 11).
+#
+# Usage: a2a-to-config <claude-code|antigravity>
+# Output: single-line JSON:
+#   {"route":"shortest|a2a-first","max_candidates":N,"preview_chars":N,"note":null|"..."}
+# Exits 0 even on missing/invalid config so /coordination:to degrades gracefully.
+
+LC_ALL=C
+
+case $0 in
+  */*) bin_dir=${0%/*} ;;
+  *) bin_dir=. ;;
+esac
+[ -n "$bin_dir" ] || bin_dir=/
+
+harness=${1:-}
+route="shortest"
+max_candidates=40
+preview_chars=400
+note=""
+
+add_note() {
+  if [ -z "$note" ]; then
+    note=$1
+  else
+    note="$note; $1"
+  fi
+}
+
+is_uint() {
+  case $1 in
+    '' | *[!0-9]*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+strip_leading_zeros() {
+  slz_val=$1
+  while :; do
+    case $slz_val in
+      0?*) slz_val=${slz_val#0} ;;
+      *) break ;;
+    esac
+  done
+  printf '%s' "$slz_val"
+}
+
+emit_json() {
+  if command -v jq >/dev/null 2>&1; then
+    if [ -n "$note" ]; then
+      jq -cn \
+        --arg r "$route" \
+        --argjson mc "$max_candidates" \
+        --argjson pc "$preview_chars" \
+        --arg n "$note" \
+        '{route: $r, max_candidates: $mc, preview_chars: $pc, note: $n}'
+    else
+      jq -cn \
+        --arg r "$route" \
+        --argjson mc "$max_candidates" \
+        --argjson pc "$preview_chars" \
+        '{route: $r, max_candidates: $mc, preview_chars: $pc, note: null}'
+    fi
+  else
+    if [ -n "$note" ]; then
+      esc_note=$(printf '%s' "$note" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\n\r\t' '   ')
+      printf '{"route":"%s","max_candidates":%s,"preview_chars":%s,"note":"%s"}\n' \
+        "$route" "$max_candidates" "$preview_chars" "$esc_note"
+    else
+      printf '{"route":"%s","max_candidates":%s,"preview_chars":%s,"note":null}\n' \
+        "$route" "$max_candidates" "$preview_chars"
+    fi
+  fi
+}
+
+if [ "$#" -gt 1 ]; then
+  add_note "unexpected extra arguments; using defaults"
+else
+  case $harness in
+    claude-code | antigravity)
+      lib_file="$bin_dir/a2a-lib.sh"
+      if [ -r "$lib_file" ]; then
+        # shellcheck source=/dev/null
+        . "$lib_file"
+      fi
+      if command -v a2a_load_config >/dev/null 2>&1; then
+        if a2a_load_config "$harness" "$bin_dir"; then
+          if [ -n "${A2A_C_A2A_ROUTE:-}" ]; then
+            case $A2A_C_A2A_ROUTE in
+              shortest | a2a-first) route=$A2A_C_A2A_ROUTE ;;
+              *) add_note "unknown a2a.route value; using shortest" ;;
+            esac
+          fi
+          if [ -n "${A2A_C_PICKER_MAX_CANDIDATES:-}" ]; then
+            if is_uint "$A2A_C_PICKER_MAX_CANDIDATES"; then
+              mc_val=$(strip_leading_zeros "$A2A_C_PICKER_MAX_CANDIDATES")
+              if [ "$mc_val" -ge 4 ] && [ "$mc_val" -le 200 ]; then
+                max_candidates=$mc_val
+              else
+                add_note "picker.max_candidates out of bounds (4..200); using 40"
+              fi
+            else
+              add_note "invalid picker.max_candidates; using 40"
+            fi
+          fi
+          if [ -n "${A2A_C_PICKER_PREVIEW_CHARS:-}" ]; then
+            if is_uint "$A2A_C_PICKER_PREVIEW_CHARS"; then
+              pc_val=$(strip_leading_zeros "$A2A_C_PICKER_PREVIEW_CHARS")
+              if [ "$pc_val" -ge 80 ] && [ "$pc_val" -le 2000 ]; then
+                preview_chars=$pc_val
+              else
+                add_note "picker.preview_chars out of bounds (80..2000); using 400"
+              fi
+            else
+              add_note "invalid picker.preview_chars; using 400"
+            fi
+          fi
+        else
+          add_note "${A2A_CFG_NOTE:-config.json could not be loaded}; using defaults"
+        fi
+      else
+        add_note "a2a-lib.sh missing; using defaults"
+      fi
+      ;;
+    *)
+      add_note "invalid or missing harness argument; using defaults"
+      ;;
+  esac
+fi
+
+env_route=${A2A_ROUTE:-}
+if [ -n "$env_route" ]; then
+  case $env_route in
+    shortest | a2a-first) route=$env_route ;;
+    *)
+      route="shortest"
+      add_note "unknown A2A_ROUTE value; using shortest"
+      ;;
+  esac
+fi
+
+emit_json
+exit 0

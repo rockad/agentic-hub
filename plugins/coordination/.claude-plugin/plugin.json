@@ -12,6 +12,10 @@
     "claude-code",
     "antigravity"
   ],
+  "skills": [
+    "./skills/a2a-wake",
+    "./skills/to"
+  ],
   "hooks": "./claude/hooks.json",
   "mcpServers": "./claude/mcp.json"
 }

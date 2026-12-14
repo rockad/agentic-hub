@@ -215,7 +215,6 @@ class AuditLog:
         mode: str,
         bound_handle: str,
         origin: str,
-        first_digest: str,
         expires_at: datetime | str,
     ) -> AuditRow:
         return make_row(
@@ -228,7 +227,6 @@ class AuditLog:
             mode=mode,
             bound_handle=bound_handle,
             origin=origin,
-            first_digest=first_digest,
             expires_at=expires_at,
         )
 
@@ -261,7 +259,6 @@ class AuditLog:
         mode: str,
         bound_handle: str,
         origin: str,
-        first_digest: str,
         expires_at: datetime | str,
     ) -> AuditRow:
         row = self.approval_granted_row(
@@ -271,7 +268,6 @@ class AuditLog:
             mode=mode,
             bound_handle=bound_handle,
             origin=origin,
-            first_digest=first_digest,
             expires_at=expires_at,
         )
         await self._store.append_audit(row)

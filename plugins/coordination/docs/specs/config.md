@@ -161,7 +161,7 @@ Class: `file only` keys are set in the file; an `env override` key can also be s
 | `server.approval_ttl_h` | `24` | 1..72 | file only | yes | server restart | new in Z36 (addressing-and-peer-trust.md 10: approval.ttl_h) | Hours an approval of a held task stays valid (the approval cap). |
 | `server.approval_max_active_per_session` | `10` | 1..100 | file only | yes | server restart | new in Z36 (approval.max_active_per_session) | Most approvals one session can have active at once (quota of approve and release-act). |
 | `server.approval_view_ttl_s` | `900` | 60..3600 | file only | yes | server restart | new in Z36 (approval.view_ttl_s) | Seconds a recorded page view and its view-bound nonce stay valid. |
-| `server.approval_max_followups` | `5` | 0..50 | file only | yes | server restart | new in Z36 (approval.max_followups; proposed, awaiting the user's ruling) | Originator follow-ups one task-wide approval covers; 0 means no carry-over. |
+| `server.approval_max_followups` | `5` | 0..50 | file only | yes | server restart | new in Z36 (approval.max_followups) | Originator follow-ups one task-wide approval covers; 0 means no carry-over. |
 | `server.alias_stale_after_s` | `900` | 60..86400 | file only | yes | server restart | new in Z36 (alias.stale_after_s); equals the active window today | Seconds of silence after which an alias holder counts as stale. |
 | `server.alias_max_per_card` | `32` | 1..256 | file only | no | server restart | new in Z36 (alias.max_per_card) | Aliases one card may register. |
 | `server.state_write_limit_per_min` | `30` | 1..600 | file only | no | server restart | new in Z36 (state.write_limit_per_min) | Session state writes per minute (POST /sessions/state limit). |

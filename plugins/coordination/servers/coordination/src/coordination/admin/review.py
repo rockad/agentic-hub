@@ -79,6 +79,15 @@ def _as_utc(value: datetime | None) -> datetime | None:
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
+def _digest_match(phrase: Any, expected: str) -> bool:
+    if not isinstance(phrase, str):
+        return False
+    try:
+        return secrets.compare_digest(phrase.encode("utf-8"), expected.encode("utf-8"))
+    except (TypeError, ValueError):
+        return False
+
+
 def _coord(task: pb.Task) -> tuple[dict[str, Any], bool]:
     """The `coord` block and whether it could not be read: a NaN or infinite number in it does not serialise,
     and one such task must not break `review list` for every other task."""
@@ -449,6 +458,10 @@ class ReviewAdmin:
                 )
                 self._views[task.id] = view
             view.pages.add(paged.page)
+            if paged.total_pages > 1:
+                await self._service.record_review_page(
+                    task.id, history_len=len(task.history), page=page, total_pages=paged.total_pages
+                )
             if decision.complete and len(view.pages) == decision.total_pages and (
                 view.nonce is None or paged.page == decision.total_pages
             ):
@@ -522,7 +535,18 @@ class ReviewAdmin:
 
         stored = await self._tasks.get(task_id)
         history_len = len(stored.task.history) if stored is not None else None
-        view = self._active_view(task_id, history_len=history_len)
+        revived_at: datetime | None = None
+        if stored is not None and self._engine is not None:
+            index = await self._tasks.get_index(task_id)
+            if index is not None and index.to_handle:
+                async with self._engine.connect() as conn:
+                    row_revived = (
+                        await conn.execute(
+                            sa.select(sessions.c.revived_at).where(sessions.c.handle == index.to_handle)
+                        )
+                    ).scalar_one_or_none()
+                    revived_at = _as_utc(row_revived)
+        view = self._active_view(task_id, history_len=history_len, revived_at=revived_at)
         phrase = args.get("phrase")
         if view is None or view.nonce is None or len(view.pages) < view.total_pages:
             if isinstance(phrase, str):
@@ -532,7 +556,7 @@ class ReviewAdmin:
                 "no valid view-bound nonce; view every page with 'a2a-coord review show <task_id>' first",
             )
         expected = f"approve {task_id[-PHRASE_CHARS:]} {scope} {view.nonce}"
-        if not isinstance(phrase, str) or not secrets.compare_digest(phrase, expected):
+        if not _digest_match(phrase, expected):
             self._record_wrong_approve(task_id)
             raise AdminError("phrase_mismatch", "the typed phrase, scope, or nonce does not match; nothing was approved")
 

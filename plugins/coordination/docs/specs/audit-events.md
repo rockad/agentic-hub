@@ -54,7 +54,7 @@ Only `handle_probe_limited` and its two fields are fixed by the spec. The other 
 | `hold_released` | the releasing human | task id | none |
 | `hold_denied` | the denying human | task id | none |
 | `state_transition` | who caused it | task id | `task_id`, `from_state`, `to_state` |
-| `approval_granted` | admin caller | task id | `task_id`, `scope`, `mode`, `bound_handle`, `origin`, `first_digest`, `expires_at` |
+| `approval_granted` | admin caller | task id | `task_id`, `scope`, `mode`, `bound_handle`, `origin`, `expires_at` |
 | `approval_ended` | ending actor | task id | `task_id`, `end_reason` |
 | `approval_followup` | sending actor | task id | `task_id`, `after_approval_n` |
 | `budget_exhausted` | `system` | handle | `budget_per_h` |
@@ -93,7 +93,7 @@ Written during task approvals and follow-ups.
 
 | event | written when | subject | required detail |
 | --- | --- | --- | --- |
-| `approval_granted` | an admin approves a held task | task id | `task_id`, `scope`, `mode`, `bound_handle`, `origin`, `first_digest`, `expires_at` |
+| `approval_granted` | an admin approves a held task | task id | `task_id`, `scope`, `mode`, `bound_handle`, `origin`, `expires_at` |
 | `approval_ended` | an approval ends | task id | `task_id`, `end_reason` |
 | `approval_followup` | an originator sends a follow-up covered by approval | task id | `task_id`, `after_approval_n` |
 

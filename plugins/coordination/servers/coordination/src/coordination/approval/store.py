@@ -123,16 +123,30 @@ class ApprovalStore:
         )
         return int((await conn.execute(stmt)).scalar_one())
 
-    async def list_active(self, now: datetime, limit: int = 200) -> list[ApprovalRow]:
+    async def list_active(
+        self,
+        now: datetime,
+        limit: int = 200,
+        *,
+        after: tuple[datetime, str] | None = None,
+    ) -> list[ApprovalRow]:
         stmt = (
             sa.select(task_approvals)
             .where(
                 task_approvals.c.ended_at.is_(None),
                 task_approvals.c.expires_at > now,
             )
-            .order_by(task_approvals.c.approved_at.asc())
+            .order_by(task_approvals.c.approved_at.asc(), task_approvals.c.task_id.asc())
             .limit(limit)
         )
+        if after is not None:
+            after_at, after_id = after
+            stmt = stmt.where(
+                sa.or_(
+                    task_approvals.c.approved_at > after_at,
+                    sa.and_(task_approvals.c.approved_at == after_at, task_approvals.c.task_id > after_id),
+                )
+            )
         async with self._engine.connect() as conn:
             return [_from_row(r) for r in (await conn.execute(stmt)).all()]
 

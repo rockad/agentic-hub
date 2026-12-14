@@ -66,7 +66,7 @@ REQUIRED_DETAIL: dict[AuditEvent, frozenset[str]] = {
     AuditEvent.ALIAS_REGISTERED: frozenset({"alias", "card_id", "handle"}),
     AuditEvent.ALIAS_REBOUND: frozenset({"alias", "from_handle", "to_handle"}),
     AuditEvent.ALIAS_RELEASED: frozenset({"alias", "handle"}),
-    AuditEvent.APPROVAL_GRANTED: frozenset({"task_id", "scope", "mode", "bound_handle", "origin", "first_digest", "expires_at"}),
+    AuditEvent.APPROVAL_GRANTED: frozenset({"task_id", "scope", "mode", "bound_handle", "origin", "expires_at"}),
     AuditEvent.APPROVAL_ENDED: frozenset({"task_id", "end_reason"}),
     AuditEvent.APPROVAL_FOLLOWUP: frozenset({"task_id", "after_approval_n"}),
 }

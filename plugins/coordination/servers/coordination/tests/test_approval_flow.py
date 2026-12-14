@@ -735,3 +735,408 @@ def test_key_revoke_hook_sweep_and_cli_commands(pg_db, tmp_path):
         assert (await env.service._approvals.get(t3.id)).end_reason == "cap"  # noqa: SLF001
 
     run(third_task_sweep())
+
+
+def test_concurrent_followups_respect_max_followups_limit(pg_db):
+    env = make_env(pg_db, approval_max_followups=1)
+    env.add_session(H_CLAUDE)
+    env.add_session(H_MAC)
+
+    async def scenario():
+        sid = "mcp-sid-concurrent"
+        sid_sha = await _bind_session(env, H_CLAUDE, sid=sid)
+        env.service.bind_is_connected(lambda h, s: (h, s) == (H_CLAUDE, sid_sha))
+        sender = local_caller(CARD_MAC, H_MAC, key_id=env.keys.ids["mac"])
+        rec = local_caller(CARD_CLAUDE, H_CLAUDE, key_id=env.keys.ids["claude"])
+
+        tunables.install(env.config)
+        try:
+            t = await env.service.send_message(sender, CARD_CLAUDE, msg("Race check"), metadata=to_meta(H_CLAUDE))
+            await env.service.inbox(rec)
+            await env.service.respond(rec, t.id, "input_required", text="Which one?")
+            await _set_session_state(env, H_CLAUDE, "awaiting_human")
+            stored = await env.store.get(t.id)
+            gate = ApproveGate(
+                history_len=len(stored.task.history),
+                total_pages=1,
+                bound_mcp_sid_sha256=sid_sha,
+                revived_at=None,
+            )
+            await env.service.approve(t.id, scope="edit", actor="admin:test", gate=gate)
+            await env.service.respond(rec, t.id, "working", text="Started")
+
+            await asyncio.gather(
+                env.service.send_message(sender, CARD_CLAUDE, msg("Followup A", task_id=t.id)),
+                env.service.send_message(sender, CARD_CLAUDE, msg("Followup B", task_id=t.id)),
+            )
+            row = await env.service._approvals.get(t.id)  # noqa: SLF001
+            assert row is not None
+            assert row.end_reason == "followup_limit"
+
+            latest = (await env.store.get(t.id)).task
+            stamp, cov_u = await env.service.approval_stamp(
+                latest, None, viewer_handle=H_CLAUDE, is_bound_session=True, record_followup_audit=True
+            )
+            assert stamp is None and cov_u is None
+            return t.id
+        finally:
+            tunables.reset()
+
+    t_id = run(scenario())
+    ended_rows = [r for r in env.audit_rows("approval_ended") if r.subject == t_id]
+    assert len(ended_rows) == 1
+    assert (ended_rows[0].detail_json or {}).get("end_reason") == "followup_limit"
+
+
+def test_review_admin_show_and_approve_after_session_revive(pg_db):
+    env = make_env(pg_db)
+    env.add_session(H_CLAUDE)
+    env.add_session(H_MAC)
+
+    mcp_ep = build_endpoint(env.config, env.service, env.engine, env.clock, audit=env.audit_log)
+    env.service.bind_is_connected(mcp_ep.sessions.has_bound_session)
+    app = create_app(
+        env.config,
+        clock=env.clock,
+        audit=env.audit_log,
+        key_store=SqlApiKeyStore(env.engine),
+        mcp=mcp_ep,
+        identity=mcp_ep.identity,
+    )
+    c_rec = McpClient(TestClient(app, base_url=f"http://{HOST}"))
+    c_rec.initialize(env.keys.claude)
+    c_rec.call(env.keys.claude, "a2a_hello", {"handle": H_CLAUDE})
+
+    # End session, advance clock, then revive so sessions.revived_at is non-NULL
+    run(mcp_ep.identity.end(CARD_CLAUDE, handle=H_CLAUDE, key_id=env.keys.ids["claude"]))
+    env.clock.advance(minutes=5)
+    c_rec2 = McpClient(TestClient(app, base_url=f"http://{HOST}"))
+    c_rec2.initialize(env.keys.claude)
+    c_rec2.call(env.keys.claude, "a2a_hello", {"handle": H_CLAUDE})
+
+    async def scenario():
+        await _set_session_state(env, H_CLAUDE, "awaiting_human")
+        sender = local_caller(CARD_MAC, H_MAC, key_id=env.keys.ids["mac"])
+        rec = local_caller(CARD_CLAUDE, H_CLAUDE, key_id=env.keys.ids["claude"])
+        t = await env.service.send_message(sender, CARD_CLAUDE, msg("Revived session question"), metadata=to_meta(H_CLAUDE))
+        await env.service.inbox(rec)
+        await env.service.respond(rec, t.id, "input_required", text="Need revived approval?")
+
+        review = ReviewAdmin(
+            env.service,
+            env.store,
+            engine=env.engine,
+            clock=env.clock,
+            is_connected=mcp_ep.sessions.has_bound_session,
+        )
+        shown = await review.show({"task_id": t.id})
+        assert shown["revived_at"] is not None
+        assert shown["nonce"] is not None
+        phrase = f"approve {t.id[-PHRASE_CHARS:]} edit {shown['nonce']}"
+        res = await review.approve({"task_id": t.id, "scope": "edit", "phrase": phrase}, "admin:test")
+        assert res["state"] == "TASK_STATE_SUBMITTED"
+        assert res["scope"] == "edit"
+
+        # Fail closed if the session revives between review.show and review.approve
+        t2 = await env.service.send_message(sender, CARD_CLAUDE, msg("Mid-review revive"), metadata=to_meta(H_CLAUDE))
+        await env.service.inbox(rec)
+        await env.service.respond(rec, t2.id, "input_required", text="Approve me?")
+        shown2 = await review.show({"task_id": t2.id})
+        assert shown2["nonce"] is not None
+        env.clock.advance(seconds=5)
+        async with env.engine.begin() as conn:
+            await conn.execute(
+                sa.update(sessions).where(sessions.c.handle == H_CLAUDE).values(revived_at=env.clock.now())
+            )
+        with pytest.raises(AdminError) as exc:
+            await review.approve(
+                {"task_id": t2.id, "scope": "edit", "phrase": f"approve {t2.id[-PHRASE_CHARS:]} edit {shown2['nonce']}"},
+                "admin:test",
+            )
+        assert exc.value.code == "review_incomplete"
+
+    run(scenario())
+
+
+def test_review_admin_show_multipage_and_approve_local_task(pg_db):
+    import dataclasses
+
+    env = make_env(pg_db)
+    env.add_session(H_CLAUDE)
+    env.add_session(H_MAC)
+
+    async def scenario():
+        sid = "mcp-sid-multipage"
+        sid_sha = await _bind_session(env, H_CLAUDE, sid=sid)
+        env.service.bind_is_connected(lambda h, s: (h, s) == (H_CLAUDE, sid_sha))
+        sender = local_caller(CARD_MAC, H_MAC, key_id=env.keys.ids["mac"])
+        rec = local_caller(CARD_CLAUDE, H_CLAUDE, key_id=env.keys.ids["claude"])
+
+        tunables.install(dataclasses.replace(env.config, max_result_bytes=4096))
+        try:
+            t = await env.service.send_message(sender, CARD_CLAUDE, msg("part-1 " + ("a" * 1800)), metadata=to_meta(H_CLAUDE))
+            await env.service.inbox(rec)
+            await env.service.respond(rec, t.id, "working", text="part-2 " + ("b" * 1800))
+            await env.service.respond(rec, t.id, "input_required", text="part-3 " + ("c" * 1800))
+            await _set_session_state(env, H_CLAUDE, "awaiting_human")
+
+            review = ReviewAdmin(
+                env.service,
+                env.store,
+                engine=env.engine,
+                clock=env.clock,
+                is_connected=lambda h, s: (h, s) == (H_CLAUDE, sid_sha),
+            )
+            p1 = await review.show({"task_id": t.id, "page": 1})
+            assert p1["total_pages"] >= 2
+            assert p1.get("nonce") is None
+            assert p1["pages_viewed"] == [1]
+
+            last_show = p1
+            for page_n in range(2, p1["total_pages"] + 1):
+                last_show = await review.show({"task_id": t.id, "page": page_n})
+            assert last_show["nonce"] is not None
+            assert last_show["pages_viewed"] == list(range(1, p1["total_pages"] + 1))
+
+            phrase = f"approve {t.id[-PHRASE_CHARS:]} edit {last_show['nonce']}"
+            res = await review.approve({"task_id": t.id, "scope": "edit", "phrase": phrase}, "admin:test")
+            assert res["state"] == "TASK_STATE_SUBMITTED"
+            assert res["scope"] == "edit"
+        finally:
+            tunables.reset()
+
+    run(scenario())
+
+
+def test_session_end_after_approval_ends_live_approval(pg_db):
+    env = make_env(pg_db)
+    env.add_session(H_CLAUDE)
+    env.add_session(H_MAC)
+
+    mcp_ep = build_endpoint(env.config, env.service, env.engine, env.clock, audit=env.audit_log)
+    env.service.bind_is_connected(mcp_ep.sessions.has_bound_session)
+    app = create_app(
+        env.config,
+        clock=env.clock,
+        audit=env.audit_log,
+        key_store=SqlApiKeyStore(env.engine),
+        mcp=mcp_ep,
+        identity=mcp_ep.identity,
+    )
+    c_mac = McpClient(TestClient(app, base_url=f"http://{HOST}"))
+    c_mac.initialize(env.keys.mac)
+    c_mac.call(env.keys.mac, "a2a_hello", {"handle": H_MAC})
+    c_rec = McpClient(TestClient(app, base_url=f"http://{HOST}"))
+    c_rec.initialize(env.keys.claude)
+    c_rec.call(env.keys.claude, "a2a_hello", {"handle": H_CLAUDE})
+
+    task_id = c_mac.call(env.keys.mac, "a2a_send", {"to": H_CLAUDE, "text": "Do edit?"}).data["task_id"]
+    c_rec.call(env.keys.claude, "a2a_inbox", {})
+    c_rec.call(env.keys.claude, "a2a_respond", {"task_id": task_id, "state": "input_required", "text": "Sure?"})
+
+    async def approve_it():
+        await _set_session_state(env, H_CLAUDE, "awaiting_human")
+        review = ReviewAdmin(
+            env.service,
+            env.store,
+            engine=env.engine,
+            clock=env.clock,
+            is_connected=mcp_ep.sessions.has_bound_session,
+        )
+        s = await review.show({"task_id": task_id})
+        await review.approve(
+            {"task_id": task_id, "scope": "edit", "phrase": f"approve {task_id[-PHRASE_CHARS:]} edit {s['nonce']}"},
+            "admin:test",
+        )
+
+    run(approve_it())
+    live_read = c_rec.call(env.keys.claude, "a2a_get", {"task_id": task_id})
+    assert live_read.data["tasks"][0]["approval"]["scope"] == "edit"
+
+    # End the bound session -> live predicate detects ended session -> end_reason="session_ended"
+    run(mcp_ep.identity.end(CARD_CLAUDE, handle=H_CLAUDE, key_id=env.keys.ids["claude"]))
+
+    async def check_ended():
+        stored = await env.store.get(task_id)
+        stamp, cov_u = await env.service.approval_stamp(
+            stored.task, None, viewer_handle=H_CLAUDE, is_bound_session=True, record_followup_audit=True
+        )
+        assert stamp is None and cov_u is None
+        row = await env.service._approvals.get(task_id)  # noqa: SLF001
+        assert row is not None and row.end_reason == "session_ended"
+
+    run(check_ended())
+    assert any(
+        r.event == "approval_ended"
+        and r.subject == task_id
+        and (r.detail_json or {}).get("end_reason") == "session_ended"
+        for r in env.audit_rows()
+    )
+
+
+def test_approve_non_ascii_phrase_returns_phrase_mismatch_and_locks(pg_db):
+    env = make_env(pg_db)
+    task, sid_sha, _sender, _rec = _setup_local_question(env)
+    is_conn = lambda h, s: (h, s) == (H_CLAUDE, sid_sha)  # noqa: E731
+    env.service.bind_is_connected(is_conn)
+    review = ReviewAdmin(env.service, env.store, engine=env.engine, clock=env.clock, is_connected=is_conn)
+
+    async def scenario():
+        for _ in range(5):
+            s = await review.show({"task_id": task.id})
+            assert s["nonce"] is not None
+            with pytest.raises(AdminError) as exc:
+                await review.approve(
+                    {"task_id": task.id, "scope": "edit", "phrase": f"approve {task.id[-PHRASE_CHARS:]} edit café"},
+                    "admin:test",
+                )
+            assert exc.value.code == "phrase_mismatch"
+        s_last = await review.show({"task_id": task.id})
+        with pytest.raises(AdminError) as lock_exc:
+            await review.approve(
+                {"task_id": task.id, "scope": "edit", "phrase": f"approve {task.id[-PHRASE_CHARS:]} edit {s_last['nonce']}"},
+                "admin:test",
+            )
+        assert lock_exc.value.code == "phrase_locked"
+
+    run(scenario())
+
+
+def test_unbound_db_sid_fails_closed_on_mcp_tools(pg_db):
+    env = make_env(pg_db)
+    env.add_session(H_CLAUDE)
+    env.add_session(H_MAC)
+
+    mcp_ep = build_endpoint(env.config, env.service, env.engine, env.clock, audit=env.audit_log)
+    env.service.bind_is_connected(mcp_ep.sessions.has_bound_session)
+    app = create_app(
+        env.config,
+        clock=env.clock,
+        audit=env.audit_log,
+        key_store=SqlApiKeyStore(env.engine),
+        mcp=mcp_ep,
+        identity=mcp_ep.identity,
+    )
+    c_mac = McpClient(TestClient(app, base_url=f"http://{HOST}"))
+    c_mac.initialize(env.keys.mac)
+    c_mac.call(env.keys.mac, "a2a_hello", {"handle": H_MAC})
+    c_rec = McpClient(TestClient(app, base_url=f"http://{HOST}"))
+    c_rec.initialize(env.keys.claude)
+    c_rec.call(env.keys.claude, "a2a_hello", {"handle": H_CLAUDE})
+
+    task_id = c_mac.call(env.keys.mac, "a2a_send", {"to": H_CLAUDE, "text": "Sid fail-closed check"}).data["task_id"]
+    c_rec.call(env.keys.claude, "a2a_inbox", {})
+    c_rec.call(env.keys.claude, "a2a_respond", {"task_id": task_id, "state": "input_required", "text": "Question?"})
+
+    async def approve_and_wipe_db_sid():
+        await _set_session_state(env, H_CLAUDE, "awaiting_human")
+        review = ReviewAdmin(
+            env.service,
+            env.store,
+            engine=env.engine,
+            clock=env.clock,
+            is_connected=mcp_ep.sessions.has_bound_session,
+        )
+        s = await review.show({"task_id": task_id})
+        await review.approve(
+            {"task_id": task_id, "scope": "edit", "phrase": f"approve {task_id[-PHRASE_CHARS:]} edit {s['nonce']}"},
+            "admin:test",
+        )
+        # Clear DB bound_mcp_sid_sha256 while leaving in-memory McpSession.handle populated
+        async with env.engine.begin() as conn:
+            await conn.execute(
+                sa.update(sessions).where(sessions.c.handle == H_CLAUDE).values(bound_mcp_sid_sha256=None)
+            )
+
+    run(approve_and_wipe_db_sid())
+    got = c_rec.call(env.keys.claude, "a2a_get", {"task_id": task_id})
+    assert "approval" not in got.data["tasks"][0]
+    assert APPROVAL_NOTICE not in got.data["notice"]
+
+
+def test_sweep_pages_past_500_active_approvals(pg_db):
+    from datetime import timedelta
+
+    from coordination.store.tables import task_approvals
+    from coordination.store.task_store import StoredTask
+
+    env = make_env(pg_db)
+    env.add_session(H_CLAUDE)
+    env.add_session(H_MAC)
+
+    async def scenario():
+        now = env.clock.now()
+        sender = local_caller(CARD_MAC, H_MAC, key_id=env.keys.ids["mac"])
+        rec = local_caller(CARD_CLAUDE, H_CLAUDE, key_id=env.keys.ids["claude"])
+
+        # Real terminal task whose approval sorts AFTER 501 active non-terminal rows
+        t_done = await env.service.send_message(sender, CARD_CLAUDE, msg("Finished beyond 500"), metadata=to_meta(H_CLAUDE))
+        await env.service.inbox(rec)
+        await env.service.respond(rec, t_done.id, "completed", text="Done")
+
+        rows = [
+            {
+                "task_id": f"dummy-active-{i:04d}",
+                "body_sha256": "a" * 64,
+                "scope": "read",
+                "bound_handle": H_CLAUDE,
+                "peer_principal": CARD_MAC,
+                "peer_handle": H_MAC,
+                "origin": "local",
+                "mode": "approve",
+                "covered_messages": 1,
+                "covered_user_messages": 1,
+                "approved_at": now + timedelta(microseconds=i),
+                "expires_at": now + timedelta(hours=24),
+                "max_followups": 5,
+                "approved_by": "admin:test",
+                "ended_at": None,
+                "end_reason": None,
+            }
+            for i in range(501)
+        ]
+        rows.append(
+            {
+                "task_id": t_done.id,
+                "body_sha256": "b" * 64,
+                "scope": "read",
+                "bound_handle": H_CLAUDE,
+                "peer_principal": CARD_MAC,
+                "peer_handle": H_MAC,
+                "origin": "local",
+                "mode": "approve",
+                "covered_messages": 1,
+                "covered_user_messages": 1,
+                "approved_at": now + timedelta(seconds=10),
+                "expires_at": now + timedelta(hours=24),
+                "max_followups": 5,
+                "approved_by": "admin:test",
+                "ended_at": None,
+                "end_reason": None,
+            }
+        )
+        async with env.engine.begin() as conn:
+            await conn.execute(sa.insert(task_approvals), rows)
+
+        dummy_task = pb.Task(id="dummy-active", context_id="ctx")
+        dummy_task.status.state = pb.TaskState.TASK_STATE_WORKING
+        orig_get = env.store.get
+
+        async def fake_get(tid: str):
+            if tid.startswith("dummy-active-"):
+                return StoredTask(task=dummy_task, version=1)
+            return await orig_get(tid)
+
+        env.store.get = fake_get
+        try:
+            res = await env.service.sweep()
+        finally:
+            env.store.get = orig_get
+
+        assert res.approvals_ended == 1
+        done_row = await env.service._approvals.get(t_done.id)  # noqa: SLF001
+        assert done_row is not None and done_row.end_reason == "task_end"
+        dummy_row = await env.service._approvals.get("dummy-active-0000")  # noqa: SLF001
+        assert dummy_row is not None and dummy_row.ended_at is None
+
+    run(scenario())

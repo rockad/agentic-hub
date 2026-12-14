@@ -487,4 +487,7 @@ def _session(row: sa.Row) -> Session:
         last_seen_at=row.last_seen_at,
         ended_at=row.ended_at,
         wake_opted_in=row.wake_opted_in,
+        revived_at=getattr(row, "revived_at", None),
+        rebound_at=getattr(row, "rebound_at", None),
+        bound_mcp_sid_sha256=getattr(row, "bound_mcp_sid_sha256", None),
     )

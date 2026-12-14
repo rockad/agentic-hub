@@ -1164,8 +1164,11 @@ class CoordinationService:
             raise InvalidParams("not a page of this task")
 
         def mutate(t: pb.Task) -> None:
-            if logical_state(t) is not State.QUARANTINED:
-                raise UnsupportedOperation("the task is not held")
+            st = logical_state(t)
+            if st is not State.QUARANTINED and not (
+                st is State.INPUT_REQUIRED and C.coord_get(t).get("origin") == "local"
+            ):
+                raise UnsupportedOperation("the task is not held or awaiting approval")
             if len(t.history) != history_len:
                 raise ReviewStale("the task changed since it was shown")
             pages = set(C.review_view_pages(t, history_len, total_pages))
@@ -1357,7 +1360,6 @@ class CoordinationService:
                     mode="approve",
                     bound_handle=bound_handle,
                     origin=index.origin,
-                    first_digest=body_sha256,
                     expires_at=expires_at.isoformat(),
                 )
             ]
@@ -1583,12 +1585,22 @@ class CoordinationService:
                 if await self._approvals.mark_ended(task_id, now, "cap"):
                     approvals_ended += 1
                     await self._audit.approval_ended(actor=SYSTEM_ACTOR, task_id=task_id, end_reason="cap")
-            for row in await self._approvals.list_active(now, limit=500):
-                stored = await self._store.get(row.task_id)
-                if stored is None or logical_state(stored.task) in TERMINAL:
-                    if await self._approvals.mark_ended(row.task_id, now, "task_end"):
-                        approvals_ended += 1
-                        await self._audit.approval_ended(actor=SYSTEM_ACTOR, task_id=row.task_id, end_reason="task_end")
+            after: tuple[datetime, str] | None = None
+            page_size = 500
+            while True:
+                batch = await self._approvals.list_active(now, limit=page_size, after=after)
+                if not batch:
+                    break
+                for row in batch:
+                    stored = await self._store.get(row.task_id)
+                    if stored is None or logical_state(stored.task) in TERMINAL:
+                        if await self._approvals.mark_ended(row.task_id, now, "task_end"):
+                            approvals_ended += 1
+                            await self._audit.approval_ended(actor=SYSTEM_ACTOR, task_id=row.task_id, end_reason="task_end")
+                if len(batch) < page_size:
+                    break
+                last = batch[-1]
+                after = (last.approved_at, last.task_id)
         self._limiter.forget_idle()
         return SweepResult(ended, submitted, held, failed, requeued, approvals_ended)
 

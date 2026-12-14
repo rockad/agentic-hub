@@ -35,6 +35,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import secrets
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -615,10 +616,18 @@ class McpTools:
             reserve = _round_up(_CURSOR_FIELD + len(token) + 64)
         raise ToolError("internal_error", "The page could not be sized.")
 
-    def _is_bound_caller(self, ctx: CallContext, handle: str) -> bool:
+    async def _is_bound_caller(self, ctx: CallContext, handle: str) -> bool:
         """True only when the caller proved live possession of `handle` via Mcp-Session-Id binding (never handle-arg fallback, R-M1)."""
         card = ctx.principal.card_id
-        return card is not None and not is_agy_card(card) and ctx.session.handle == handle
+        if card is None or is_agy_card(card) or ctx.session.handle != handle:
+            return False
+        if not ctx.session.session_id:
+            return False
+        session = await self._registry.by_handle(handle)
+        if session is None or session.ended or not session.bound_mcp_sid_sha256:
+            return False
+        sid_sha = hashlib.sha256(ctx.session.session_id.encode()).hexdigest()
+        return secrets.compare_digest(session.bound_mcp_sid_sha256, sid_sha)
 
     # -- identity ------------------------------------------------------------------------
 
@@ -867,7 +876,7 @@ class McpTools:
         `a2a_wait` shows in front of the items; approved local incoming items are partitioned into separate
         pages from unapproved/remote/watched items (spec 6.5)."""
         budget = ScanBudget()  # one for the whole call: what the call renders is bounded, not each task
-        is_bound = self._is_bound_caller(ctx, handle)
+        is_bound = await self._is_bound_caller(ctx, handle)
         approved_dicts: list[dict[str, Any]] = []
         plain_dicts: list[dict[str, Any]] = []
         for i in items:
@@ -950,7 +959,7 @@ class McpTools:
     async def _get(self, ctx: CallContext, args: dict[str, Any]) -> dict[str, Any]:
         handle = await self._handle(ctx, args)
         caller = self._caller(ctx, handle)
-        is_bound = self._is_bound_caller(ctx, handle)
+        is_bound = await self._is_bound_caller(ctx, handle)
         length = args.get("history_length", 20)
         task_id = args["task_id"]
         state = {"task_id": task_id, "history_length": length}

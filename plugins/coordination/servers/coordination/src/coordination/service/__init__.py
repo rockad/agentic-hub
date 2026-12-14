@@ -9,6 +9,7 @@ from coordination.service.states import Actor, State
 from coordination.service.types import (
     LOCAL_HARNESS,
     REMOTE_PEER,
+    ApproveGate,
     Caller,
     InboxItem,
     InboxResult,
@@ -25,6 +26,7 @@ __all__ = [
     "LOCAL_HARNESS",
     "REMOTE_PEER",
     "Actor",
+    "ApproveGate",
     "Caller",
     "CoordinationService",
     "Directory",

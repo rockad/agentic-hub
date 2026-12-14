@@ -104,12 +104,13 @@ def test_only_the_admin_actor_may_move_a_held_task_to_submitted_and_only_the_hoo
     assert {(f, t, a) for f, t, a in TRANSITIONS if f is State.QUARANTINED and t is State.SUBMITTED} == {
         (State.QUARANTINED, State.SUBMITTED, Actor.ADMIN)
     }
-    # In the service, the ADMIN actor is named by exactly two functions, `release_hold` and `deny_hold`.
+    # In the service, the ADMIN actor is named by `release_hold`, `deny_hold` and `approve`.
     users = _find(lambda n: isinstance(n, ast.Attribute) and n.attr == "ADMIN" and isinstance(n.value, ast.Name) and n.value.id == "Actor")
     assert sorted(set(users)) == [
+        ("service/service.py", "CoordinationService.approve"),
         ("service/service.py", "CoordinationService.deny_hold"),
         ("service/service.py", "CoordinationService.release_hold"),
-        ("service/states.py", "<module>"),  # the transition table itself (two rows)
+        ("service/states.py", "<module>"),  # the transition table itself
     ]
 
 

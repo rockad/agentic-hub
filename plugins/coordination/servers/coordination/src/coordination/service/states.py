@@ -23,6 +23,7 @@ from __future__ import annotations
 from enum import StrEnum
 
 from a2a.types import a2a_pb2 as pb
+
 from coordination.service.coord import coord_get
 
 S = pb.TaskState
@@ -97,6 +98,8 @@ TRANSITIONS: frozenset[tuple[State, State, Actor]] = frozenset(
         *_rows(State.QUARANTINED, State.CANCELED, Actor.ORIGINATOR),
         # A remote originator's follow-up to a task that was already released puts it back on hold (M1).
         *_rows((State.SUBMITTED, State.WORKING, State.INPUT_REQUIRED), State.QUARANTINED, Actor.ORIGINATOR),
+        # Admin approval moving a waiting local task to SUBMITTED (WS2, spec F7).
+        *_rows(State.INPUT_REQUIRED, State.SUBMITTED, Actor.ADMIN),
         # SUBMITTED: confirmation, one-step confirm and move, cancel, expiry.
         *_rows(State.SUBMITTED, State.WORKING, Actor.RECIPIENT),
         *_rows(State.SUBMITTED, _RESPOND, Actor.RECIPIENT),

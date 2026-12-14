@@ -25,6 +25,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from dataclasses import dataclass
+import hashlib
 
 from coordination import tunables
 from coordination.clock import Clock
@@ -172,6 +173,13 @@ class McpSessions:
         for sid in gone:
             del self._by_id[sid]
         return len(gone)
+
+    def has_bound_session(self, handle: str, sid_sha256: str) -> bool:
+        self._expire()
+        for s in self._by_id.values():
+            if s.handle == handle and hashlib.sha256(s.session_id.encode()).hexdigest() == sid_sha256:
+                return True
+        return False
 
     def _expire(self) -> None:
         now = self._clock.monotonic()

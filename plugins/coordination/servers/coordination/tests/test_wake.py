@@ -218,7 +218,7 @@ def test_status_403_on_revoke_closes_the_parked_request_through_the_admin_hook(w
             for h in (H_CLAUDE, H_CLAUDE2, H_MAC1):
                 await wk.parked(h)
             result = await ops.run("key.revoke", {"key_id": wk.keys.ids["claude"]}, "admin:test")
-            assert result["closed"] == {"mcp": 0, "wake": 2} and result["hook_failures"] == []
+            assert result["closed"] == {"mcp": 0, "approvals": 0, "wake": 2} and result["hook_failures"] == []
             for t in (mine, sibling):
                 r = await wk.settle(t)
                 assert r.status_code == 403 and r.content == b""

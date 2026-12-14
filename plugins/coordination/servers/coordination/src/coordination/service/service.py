@@ -40,15 +40,20 @@ import asyncio
 import hashlib
 import logging
 import uuid
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import sqlalchemy as sa
 from google.protobuf import json_format
 
 from a2a.types import a2a_pb2 as pb
 from coordination import tunables
+from coordination.approval.digest import UnapprovableTask, first_message_digest
+from coordination.approval.scopes import valid_scope
+from coordination.approval.service import evaluate_live_predicate, has_active_key_for_principal
+from coordination.approval.store import ApprovalRow, ApprovalStore
 from coordination.audit.events import AuditRow
 from coordination.audit.log import SYSTEM_ACTOR, AuditLog
 from coordination.clock import Clock
@@ -57,6 +62,7 @@ from coordination.service import offers
 from coordination.service.directory import Directory, Session
 from coordination.service.errors import (
     AlreadyClaimed,
+    ApprovalRefused,
     CardNotAllowed,
     ContentTypeNotSupported,
     Forbidden,
@@ -90,6 +96,7 @@ from coordination.service.types import (
     HANDLE_RE,
     REMOTE_PEER,
     Caller,
+    ApproveGate,
     InboxItem,
     InboxResult,
     ReleaseGate,
@@ -102,6 +109,7 @@ from coordination.service.types import (
     card_of,
     derive_task_id,
 )
+from coordination.store.tables import cards, sessions, task_approvals
 from coordination.store.task_store import (
     CoordTaskStore,
     HeldCap,
@@ -171,6 +179,8 @@ class CoordinationService:
         notifier: Notifier | None = None,
         limiter: SlidingWindowLimiter | None = None,
         idle_ender: IdleEnder | None = None,
+        approvals: ApprovalStore | None = None,
+        is_connected: Callable[[str, str], bool] | None = None,
     ) -> None:
         self._store = store
         self._dir = directory
@@ -181,12 +191,21 @@ class CoordinationService:
         self._notifier = notifier
         self._limiter = limiter if limiter is not None else SlidingWindowLimiter(clock)
         self._idle_ender = idle_ender
+        engine = getattr(directory, "_engine", None)
+        self._approvals = (
+            approvals if approvals is not None else (ApprovalStore(engine) if engine is not None else None)
+        )
+        self._is_connected = is_connected
 
     def bind_idle_ender(self, idle_ender: IdleEnder) -> None:
         """Hand the sweep the function that ends idle sessions by name (Z18). The identity service
         is built after this one (it takes `pending_count`), so the app binds it here, as it binds
         the wake service."""
         self._idle_ender = idle_ender
+
+    def bind_is_connected(self, is_connected: Callable[[str, str], bool]) -> None:
+        """Hand the live-binding check from `McpSessions.has_bound_session` (WS2, R2-m1)."""
+        self._is_connected = is_connected
 
     # ======================================================================================
     # SendMessage
@@ -462,7 +481,7 @@ class CoordinationService:
         appended = pb.Message()
         appended.CopyFrom(message)
         appended.task_id, appended.context_id = task.id, task.context_id
-        C.sanitize_message_metadata(appended, None)
+        C.sanitize_message_metadata(appended, None, from_handle=caller.handle)
         reoffer = state is State.INPUT_REQUIRED and not rehold
 
         def mutate(t: pb.Task) -> None:
@@ -517,6 +536,50 @@ class CoordinationService:
                 rows.append(self._audit.hold_entered_row(actor=caller.actor, task_id=task.id, origin=caller.origin))
             return rows
 
+        async def tx_post(session: Any, before: pb.Task, after: pb.Task) -> Sequence[AuditRow]:
+            if rehold or self._approvals is None:
+                return ()
+            locked = (
+                await session.execute(
+                    sa.select(task_approvals).where(task_approvals.c.task_id == task.id).with_for_update()
+                )
+            ).first()
+            if locked is None or locked.ended_at is not None:
+                return ()
+            row = await self._approvals.get_in(session, task.id)
+            if row is None or row.ended_at is not None:
+                return ()
+            bound_sess = await self._dir.session(row.bound_handle)
+            active_key = await has_active_key_for_principal(session, row.peer_principal, now)
+            end_reason = evaluate_live_predicate(
+                row,
+                task=before,
+                index=index,
+                session=bound_sess,
+                active_key=active_key,
+                now=now,
+            )
+            if end_reason is None:
+                sender_handle = caller.handle
+                if row.peer_handle is None or sender_handle != row.peer_handle or sender_handle == row.bound_handle:
+                    end_reason = "foreign_followup"
+                else:
+                    sender_sess = await self._dir.session(sender_handle)
+                    if sender_sess is None or (
+                        sender_sess.rebound_at is not None and _as_utc(sender_sess.rebound_at) > _as_utc(row.approved_at)
+                    ):
+                        end_reason = "peer_rebound"
+                    else:
+                        user_msgs = sum(1 for m in after.history if m.role == pb.Role.ROLE_USER)
+                        if user_msgs - row.covered_user_messages > row.max_followups:
+                            end_reason = "followup_limit"
+            if end_reason is None:
+                return ()
+            changed = await self._approvals.mark_ended_in(session, task.id, now, end_reason)
+            if not changed:
+                return ()
+            return [self._audit.approval_ended_row(actor=caller.actor, task_id=task.id, end_reason=end_reason)]
+
         try:
             result = await self._guarded_transition(
                 task.id,
@@ -527,6 +590,7 @@ class CoordinationService:
                 audit=audit,
                 # The check above is only the early exit: this one runs inside the write, under a per-peer lock.
                 held_cap=HeldCap(caller.principal, tunables.get().held_per_peer_max) if rehold else None,
+                tx_post=tx_post,
             )
         except HeldCapReached:
             raise QuotaExceeded("held-task quota for this peer", tunables.get().held_quota_retry_after_s) from None
@@ -920,6 +984,7 @@ class CoordinationService:
                 to=to_state,
                 actor=Actor.RECIPIENT,
                 who=caller.actor,
+                expect_from=sources(to_state, Actor.RECIPIENT),
                 viewer=caller.viewer,
                 mutate=extra,
                 index_update=lambda _b, _a: values,
@@ -1063,6 +1128,7 @@ class CoordinationService:
                 to=State.CANCELED,
                 actor=Actor.ORIGINATOR,
                 who=caller.actor,
+                expect_from=sources(State.CANCELED, Actor.ORIGINATOR),
                 viewer=caller.viewer,
                 mutate=extra,
                 index_update=lambda _b, _a: {"expires_at": None, "next_offer_at": None},
@@ -1098,8 +1164,11 @@ class CoordinationService:
             raise InvalidParams("not a page of this task")
 
         def mutate(t: pb.Task) -> None:
-            if logical_state(t) is not State.QUARANTINED:
-                raise UnsupportedOperation("the task is not held")
+            st = logical_state(t)
+            if st is not State.QUARANTINED and not (
+                st is State.INPUT_REQUIRED and C.coord_get(t).get("origin") == "local"
+            ):
+                raise UnsupportedOperation("the task is not held or awaiting approval")
             if len(t.history) != history_len:
                 raise ReviewStale("the task changed since it was shown")
             pages = set(C.review_view_pages(t, history_len, total_pages))
@@ -1144,6 +1213,7 @@ class CoordinationService:
             to=State.SUBMITTED,
             actor=Actor.ADMIN,
             who=actor,
+            expect_from={State.QUARANTINED},
             # `reviewed`: how many messages this release covered, so `review show` of a later re-hold
             # (a remote follow-up, M1) shows only what was added since.
             mutate=lambda t, _was: self._release_mutate(t, gate),
@@ -1174,11 +1244,305 @@ class CoordinationService:
             to=State.REJECTED,
             actor=Actor.ADMIN,
             who=actor,
+            expect_from={State.QUARANTINED},
             mutate=lambda t, _was: C.coord_set(t, reason=C.REASON_DENIED, reviewView=None),
             index_update=lambda _b, _a: {"expires_at": None},
             extra_rows=lambda: [self._audit.hold_denied_row(actor=actor, task_id=task_id)],
         )
         return await self._view(result.task, await self._store.get_index(task_id))
+
+    async def approve(
+        self,
+        task_id: str,
+        *,
+        scope: str,
+        to_handle: str | None = None,
+        actor: str,
+        gate: ApproveGate,
+    ) -> tuple[pb.Task, ApprovalRow]:
+        """`a2a-coord review approve`: `INPUT_REQUIRED` to `SUBMITTED` (WS2, spec 5.3, F7, X-1)."""
+        _require_actor(actor)
+        if not valid_scope(scope):
+            raise ApprovalRefused("invalid_scope", f"unsupported approval scope {scope!r}")
+        stored = await self._store.get(task_id)
+        index = await self._store.get_index(task_id)
+        if stored is None or index is None:
+            raise TaskNotFound(task_id)
+        if index.origin != "local":
+            raise ApprovalRefused("remote_task", "remote tasks cannot be approved; use review release")
+        if index.hold is not None or logical_state(stored.task) is not State.INPUT_REQUIRED:
+            raise ApprovalRefused("invalid_state", "task is not in INPUT_REQUIRED")
+        bound_handle = index.to_handle
+        if not bound_handle:
+            raise ApprovalRefused("not_bound", "task has no bound session")
+        if to_handle is not None and to_handle != bound_handle:
+            raise ApprovalRefused("wrong_recipient", f"task is bound to {bound_handle}, not {to_handle}")
+        bound_card = card_of(bound_handle) or index.to_card
+        async with self._dir._engine.connect() as conn:  # noqa: SLF001
+            harness = (
+                await conn.execute(sa.select(cards.c.harness).where(cards.c.card_id == bound_card))
+            ).scalar_one_or_none()
+        if harness == "antigravity" or bound_handle.startswith("antigravity@"):
+            raise ApprovalRefused("unsupported_harness", "antigravity sessions cannot be approved yet")
+        try:
+            body_sha256 = first_message_digest(stored.task)
+        except UnapprovableTask as exc:
+            raise ApprovalRefused("unapprovable", str(exc)) from None
+
+        now = self._clock.now()
+        cfg = tunables.get()
+        expires_at = now + timedelta(hours=cfg.approval_ttl_h)
+        max_followups = cfg.approval_max_followups
+        raw_from = C.coord_get(stored.task).get("from")
+        peer_handle = raw_from if (isinstance(raw_from, str) and "/" in raw_from) else None
+        granted_row: ApprovalRow | None = None
+
+        async def tx_pre(session: Any, before: pb.Task) -> None:
+            srow = (
+                await session.execute(sa.select(sessions).where(sessions.c.handle == bound_handle).with_for_update())
+            ).one_or_none()
+            if srow is None or srow.ended_at is not None:
+                raise ApprovalRefused("session_ended", "bound session is not live")
+            if srow.state != "awaiting_human":
+                raise ApprovalRefused("invalid_state", "bound session is not awaiting_human")
+            if not srow.bound_mcp_sid_sha256:
+                raise ApprovalRefused("not_bound_since_upgrade", "bound session has no persisted Mcp-Session-Id")
+            if self._is_connected is None or not self._is_connected(bound_handle, srow.bound_mcp_sid_sha256):
+                raise ApprovalRefused(
+                    "not_connected",
+                    "the session has not reconnected since the server started or its binding expired; "
+                    "wake it, let it call a2a_inbox, then approve",
+                )
+            if (
+                len(before.history) != gate.history_len
+                or srow.bound_mcp_sid_sha256 != gate.bound_mcp_sid_sha256
+                or _as_utc(srow.revived_at) != _as_utc(gate.revived_at)
+            ):
+                raise ReviewStale("the task or session binding changed since it was shown")
+            if gate.total_pages > 1:
+                seen = C.review_view_pages(before, gate.history_len, gate.total_pages)
+                if len(seen) != gate.total_pages:
+                    raise ReviewIncomplete(f"the reviewer has viewed {len(seen)} of {gate.total_pages} pages")
+            existing = await self._approvals.get_in(session, task_id)
+            if existing is not None and existing.ended_at is None:
+                raise ApprovalRefused("already_approved", "task already has an active approval")
+            active_count = await self._approvals.count_active_for_session_in(session, bound_handle, now)
+            if active_count >= cfg.approval_max_active_per_session:
+                raise ApprovalRefused("quota", "active approval quota exceeded for bound session")
+
+        async def tx_post(session: Any, before: pb.Task, _after: pb.Task) -> Sequence[AuditRow]:
+            nonlocal granted_row
+            row = ApprovalRow(
+                task_id=task_id,
+                body_sha256=body_sha256,
+                scope=scope,
+                bound_handle=bound_handle,
+                peer_principal=index.from_principal,
+                peer_handle=peer_handle,
+                origin=index.origin,
+                mode="approve",
+                covered_messages=len(before.history),
+                covered_user_messages=sum(1 for m in before.history if m.role == pb.Role.ROLE_USER),
+                approved_at=now,
+                expires_at=expires_at,
+                max_followups=max_followups,
+                approved_by=actor,
+                ended_at=None,
+                end_reason=None,
+            )
+            await self._approvals.insert_in(session, row)
+            granted_row = row
+            return [
+                self._audit.approval_granted_row(
+                    actor=actor,
+                    task_id=task_id,
+                    scope=scope,
+                    mode="approve",
+                    bound_handle=bound_handle,
+                    origin=index.origin,
+                    expires_at=expires_at.isoformat(),
+                )
+            ]
+
+        result = await self._transition(
+            task_id,
+            to=State.SUBMITTED,
+            actor=Actor.ADMIN,
+            who=actor,
+            expect_from={State.INPUT_REQUIRED},
+            index_expect={"hold": None},
+            mutate=lambda t, _was: C.coord_set(
+                t, reviewView=None, approvalAuditedAt=None, approvalAuditedN=None
+            ),
+            index_update=lambda _b, _a: {
+                "offer_count": 0,
+                "last_offered_at": None,
+                "next_offer_at": now,
+                "expires_at": now + timedelta(hours=self._s.submitted_ttl_h),
+            },
+            tx_pre=tx_pre,
+            tx_post=tx_post,
+        )
+        fresh = await self._store.get_index(task_id)
+        await self._notify(fresh, result.task)
+        assert granted_row is not None
+        return await self._view(result.task, fresh), granted_row
+
+    async def revoke_approval(self, task_id: str, *, actor: str) -> ApprovalRow:
+        """`a2a-coord review revoke`: end an active approval with `end_reason = revoked`."""
+        _require_actor(actor)
+        now = self._clock.now()
+        async with self._dir._engine.begin() as conn:  # noqa: SLF001
+            row = await self._approvals.get_in(conn, task_id)
+            if row is None or row.ended_at is not None:
+                raise ApprovalRefused("not_found", f"no active approval for task {task_id}", http_status=404)
+            changed = await self._approvals.mark_ended_in(conn, task_id, now, "revoked")
+            if not changed:
+                raise ApprovalRefused("not_found", f"no active approval for task {task_id}", http_status=404)
+        await self._audit.approval_ended(actor=actor, task_id=task_id, end_reason="revoked")
+        return replace(row, ended_at=now, end_reason="revoked")
+
+    async def list_approvals(self) -> list[dict[str, Any]]:
+        """Read-only active approvals listing for `a2a-coord review approvals` (spec 5.5)."""
+        now = self._clock.now()
+        if self._approvals is None:
+            return []
+        rows = await self._approvals.list_active(now)
+        if not rows:
+            return []
+        handles = {r.bound_handle for r in rows}
+        sess_map = await self._dir.sessions(handles)
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            stored = await self._store.get(row.task_id)
+            user_count = (
+                sum(1 for m in stored.task.history if m.role == pb.Role.ROLE_USER) if stored is not None else row.covered_user_messages
+            )
+            sess = sess_map.get(row.bound_handle)
+            from coordination.identity.state import display_state
+
+            state = display_state(
+                ended=sess is None or sess.ended,
+                state=sess.state if sess is not None else None,
+                state_at=sess.state_at if sess is not None else None,
+                now=now,
+            )
+            connected = (
+                sess is not None
+                and not sess.ended
+                and bool(sess.bound_mcp_sid_sha256)
+                and self._is_connected is not None
+                and self._is_connected(row.bound_handle, sess.bound_mcp_sid_sha256)
+            )
+            out.append(
+                {
+                    "task_id": row.task_id,
+                    "scope": row.scope,
+                    "bound_handle": sanitize_preview(row.bound_handle),
+                    "alias": None,
+                    "state": state,
+                    "origin": row.origin,
+                    "mode": row.mode,
+                    "approved_at": row.approved_at.isoformat(),
+                    "expires_at": row.expires_at.isoformat(),
+                    "messages_after_approval": max(0, user_count - row.covered_user_messages),
+                    "max_followups": row.max_followups,
+                    "connected": connected,
+                }
+            )
+        return out
+
+    async def approval_stamp(
+        self,
+        task: pb.Task,
+        index: IndexRow | None,
+        *,
+        viewer_handle: str,
+        is_bound_session: bool,
+        record_followup_audit: bool = False,
+    ) -> tuple[dict[str, Any] | None, int | None]:
+        """Evaluate live approval predicate & stamp binder rule (`R-M1`) for a delivered task."""
+        if not is_bound_session or self._approvals is None:
+            return None, None
+        if index is None:
+            index = await self._store.get_index(task.id)
+        if index is None or index.to_handle != viewer_handle:
+            return None, None
+        row = await self._approvals.get(task.id)
+        if row is None or row.ended_at is not None:
+            return None, None
+        now = self._clock.now()
+        sess = await self._dir.session(row.bound_handle)
+        async with self._dir._engine.connect() as conn:  # noqa: SLF001
+            active_key = await has_active_key_for_principal(conn, row.peer_principal, now)
+        end_reason = evaluate_live_predicate(
+            row,
+            task=task,
+            index=index,
+            session=sess,
+            active_key=active_key,
+            now=now,
+        )
+        if end_reason is not None:
+            if await self._approvals.mark_ended(task.id, now, end_reason):
+                await self._audit.approval_ended(actor=SYSTEM_ACTOR, task_id=task.id, end_reason=end_reason)
+            return None, None
+        user_count = sum(1 for m in task.history if m.role == pb.Role.ROLE_USER)
+        follow_up = user_count > row.covered_user_messages
+        if record_followup_audit and follow_up:
+            await self._record_followup_delivered(task.id, row, user_count)
+        return (
+            {
+                "scope": row.scope,
+                "approved_by": row.approved_by,
+                "mode": row.mode,
+                "expires_at": row.expires_at.isoformat(),
+                "follow_up": follow_up,
+            },
+            row.covered_user_messages,
+        )
+
+    async def _record_followup_delivered(self, task_id: str, row: ApprovalRow, user_count: int) -> None:
+        cur_at = C.iso_z(row.approved_at)
+
+        def mutate(t: pb.Task) -> None:
+            block = C.coord_get(t)
+            if block.get("approvalAuditedAt") != cur_at:
+                prev_n = row.covered_user_messages
+            else:
+                prev_n = int(block.get("approvalAuditedN") or row.covered_user_messages)
+            if user_count <= prev_n:
+                return
+            C.coord_set(t, approvalAuditedAt=cur_at, approvalAuditedN=user_count)
+
+        def audit(before: pb.Task, after: pb.Task) -> Sequence[AuditRow]:
+            b_block = C.coord_get(before)
+            a_block = C.coord_get(after)
+            prev_n = (
+                int(b_block.get("approvalAuditedN") or row.covered_user_messages)
+                if b_block.get("approvalAuditedAt") == cur_at
+                else row.covered_user_messages
+            )
+            new_n = int(a_block.get("approvalAuditedN") or prev_n)
+            return [
+                self._audit.approval_followup_row(
+                    actor=SYSTEM_ACTOR,
+                    task_id=task_id,
+                    after_approval_n=n - row.covered_user_messages,
+                )
+                for n in range(prev_n + 1, new_n + 1)
+            ]
+
+        try:
+            await self._store.transition(
+                task_id,
+                allowed_from={S.TASK_STATE_SUBMITTED, S.TASK_STATE_WORKING, S.TASK_STATE_INPUT_REQUIRED},
+                mutate=mutate,
+                audit=audit,
+                stamp=False,
+            )
+        except Exception as exc:  # noqa: BLE001 - read path stays resilient
+            log.warning("approval_followup audit failed: %s", type(exc).__name__)
 
     # ======================================================================================
     # TTL sweeps
@@ -1215,8 +1579,30 @@ class CoordinationService:
                 requeued += 1
                 stored = await self._store.get(task_id)
                 await self._notify(await self._store.get_index(task_id), stored.task if stored else None)
+        approvals_ended = 0
+        if self._approvals is not None:
+            for task_id in await self._approvals.expired_unclosed(now, 500):
+                if await self._approvals.mark_ended(task_id, now, "cap"):
+                    approvals_ended += 1
+                    await self._audit.approval_ended(actor=SYSTEM_ACTOR, task_id=task_id, end_reason="cap")
+            after: tuple[datetime, str] | None = None
+            page_size = 500
+            while True:
+                batch = await self._approvals.list_active(now, limit=page_size, after=after)
+                if not batch:
+                    break
+                for row in batch:
+                    stored = await self._store.get(row.task_id)
+                    if stored is None or logical_state(stored.task) in TERMINAL:
+                        if await self._approvals.mark_ended(row.task_id, now, "task_end"):
+                            approvals_ended += 1
+                            await self._audit.approval_ended(actor=SYSTEM_ACTOR, task_id=row.task_id, end_reason="task_end")
+                if len(batch) < page_size:
+                    break
+                last = batch[-1]
+                after = (last.approved_at, last.task_id)
         self._limiter.forget_idle()
-        return SweepResult(ended, submitted, held, failed, requeued)
+        return SweepResult(ended, submitted, held, failed, requeued, approvals_ended)
 
     async def _system_transition(self, task_id: str, to: State, reason: str, *, expect_held: bool) -> bool:
         def mutate(task: pb.Task, was: State) -> None:
@@ -1224,12 +1610,14 @@ class CoordinationService:
                 raise InvalidTransition("the task changed under the sweep")
             C.coord_set(task, reason=reason, unread=None)
 
+        expect_from = {State.QUARANTINED} if expect_held else (sources(to, Actor.SYSTEM) - {State.QUARANTINED})
         try:
             await self._transition(
                 task_id,
                 to=to,
                 actor=Actor.SYSTEM,
                 who=SYSTEM_ACTOR,
+                expect_from=expect_from,
                 mutate=mutate,
                 index_update=lambda _b, _a: {"expires_at": None, "next_offer_at": None},
             )
@@ -1291,13 +1679,17 @@ class CoordinationService:
         to: State,
         actor: Actor,
         who: str,
+        expect_from: Collection[State],
         mutate: Callable[[pb.Task, State], None],
         index_update: Callable[[pb.Task, pb.Task], Mapping[str, Any]] | None = None,
         index_expect: Mapping[str, Any] | None = None,
         viewer: Any = None,
         extra_rows: Callable[[], Sequence[AuditRow]] | None = None,
+        tx_pre: Callable[[Any, pb.Task], Awaitable[None]] | None = None,
+        tx_post: Callable[[Any, pb.Task, pb.Task], Awaitable[Sequence[AuditRow]]] | None = None,
     ):
-        """One state change, checked against the table of spec 6.2 inside the compare-and-swap.
+        """One state change, checked against the table of spec 6.2 and `expect_from` inside the
+        compare-and-swap (spec F7 X-1).
 
         `mutate(task, was)` runs after the state, the status message and the hold marker have been
         set for the new state, with `was` the logical state the task had; it adds the rest.
@@ -1308,11 +1700,14 @@ class CoordinationService:
         """
         if to is State.QUARANTINED:
             raise InvalidTransition("a task goes back on hold only by a remote follow-up")
-        allowed_raw = {RAW[s] for s in sources(to, actor)}
+        expected = frozenset(expect_from)
+        if not expected or not expected <= sources(to, actor):
+            raise InvalidTransition(f"expect_from {[s.value for s in expected]} is not valid for {to.value} by {actor.value}")
+        allowed_raw = {RAW[s] for s in expected}
 
         def do_mutate(task: pb.Task) -> None:
             current = logical_state(task)
-            if not is_allowed(current, to, actor):
+            if current not in expected or not is_allowed(current, to, actor):
                 raise InvalidTransition(f"{current.value} to {to.value} by {actor.value} is not allowed")
             task.status.state = RAW[to]
             task.status.ClearField("message")
@@ -1332,6 +1727,8 @@ class CoordinationService:
                 index_update=index_update,
                 index_expect=index_expect,
                 audit=audit,
+                tx_pre=tx_pre,
+                tx_post=tx_post,
             )
         except TransitionRefused as exc:
             raise InvalidTransition(f"task is {S.Name(exc.state)}; {to.value} by {actor.value} is not allowed") from None
@@ -1397,7 +1794,7 @@ class CoordinationService:
         counter is removed. An import task has no index row and is shown as stored."""
         out = pb.Task()
         out.CopyFrom(task)
-        C.coord_set(out, unread=None, reviewed=None, reviewView=None)
+        C.coord_set(out, unread=None, reviewed=None, reviewView=None, approvalAuditedAt=None, approvalAuditedN=None)
         if index is None:
             return out
         state = logical_state(out)
@@ -1465,3 +1862,9 @@ def _artifact(spec: Mapping[str, str]) -> pb.Artifact:
 def _require_actor(actor: str) -> None:
     if not isinstance(actor, str) or not actor.strip():
         raise InvalidParams("an admin action names its human actor")
+
+
+def _as_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)

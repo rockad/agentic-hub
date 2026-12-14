@@ -31,7 +31,13 @@ from coordination import tunables
 from coordination.auth.middleware import principal_from_scope
 from coordination.auth.records import LOCAL_HARNESS
 from coordination.identity.errors import IdentityError, InvalidRequest, WrongCard
-from coordination.identity.handles import CARD_RE, HANDLE_RE, JOB_ID_RE, SESSION_ID_RE, valid_session_id
+from coordination.identity.handles import (
+    CARD_RE,
+    HANDLE_RE,
+    JOB_ID_RE,
+    SESSION_ID_RE,
+    valid_session_id,
+)
 from coordination.identity.registry import MAX_LIST
 from coordination.identity.service import IdentityService
 from coordination.identity.state import HOOK_STATES
@@ -259,19 +265,19 @@ class SessionsEndpoint:
             return self._fail(exc)
 
         assert session_id is not None and state is not None
-        session = await self._identity.registry.by_harness_session(card_id, session_id)
-        if session is None or session.ended:
-            return _json({})
-
         limit = tunables.get().state_write_limit_per_min
         if limit != self._state_limit:
             self._state_limit = limit
             self._state_limiter = SlidingWindowLimiter(
                 self._identity.clock, limit=limit, window_s=60.0
             )
-        wait = self._state_limiter.hit(session.handle)
+        wait = self._state_limiter.hit(f"{card_id}:{session_id}")
         if wait is not None:
             return _problem(429, "rate_limited", "Too many requests.", {"Retry-After": str(wait)})
+
+        session = await self._identity.registry.by_harness_session(card_id, session_id)
+        if session is None or session.ended:
+            return _json({})
 
         await self._identity.registry.set_reported_state(session.handle, state)
         return _json({})

@@ -13,7 +13,12 @@ Docs: docs/specs/identity.md.
 
 from __future__ import annotations
 
-from coordination.identity.aliases import ALIAS_RE, AliasError, AliasRegistry, valid_alias
+from coordination.identity.aliases import (
+    ALIAS_RE,
+    AliasError,
+    AliasRegistry,
+    valid_alias,
+)
 from coordination.identity.errors import (
     HandleCollision,
     IdentityError,
@@ -33,8 +38,19 @@ from coordination.identity.handles import (
     valid_session_id,
 )
 from coordination.identity.hooks import EndReport, SessionEndHooks
-from coordination.identity.liveness import ACTIVE, ENDED, LISTENING, REGISTERED, liveness_state
-from coordination.identity.registry import CardInfo, PeerSession, RecipientState, SessionRegistry, SessionView
+from coordination.identity.liveness import (
+    ACTIVE,
+    ENDED,
+    LISTENING,
+    REGISTERED,
+    liveness_state,
+)
+from coordination.identity.registry import (
+    CardInfo,
+    PeerSession,
+    SessionRegistry,
+    SessionView,
+)
 from coordination.identity.routes import SessionsEndpoint
 from coordination.identity.service import (
     EndResult,
@@ -81,12 +97,11 @@ __all__ = [
     "InvalidRequest",
     "ListedSession",
     "PeerSession",
-    "RecipientState",
     "Registration",
     "SessionEndHooks",
     "SessionRegistry",
-    "SessionsEndpoint",
     "SessionView",
+    "SessionsEndpoint",
     "UnknownHandle",
     "WrongCard",
     "build_handle",

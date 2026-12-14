@@ -7,6 +7,8 @@ import asyncio
 import pytest
 import sqlalchemy as sa
 from conftest import run
+from service_helpers import CARD_A, H_A1, H_A2, H_B1, service_env
+
 from coordination.identity.aliases import (
     ERR_ENDED_HANDLE,
     ERR_EXISTS,
@@ -21,7 +23,6 @@ from coordination.identity.aliases import (
     AliasRegistry,
 )
 from coordination.store.tables import alias_registry
-from service_helpers import CARD_A, H_A1, H_A2, H_B1, service_env
 
 
 def _reg(env) -> AliasRegistry:
@@ -234,5 +235,46 @@ def test_concurrent_set_alias_same_alias_one_succeeds_one_gets_exists(config):
             async with env.engine.connect() as conn:
                 count = (await conn.execute(sa.select(sa.func.count()).select_from(alias_registry))).scalar_one()
             assert count == 1
+
+    run(go())
+
+
+def test_concurrent_set_alias_at_quota_minus_one_serializes_per_card(config):
+    async def go():
+        import dataclasses
+
+        from coordination import tunables
+
+        async with service_env(config) as env:
+            tunables.install(dataclasses.replace(config, alias_max_per_card=2))
+            reg = _reg(env)
+            h_a3 = f"{CARD_A}/three~aaaaaaa3"
+            await env.add_session(H_A1)
+            await env.add_session(H_A2)
+            await env.add_session(h_a3)
+
+            # Seed 1 alias so card is at (max - 1) = 1
+            await reg.set_alias("first", H_A1, actor="admin:uid1000")
+
+            r1, r2 = await asyncio.gather(
+                reg.set_alias("second", H_A2, actor="admin:uid1000"),
+                reg.set_alias("third", h_a3, actor="admin:uid1000"),
+                return_exceptions=True,
+            )
+            outcomes = [r1, r2]
+            ok = [o for o in outcomes if isinstance(o, dict)]
+            errs = [o for o in outcomes if isinstance(o, AliasError)]
+            assert len(ok) == 1 and len(errs) == 1, outcomes
+            assert errs[0].code == ERR_QUOTA
+
+            async with env.engine.connect() as conn:
+                count = (
+                    await conn.execute(
+                        sa.select(sa.func.count())
+                        .select_from(alias_registry)
+                        .where(alias_registry.c.card_id == CARD_A)
+                    )
+                ).scalar_one()
+            assert count == 2
 
     run(go())

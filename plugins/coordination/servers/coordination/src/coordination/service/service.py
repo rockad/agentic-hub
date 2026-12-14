@@ -54,7 +54,7 @@ from coordination.audit.log import SYSTEM_ACTOR, AuditLog
 from coordination.clock import Clock
 from coordination.service import coord as C
 from coordination.service import offers
-from coordination.service.directory import Directory
+from coordination.service.directory import Directory, Session
 from coordination.service.errors import (
     AlreadyClaimed,
     CardNotAllowed,
@@ -823,14 +823,20 @@ class CoordinationService:
         if not 1 <= limit <= 50:
             raise InvalidParams("limit is 1 to 50")
         rows = await self._store.sent_rows(handle, card, limit)
-        items = [
-            SentItem(
-                task=await self._view(r.task, r.index),
-                sent_to=r.index.to_handle or r.index.to_card,
-                answer_unseen=r.unseen,
+        handles = {r.index.to_handle for r in rows if r.index.to_handle is not None}
+        sessions_by_handle = await self._dir.sessions(handles)
+        items: list[SentItem] = []
+        for r in rows:
+            task_view = await self._view(r.task, r.index, sessions=sessions_by_handle)
+            sess = sessions_by_handle.get(r.index.to_handle) if r.index.to_handle is not None else None
+            items.append(
+                SentItem(
+                    task=task_view,
+                    sent_to=r.index.to_handle or r.index.to_card,
+                    answer_unseen=r.unseen,
+                    recipient=self._build_recipient_summary(caller, task_view, r.index, sess),
+                )
             )
-            for r in rows
-        ]
         return SentResult(items, await self._store.count_sent_answered(handle, card))
 
     async def _mark_seen(self, caller: Caller, task: pb.Task, index: IndexRow | None, version: int | None) -> None:
@@ -969,21 +975,36 @@ class CoordinationService:
             return False, None
         if index is None:
             index = await self._store.get_index(task.id)
-        if index is None or index.origin == "import":
+        if not self._recipient_eligible(caller, task, index):
             return False, None
+        assert index is not None
+        if index.to_handle is None:
+            return True, None
+        sess = await self._dir.session(index.to_handle)
+        return self._build_recipient_summary(caller, task, index, sess)
+
+    @staticmethod
+    def _recipient_eligible(caller: Caller, task: pb.Task, index: IndexRow | None) -> bool:
+        if not caller.local or index is None or index.origin == "import":
+            return False
         if caller.handle is not None and caller.handle == index.to_handle:
-            return False, None
-        sender = C.coord_get(task).get("from")
+            return False
         if index.from_principal != caller.principal:
+            return False
+        sender = C.coord_get(task).get("from")
+        return not (caller.handle is not None and isinstance(sender, str) and "/" in sender and sender != caller.handle)
+
+    def _build_recipient_summary(
+        self, caller: Caller, task: pb.Task, index: IndexRow | None, sess: Session | None
+    ) -> tuple[bool, dict[str, Any] | None]:
+        if not self._recipient_eligible(caller, task, index):
             return False, None
-        if caller.handle is not None and isinstance(sender, str) and "/" in sender and sender != caller.handle:
-            return False, None
+        assert index is not None
         if index.to_handle is None:
             return True, None
 
         from coordination.identity.state import display_state
 
-        sess = await self._dir.session(index.to_handle)
         now = self._clock.now()
         ended = sess is None or sess.ended
         listening = (not ended) and self._listeners.is_listening(index.to_handle)
@@ -1364,7 +1385,13 @@ class CoordinationService:
     async def _view_of(self, task: pb.Task) -> pb.Task:
         return await self._view(task, await self._store.get_index(task.id))
 
-    async def _view(self, task: pb.Task, index: IndexRow | None) -> pb.Task:
+    async def _view(
+        self,
+        task: pb.Task,
+        index: IndexRow | None,
+        *,
+        sessions: Mapping[str, Session] | None = None,
+    ) -> pb.Task:
         """The task as a caller sees it: the stored task plus the computed `coord` fields
         (`delivery`, `recipientListening`, `expiresAt`, `orphaned`); the internal follow-up
         counter is removed. An import task has no index row and is shown as stored."""
@@ -1387,7 +1414,11 @@ class CoordinationService:
                 sender = C.coord_get(out).get("from")  # B9: the sender is not a recipient
                 listening = self._listeners.newest_listening(index.to_card, exclude=sender) is not None
             if state is State.SUBMITTED and index.addressing == "handle" and index.to_handle:
-                session = await self._dir.session(index.to_handle)
+                session = (
+                    sessions.get(index.to_handle)
+                    if sessions is not None
+                    else await self._dir.session(index.to_handle)
+                )
                 orphaned = session is None or session.ended
         C.coord_set(
             out,

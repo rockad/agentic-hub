@@ -459,7 +459,7 @@ class McpTools:
             else IdentityService(registry, clock, audit=audit, listeners=listeners, pending=service.pending_count)
         )
         self._registry = self._identity.registry
-        engine = getattr(self._registry, "_engine", None)
+        engine = getattr(self._registry, "engine", None)
         self._aliases: AliasRegistry | None = (
             aliases
             if aliases is not None
@@ -802,7 +802,12 @@ class McpTools:
         """The `sent` listing in the inbox's untrusted-data frame. State and server-set fields only:
         `history_length=0` leaves every `messages` list empty, so no peer text goes out beyond what
         `a2a_get` returns for the same task."""
-        summaries = [await self._service.recipient_summary(caller, item.task) for item in result.items]
+        summaries = [
+            item.recipient
+            if item.recipient is not None
+            else await self._service.recipient_summary(caller, item.task)
+            for item in result.items
+        ]
         handles = {
             rec["handle"]
             for inc, rec in summaries

@@ -10,6 +10,7 @@ not stored.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -58,6 +59,13 @@ class Directory:
         async with self._engine.connect() as conn:
             row = (await conn.execute(sa.select(sessions).where(sessions.c.handle == handle))).one_or_none()
         return _session(row) if row is not None else None
+
+    async def sessions(self, handles: Collection[str]) -> dict[str, Session]:
+        if not handles:
+            return {}
+        async with self._engine.connect() as conn:
+            rows = (await conn.execute(sa.select(sessions).where(sessions.c.handle.in_(list(handles))))).all()
+        return {r.handle: _session(r) for r in rows}
 
     async def newest_active(self, card_id: str, now: datetime, *, exclude: str | None = None) -> Session | None:
         """The newest registered `active` session under the card (the D29 second choice), other

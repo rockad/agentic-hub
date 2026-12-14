@@ -350,6 +350,17 @@ def test_a_healthy_install_is_all_green_and_exits_0(world, stub):
 
 
 @need_jq
+def test_state_route_429_is_warn_not_fail(world, stub):
+    world.write_agy(stub.url)
+    ready(stub)
+    stub.script("/sessions/state", Reply(429, "{}"))
+    res = world.run(url=stub.url)
+    assert res.code == 0, res.out
+    assert (res.count("FAIL"), res.count("WARN")) == (0, 1), res.out
+    res.expect("WARN", "claude-code state route answered 429 (rate-limited)")
+
+
+@need_jq
 def test_the_doctor_calls_healthz_without_a_key_and_registers_and_ends_a_probe_per_harness(world, stub):
     green(world, stub)
     (health,) = stub.requests("/healthz")

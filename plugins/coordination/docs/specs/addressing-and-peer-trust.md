@@ -589,7 +589,7 @@ A plugin can reach a slash command, a skill and a `UserPromptSubmit` hook. Wheth
 
 - `bin/a2a-state working|idle`: POSIX `sh` plus `curl`, same shape as `bin/a2a-pending` (key to curl on stdin, URL check, session id regex, silent on every failure, exit 0 always). It posts only `{"session_id", "state"}` to `/sessions/state`. Timeouts are `hook.connect_timeout_s` and `hook.max_time_s`.
 - `UserPromptSubmit`: a new entry `a2a-state working`, next to `a2a-pending` (entries of one group run in parallel in Claude Code **[reported, not verified here]**, so the prompt path gains no serial delay).
-- `Stop`: a new entry `a2a-state idle`, before the existing `a2a-listen` entry.
+- `Stop`: a new entry `a2a-state idle`, alongside the existing `a2a-listen` entry (entries of one group run in parallel in Claude Code **[reported, not verified here]**).
 - `SessionEnd` is unchanged (ends the session; `ended` is derived).
 - A static test pins the hook set and that `a2a-state` carries no prompt, path or transcript.
 

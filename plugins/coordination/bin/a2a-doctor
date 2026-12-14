@@ -842,6 +842,7 @@ probe() {
               esac
               case $pr_scode in
                 200) ok "$pr_label state route answered 200" ;;
+                429) warn "$pr_label state route answered 429 (rate-limited)" ;;
                 *) fail "$pr_label state route failed with status $(clean "$pr_scode")" ;;
               esac
             fi

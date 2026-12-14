@@ -30,7 +30,7 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/a2a-state\" idle",
-            "timeout": 10
+            "timeout": 12
           },
           {
             "type": "command",
@@ -47,7 +47,7 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/a2a-state\" working",
-            "timeout": 10
+            "timeout": 12
           },
           {
             "type": "command",

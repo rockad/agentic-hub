@@ -48,9 +48,12 @@ No table and no migration changed. Migration numbers m0003 to m0005 are unused b
 | `key rotate KEY_ID [--grace G] [--expires D]` | yes | issue a replacement, print its secret once; the old key ends after the grace |
 | `key revoke KEY_ID` | no | revoke now and close the key's live connections |
 | `review [list] [--json]` | no | held tasks: id, peer, card, held since (the current hold), size, a `RE-HELD: N new` note; no body |
-| `review show TASK_ID [--all]` | yes | the held body inside the untrusted frame; `--all` adds the messages released earlier, marked |
+| `review show TASK_ID [--all] [--page N]` | yes | the held or approvable body inside the untrusted frame; `--all` adds the messages released earlier, marked; returns a view-bound nonce on the final page of an approvable task |
 | `review release TASK_ID` | yes, plus the typed phrase | `QUARANTINED` to `SUBMITTED` |
 | `review deny TASK_ID` | yes, plus the typed phrase | `QUARANTINED` to `REJECTED`, reason `denied_by_human` |
+| `review approve TASK_ID --scope S [--to TARGET]` | yes, plus typed phrase `approve <last6> <scope> <nonce>` | grant task approval (`INPUT_REQUIRED` to `SUBMITTED`), view-bound nonce, `phrase_locked` attempt limit |
+| `review revoke TASK_ID` | yes, plus typed phrase `revoke <last6>` | revoke an active task approval (never locked) |
+| `review approvals [--json]` | no | list active task approvals (no body) |
 | `alias set ALIAS --handle HANDLE` | yes | bind an admin alias to a live handle (`alias.set`, WS1) |
 | `alias list [--json]` | no | list aliases with card, handle, holder liveness and state, and bound time (`alias.list`, WS1) |
 | `alias rebind ALIAS --handle HANDLE` | yes | move an alias to another handle of the same card when holder is ended or stale (`alias.rebind`, WS1) |

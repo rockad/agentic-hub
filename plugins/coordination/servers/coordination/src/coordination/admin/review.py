@@ -22,14 +22,20 @@ leave `deny` untouched: a human can always say no.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import dataclass
-from datetime import UTC
+import logging
+import secrets
+from collections import deque
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
+import sqlalchemy as sa
 from a2a.types import a2a_pb2 as pb
 from coordination import tunables
 from coordination.admin.protocol import PHRASE_CHARS, AdminError, phrase_for
+from coordination.approval import SCOPES, UnapprovableTask, first_message_digest, valid_scope
+from coordination.clock import Clock, SystemClock
 from coordination.mcp.frame import (
     PageOutOfRange,
     PageResult,
@@ -37,15 +43,40 @@ from coordination.mcp.frame import (
     build_paged_frame,
     task_to_dict,
 )
-from coordination.service import CoordinationService, ReleaseGate
+from coordination.service import ApproveGate, CoordinationService, ReleaseGate
 from coordination.service import coord as C
 from coordination.service.states import State, logical_state
+from coordination.service.types import HANDLE_RE, card_of
+from coordination.store.tables import alias_registry, cards, sessions
 from coordination.store.task_store import CoordTaskStore, IndexRow
 from coordination.text_sanitize import sanitize_preview
+
+log = logging.getLogger("coordination.admin")
+
+#: 32-symbol alphabet (no 0, O, 1, I, l) for view-bound single-use approve nonces (spec 5.3).
+NONCE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+NONCE_LEN = 6
+PHRASE_WINDOW_S = 60.0
+PHRASE_LOCK_LIMIT = 5
+PHRASE_LOCK_S = 60.0
+PERMISSION_MODE_NOTICE = (
+    "The server cannot see this session's permission mode; an approval is advisory text only "
+    "and never overrides harness permission prompts or the never-list."
+)
+NOT_CONNECTED_MESSAGE = (
+    "the session has not reconnected since the server started or its binding expired; "
+    "wake it, let it call a2a_inbox, then approve"
+)
 
 #: Held tasks `show` looks through. The quota is 20 held per peer (spec 3.3.2), so this is not a limit
 #: anyone reaches in practice; the list says how many were returned.
 HELD_LIMIT = 200
+
+
+def _as_utc(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
 def _coord(task: pb.Task) -> tuple[dict[str, Any], bool]:
@@ -183,10 +214,39 @@ def _review_of(task: pb.Task) -> _Review:
     return _Review(pages, C.review_view_pages(task, len(task.history), pages.total_pages))
 
 
+@dataclass
+class _ApprovalView:
+    history_len: int
+    total_pages: int
+    bound_mcp_sid_sha256: str
+    revived_at: datetime | None
+    created_at_m: float
+    pages: set[int] = field(default_factory=set)
+    nonce: str | None = None
+
+
 class ReviewAdmin:
-    def __init__(self, service: CoordinationService, tasks: CoordTaskStore) -> None:
+    def __init__(
+        self,
+        service: CoordinationService,
+        tasks: CoordTaskStore,
+        *,
+        engine: Any = None,
+        clock: Clock | None = None,
+        aliases: Any = None,
+        is_connected: Callable[[str, str], bool] | None = None,
+    ) -> None:
         self._service = service
         self._tasks = tasks
+        self._engine = engine if engine is not None else getattr(getattr(service, "_dir", None), "_engine", None)
+        self._clock: Clock = clock if clock is not None else (getattr(service, "_clock", None) or SystemClock())
+        self._aliases = aliases
+        self._is_connected = (
+            is_connected if is_connected is not None else getattr(service, "_is_connected", None)
+        )
+        self._views: dict[str, _ApprovalView] = {}
+        self._wrong_attempts: deque[float] = deque()
+        self._locked_until: float | None = None
 
     @staticmethod
     def _task_id(args: Mapping[str, Any]) -> str:
@@ -198,17 +258,112 @@ class ReviewAdmin:
     async def _held(self) -> list[tuple[pb.Task, IndexRow]]:
         return await self._tasks.held_tasks(limit=HELD_LIMIT)
 
+    def _check_approve_lock(self) -> None:
+        now_m = self._clock.monotonic()
+        if self._locked_until is not None:
+            if now_m < self._locked_until:
+                raise AdminError("phrase_locked", "too many wrong approve phrases; try again in 60 seconds")
+            self._locked_until = None
+
+    def _record_wrong_approve(self, task_id: str) -> None:
+        self._views.pop(task_id, None)
+        now_m = self._clock.monotonic()
+        while self._wrong_attempts and now_m - self._wrong_attempts[0] > PHRASE_WINDOW_S:
+            self._wrong_attempts.popleft()
+        self._wrong_attempts.append(now_m)
+        if len(self._wrong_attempts) >= PHRASE_LOCK_LIMIT:
+            self._locked_until = now_m + PHRASE_LOCK_S
+            self._wrong_attempts.clear()
+            log.warning("approve phrase locked after repeated failures", extra={"fields": {"task_id": task_id}})
+
+    def _active_view(
+        self,
+        task_id: str,
+        *,
+        history_len: int | None = None,
+        sid_sha: str | None = None,
+        revived_at: datetime | None = None,
+    ) -> _ApprovalView | None:
+        view = self._views.get(task_id)
+        if view is None:
+            return None
+        ttl_s = float(tunables.get().approval_view_ttl_s)
+        if self._clock.monotonic() - view.created_at_m > ttl_s:
+            self._views.pop(task_id, None)
+            return None
+        if history_len is not None and view.history_len != history_len:
+            self._views.pop(task_id, None)
+            return None
+        if sid_sha is not None and view.bound_mcp_sid_sha256 != sid_sha:
+            self._views.pop(task_id, None)
+            return None
+        if history_len is not None and view.revived_at != _as_utc(revived_at):
+            self._views.pop(task_id, None)
+            return None
+        return view
+
+    async def _approvable_context(self, task: pb.Task, index: IndexRow) -> dict[str, Any]:
+        bound_handle = index.to_handle
+        srow = None
+        harness = None
+        alias = None
+        if bound_handle and self._engine is not None:
+            bound_card = card_of(bound_handle) or index.to_card
+            async with self._engine.connect() as conn:
+                srow = (await conn.execute(sa.select(sessions).where(sessions.c.handle == bound_handle))).one_or_none()
+                if bound_card:
+                    harness = (
+                        await conn.execute(sa.select(cards.c.harness).where(cards.c.card_id == bound_card))
+                    ).scalar_one_or_none()
+                alias = (
+                    await conn.execute(sa.select(alias_registry.c.alias).where(alias_registry.c.handle == bound_handle))
+                ).scalar_one_or_none()
+        sid_sha = srow.bound_mcp_sid_sha256 if srow is not None else None
+        revived_at = _as_utc(srow.revived_at) if srow is not None else None
+        rebound_at = _as_utc(srow.rebound_at) if srow is not None else None
+
+        blocker: str | None = None
+        if not bound_handle:
+            blocker = "task has no bound session"
+        elif harness == "antigravity" or bound_handle.startswith("antigravity@"):
+            blocker = "antigravity sessions cannot be approved yet"
+        elif srow is None or srow.ended_at is not None:
+            blocker = "bound session is not live"
+        elif srow.state != "awaiting_human":
+            blocker = "bound session is not awaiting_human"
+        elif not sid_sha:
+            blocker = "bound session has no persisted Mcp-Session-Id"
+        elif self._is_connected is None or not self._is_connected(bound_handle, sid_sha):
+            blocker = NOT_CONNECTED_MESSAGE
+        else:
+            try:
+                first_message_digest(task)
+            except UnapprovableTask as exc:
+                blocker = str(exc)
+
+        return {
+            "bound_handle": bound_handle,
+            "sid_sha": sid_sha or "",
+            "revived_at": revived_at,
+            "rebound_at": rebound_at,
+            "alias": alias,
+            "blocker": blocker,
+        }
+
     async def list_held(self) -> dict[str, Any]:
         return {"held": [_summary(t, i) for t, i in await self._held()]}
 
+    async def list_approvals(self) -> dict[str, Any]:
+        return {"approvals": await self._service.list_approvals()}
+
     async def show(self, args: Mapping[str, Any]) -> dict[str, Any]:
-        """One page of a held task's body inside the untrusted frame. An oversized body is split into pages
-        (`page`, from 1; the default is page 1) and nothing is cut inside the page bound (#144).
+        """One page of a held or approvable task's body inside the untrusted frame. An oversized body is split
+        into pages (`page`, from 1; the default is page 1) and nothing is cut inside the page bound (#144).
 
         Each page of the DECISION scope (the unreviewed messages, not `all`) is recorded as viewed, after it was
-        built and before it is returned, so the release can be refused until every page was served. `all` is
-        context and is never recorded. `peek` answers with the status (pages, viewed, what cannot be shown) and
-        no body, and records nothing: the CLI asks it before the release prompt, which is not a view."""
+        built and before it is returned, so the release/approve can be refused until every page was served. `all`
+        is context and is never recorded. `peek` answers with status (pages, viewed, blockers, has_nonce) and no
+        body or nonce, and records nothing."""
         task_id = self._task_id(args)
         every, peek = args.get("all"), args.get("peek")
         for flag in (every, peek):
@@ -244,7 +399,162 @@ class ReviewAdmin:
             if not peek:
                 out["frame"] = paged.frame
             return out
-        raise AdminError("not_found", f"no held task {task_id}")
+
+        stored = await self._tasks.get(task_id)
+        index = await self._tasks.get_index(task_id)
+        if (
+            stored is None
+            or index is None
+            or index.origin != "local"
+            or index.hold is not None
+            or logical_state(stored.task) is not State.INPUT_REQUIRED
+        ):
+            raise AdminError("not_found", f"no held task (or approvable local question) {task_id}")
+
+        task = stored.task
+        ctx_info = await self._approvable_context(task, index)
+        shown = len(task.history)
+        paged = _frames_of(task, shown, 1 if peek else page)
+        decision = paged
+        blocker = ctx_info["blocker"]
+        if blocker is None and not decision.complete:
+            blocker = "part of this task cannot be shown whole within the page limit; it cannot be approved"
+
+        sid_sha: str = ctx_info["sid_sha"]
+        revived_at: datetime | None = ctx_info["revived_at"]
+        view = self._active_view(task.id, history_len=len(task.history), sid_sha=sid_sha, revived_at=revived_at)
+        if not every and not peek:
+            if view is None:
+                view = _ApprovalView(
+                    history_len=len(task.history),
+                    total_pages=decision.total_pages,
+                    bound_mcp_sid_sha256=sid_sha,
+                    revived_at=revived_at,
+                    created_at_m=self._clock.monotonic(),
+                )
+                self._views[task.id] = view
+            view.pages.add(paged.page)
+            if decision.complete and len(view.pages) == decision.total_pages and (
+                view.nonce is None or paged.page == decision.total_pages
+            ):
+                view.nonce = "".join(secrets.choice(NONCE_ALPHABET) for _ in range(NONCE_LEN))
+
+        viewed_pages = sorted(view.pages) if view is not None else []
+        block, _ = _coord(task)
+        out = {
+            "already_released": 0,
+            "new_messages": len(task.history),
+            "reviewed_damaged": False,
+            "task_id": task.id,
+            "peer": sanitize_preview(index.from_principal),
+            "origin": index.origin,
+            "card": sanitize_preview(index.to_card) if index.to_card is not None else None,
+            "to_handle": sanitize_preview(index.to_handle) if index.to_handle is not None else None,
+            "bound_handle": sanitize_preview(ctx_info["bound_handle"]) if ctx_info["bound_handle"] else None,
+            "alias": sanitize_preview(ctx_info["alias"]) if ctx_info["alias"] else None,
+            "rebound_at": ctx_info["rebound_at"].isoformat() if ctx_info["rebound_at"] is not None else None,
+            "revived_at": revived_at.isoformat() if revived_at is not None else None,
+            "received_at": block.get("createdAt"),
+            "held_at": None,
+            "expires_at": index.expires_at.isoformat() if index.expires_at else None,
+            "size_bytes": sum(_part_bytes(p) for m in task.history for p in m.parts),
+            "approvable": True,
+            "approve_blocker": blocker,
+            "permission_mode_notice": PERMISSION_MODE_NOTICE,
+            "has_nonce": bool(view is not None and view.nonce is not None),
+            "all": bool(every),
+            "page": paged.page,
+            "total_pages": paged.total_pages,
+            "review_pages": decision.total_pages,
+            "pages_viewed": viewed_pages,
+            "unviewable_parts": decision.unviewable_parts,
+            "omitted_parts": decision.omitted_parts,
+            "omitted_tasks": decision.omitted_tasks,
+            "unexamined_parts": decision.unexamined_parts,
+            "unexamined_blocks": decision.unexamined_blocks,
+        }
+        if not peek:
+            out["frame"] = paged.frame
+            if not every and view is not None and view.nonce is not None:
+                out["nonce"] = view.nonce
+        return out
+
+    async def _resolve_to_handle(self, target: str) -> str:
+        if "/" in target or "~" in target or "@" in target:
+            if not HANDLE_RE.match(target):
+                raise AdminError("invalid_args", "target must be a valid handle or alias")
+            return target
+        if self._engine is None:
+            raise AdminError("unknown_handle", f"no handle or alias {target}")
+        async with self._engine.connect() as conn:
+            resolved = (
+                await conn.execute(sa.select(alias_registry.c.handle).where(alias_registry.c.alias == target))
+            ).scalar_one_or_none()
+        if resolved is None:
+            raise AdminError("unknown_handle", f"no handle or alias {target}")
+        return resolved
+
+    async def approve(self, args: Mapping[str, Any], actor: str) -> dict[str, Any]:
+        """`INPUT_REQUIRED` (local, unheld) to `SUBMITTED`, granting a scoped task approval (spec 5.3)."""
+        self._check_approve_lock()
+        task_id = self._task_id(args)
+        scope = args.get("scope")
+        if not isinstance(scope, str) or not valid_scope(scope):
+            raise AdminError("invalid_args", f"scope must be one of {', '.join(SCOPES)}")
+        target = args.get("to")
+        if target is not None and (not isinstance(target, str) or not target.strip()):
+            raise AdminError("invalid_args", "to must be a handle or alias")
+
+        stored = await self._tasks.get(task_id)
+        history_len = len(stored.task.history) if stored is not None else None
+        view = self._active_view(task_id, history_len=history_len)
+        phrase = args.get("phrase")
+        if view is None or view.nonce is None or len(view.pages) < view.total_pages:
+            if isinstance(phrase, str):
+                self._record_wrong_approve(task_id)
+            raise AdminError(
+                "review_incomplete",
+                "no valid view-bound nonce; view every page with 'a2a-coord review show <task_id>' first",
+            )
+        expected = f"approve {task_id[-PHRASE_CHARS:]} {scope} {view.nonce}"
+        if not isinstance(phrase, str) or not secrets.compare_digest(phrase, expected):
+            self._record_wrong_approve(task_id)
+            raise AdminError("phrase_mismatch", "the typed phrase, scope, or nonce does not match; nothing was approved")
+
+        # Single-use: consume view + nonce before executing service transition.
+        consumed = self._views.pop(task_id)
+        to_handle = await self._resolve_to_handle(target) if target is not None else None
+        gate = ApproveGate(
+            history_len=consumed.history_len,
+            total_pages=consumed.total_pages,
+            bound_mcp_sid_sha256=consumed.bound_mcp_sid_sha256,
+            revived_at=consumed.revived_at,
+        )
+        task_view, row = await self._service.approve(
+            task_id, scope=scope, to_handle=to_handle, actor=actor, gate=gate
+        )
+        return {
+            "task_id": task_view.id,
+            "state": pb.TaskState.Name(task_view.status.state),
+            "approved": True,
+            "scope": row.scope,
+            "bound_handle": sanitize_preview(row.bound_handle),
+            "expires_at": row.expires_at.isoformat(),
+        }
+
+    async def revoke(self, args: Mapping[str, Any], actor: str) -> dict[str, Any]:
+        """End an active task approval (`end_reason = revoked`). Never attempt-locked (spec 5.4)."""
+        task_id = self._task_id(args)
+        if args.get("phrase") != phrase_for("revoke", task_id):
+            raise AdminError("phrase_mismatch", "the typed phrase does not match; nothing was revoked")
+        row = await self._service.revoke_approval(task_id, actor=actor)
+        self._views.pop(task_id, None)
+        return {
+            "task_id": row.task_id,
+            "revoked": True,
+            "scope": row.scope,
+            "end_reason": row.end_reason,
+        }
 
     async def release(self, args: Mapping[str, Any], actor: str) -> dict[str, Any]:
         """`QUARANTINED` to `SUBMITTED`. The one call to `release_hold` in the server.

@@ -1113,6 +1113,7 @@ Transition table [design except where the user decided]:
 | `WORKING` | `CANCELED` | originator cancel |
 | `WORKING` | `FAILED` | session ended and `server.working_ttl_h` passed |
 | `INPUT_REQUIRED` (real) | `SUBMITTED` | originator sends a new message to the task; re-offered |
+| `INPUT_REQUIRED` (real) | `SUBMITTED` | `a2a-coord review approve`, admin operator granting task approval via admin socket and typed confirmation [F7] |
 | `INPUT_REQUIRED` (real) | `CANCELED` | originator cancel |
 | `SUBMITTED`, `WORKING` or `INPUT_REQUIRED` (real) | `QUARANTINED` | origin `remote` only: the originator sends a follow-up to a task a human already released; the message is appended and the task is held again until a second `a2a-coord review release`; reached only by `_follow_up`, the generic state change refuses it [design, M1, 2026-11-29] |
 | `INPUT_REQUIRED` (real) | `FAILED`, `REJECTED` | recipient `a2a_respond` |
@@ -1468,7 +1469,8 @@ Trust and auth:
 - A `local-harness` API key is accepted at S2 and S3 only from the Tailscale identity it was issued for, every harness key including <workstation>'s [D17, D23]. `CF-Connecting-IP` is believed only on requests from `cloudflared` on the same host, told apart from `tailscale serve` traffic by the listener it arrived on (port 8121 only, 8.4.1) [D20, D23, D-F].
 - No public route exists before the S3 gate and the user's explicit go, and the service is never started on <storage-host> while one is present; the server refuses the public `Host` before `server.exposure_stage=s3` (1.6). The 8121 listener itself runs from s2, loopback only [R8]. A route created early for testing must sit behind a Cloudflare Access deny-all or service-token-only policy [plan Risk 13].
 - An API key whose `<env>` does not equal `server.env` is refused; a dev key never works on production [D24].
-- Release does not approve the content; it only changes the task from held to offered.
+- `review release` does not approve the content; approval comes only from `review approve`.
+- A task approval is written only by the admin Unix socket after a typed phrase on a terminal (`review approve`). No HTTP route, MCP tool, A2A method, message body or transition by any other actor creates, extends or revives one. It is advisory text in the bound session's frame, never a harness permission, and no server decision reads it except the frame stamp.
 - Every endpoint requires an API key, loopback included [D11]. Wrong scope is `403`. A remote-peer API key can never reach `/mcp`, `/wake/*`, `/sessions` or `/status`.
 - API keys are stored hashed, shown once, compared in constant time, revocable with immediate effect.
 - Handles are routing labels, not credentials (5.1). Sessions sharing one API key can claim each other's handles (accepted, no bind code) [D-H].
@@ -1478,7 +1480,7 @@ Trust and auth:
 
 cognitive-engine boundary [D13]:
 
-- The server never becomes a second approval path. No endpoint, tool or state transition grants an approval.
+- The server never becomes a second approval path for cognitive-engine: no task approval is sent to it, readable through `/status`, or used by Jev.
 - `POST /status` accepts only the five fixed fields; no prompts, model text, transcripts or denial counts. `report_path` is never opened by the server.
 - cognitive-engine never receives tasks, and the server never calls it.
 - `audit.jsonl` stays the source of truth.
@@ -1486,7 +1488,7 @@ cognitive-engine boundary [D13]:
 
 Never exposed on any endpoint or tool [D13, t2 section 5]:
 
-- anything that starts a sweep or grants approval
+- anything that starts a sweep or grants approval, except through the admin socket (b)
 - credentials: the OpenRouter key, the RFC 006 credential route, Claude and agy tokens
 - run directories and transcripts
 - Jev configuration tools such as `jev_set_mode`

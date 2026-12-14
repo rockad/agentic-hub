@@ -79,12 +79,29 @@ def coord_unread(task: pb.Task) -> int:
     return int(coord_get(task).get("unread", 0) or 0)
 
 
-def sanitize_message_metadata(message: pb.Message, to: str | None) -> None:
-    """Drop every `coord.*` a client put on a message, then keep only `coord.to` (spec 3.3)."""
+def sanitize_message_metadata(
+    message: pb.Message, to: str | None, *, from_handle: str | None = None
+) -> None:
+    """Drop every `coord.*` a client put on a message, then keep only server-set `coord` fields."""
     if KEY in message.metadata:
         del message.metadata[KEY]
+    coord_block: dict[str, Any] = {}
     if to is not None:
-        message.metadata.update({KEY: {"to": to}})
+        coord_block["to"] = to
+    if from_handle is not None:
+        coord_block["fromHandle"] = from_handle
+    if coord_block:
+        message.metadata.update({KEY: coord_block})
+
+
+def message_from_handle(message: pb.Message) -> str | None:
+    """Server-stamped sender handle on a stored message (`coord.fromHandle`), if present."""
+    if KEY not in message.metadata:
+        return None
+    value = json_format.MessageToDict(message.metadata).get(KEY)
+    if isinstance(value, dict) and isinstance(value.get("fromHandle"), str):
+        return value["fromHandle"]
+    return None
 
 
 def client_coord_to(*metadata_sources: Mapping[str, Any] | None) -> str | None:

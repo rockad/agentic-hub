@@ -38,6 +38,9 @@ class Session:
     wake_opted_in: datetime | None = None
     state: str | None = None
     state_at: datetime | None = None
+    revived_at: datetime | None = None
+    rebound_at: datetime | None = None
+    bound_mcp_sid_sha256: str | None = None
 
     @property
     def ended(self) -> bool:
@@ -135,4 +138,7 @@ def _session(row: sa.Row) -> Session:
         wake_opted_in=row.wake_opted_in,
         state=row.state,
         state_at=row.state_at,
+        revived_at=getattr(row, "revived_at", None),
+        rebound_at=getattr(row, "rebound_at", None),
+        bound_mcp_sid_sha256=getattr(row, "bound_mcp_sid_sha256", None),
     )

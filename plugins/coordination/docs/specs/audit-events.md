@@ -54,6 +54,9 @@ Only `handle_probe_limited` and its two fields are fixed by the spec. The other 
 | `hold_released` | the releasing human | task id | none |
 | `hold_denied` | the denying human | task id | none |
 | `state_transition` | who caused it | task id | `task_id`, `from_state`, `to_state` |
+| `approval_granted` | admin caller | task id | `task_id`, `scope`, `mode`, `bound_handle`, `origin`, `first_digest`, `expires_at` |
+| `approval_ended` | ending actor | task id | `task_id`, `end_reason` |
+| `approval_followup` | sending actor | task id | `task_id`, `after_approval_n` |
 | `budget_exhausted` | `system` | handle | `budget_per_h` |
 | `handle_probe_limited` (spec) | the limited key | key id | `key_id`, `window_count` (spec) |
 
@@ -83,6 +86,16 @@ Written by `AliasRegistry` (`coordination/identity/aliases.py`) through `AuditLo
 | `alias_registered` | `alias set` binds a new alias to a handle | `alias` | `alias`, `card_id`, `handle` |
 | `alias_rebound` | `alias rebind` moves an existing alias to another handle of the same card | `alias` | `alias`, `from_handle`, `to_handle` |
 | `alias_released` | `alias release` deletes an alias binding | `alias` | `alias`, `handle` |
+
+### 3.3 Approval events (WS2)
+
+Written during task approvals and follow-ups.
+
+| event | written when | subject | required detail |
+| --- | --- | --- | --- |
+| `approval_granted` | an admin approves a held task | task id | `task_id`, `scope`, `mode`, `bound_handle`, `origin`, `first_digest`, `expires_at` |
+| `approval_ended` | an approval ends | task id | `task_id`, `end_reason` |
+| `approval_followup` | an originator sends a follow-up covered by approval | task id | `task_id`, `after_approval_n` |
 
 ## 4. What a row may hold
 

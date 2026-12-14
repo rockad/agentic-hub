@@ -106,7 +106,7 @@ def test_every_api9_bullet_has_a_row_in_order():
     if not SPEC.is_file():
         pytest.skip("docs/ is outside the image build context; the CI checkout run covers it")
     items = spec_items(SPEC.read_text())
-    assert len(items) == 46, "the spec changed: update the table, the README and this number"
+    assert len(items) == 47, "the spec changed: update the table, the README and this number"
     check_order(table(), items)
 
 

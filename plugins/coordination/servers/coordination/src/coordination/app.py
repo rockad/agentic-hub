@@ -281,6 +281,7 @@ def build_server_app(
     mcp = build_endpoint(
         config, service, engine, clock, audit=audit, listeners=table, identity=identity, confirm=wake.confirm
     )
+    service.bind_is_connected(mcp.sessions.has_bound_session)
     cards = load_cards_or_empty(config.cards_file)
     a2a = build_a2a(config, service, task_store, directory, engine, clock, registry=cards, listeners=table)
     keys = SqlKeyAdminStore(engine)  # the S1-AUTH store, plus list and rotate for the admin commands

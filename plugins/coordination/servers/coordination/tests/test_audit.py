@@ -60,8 +60,9 @@ def test_every_event_type_in_the_plan_exists():
     assert {e.value for e in AuditEvent} == {
         "key_created", "key_rotated", "key_revoked", "auth_failure_sampled", "session_registered",
         "session_ended", "session_rebound", "alias_added", "alias_registered", "alias_rebound",
-        "alias_released", "wake_sent", "hold_entered", "hold_released", "hold_denied",
-        "state_transition", "budget_exhausted", "handle_probe_limited",
+        "alias_released", "approval_granted", "approval_ended", "approval_followup", "wake_sent",
+        "hold_entered", "hold_released", "hold_denied", "state_transition", "budget_exhausted",
+        "handle_probe_limited",
     }  # fmt: skip
     # the one name the spec fixes, with its two fields (spec 1.3)
     assert AuditEvent.HANDLE_PROBE_LIMITED == "handle_probe_limited"

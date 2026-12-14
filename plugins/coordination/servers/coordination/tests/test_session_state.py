@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import hashlib
 import uuid
 from datetime import timedelta
@@ -10,6 +11,15 @@ import pytest
 import sqlalchemy as sa
 from a2a.types import a2a_pb2 as pb
 from conftest import run
+from mcp_helpers import (
+    CARD_AGY,
+    CARD_CLAUDE,
+    H_CLAUDE2,
+    local_caller,
+    make_env,
+    peer_caller,
+)
+
 from coordination.identity.state import (
     AWAITING_HUMAN,
     ENDED,
@@ -19,14 +29,6 @@ from coordination.identity.state import (
     display_state,
 )
 from coordination.store.tables import sessions
-from mcp_helpers import (
-    CARD_AGY,
-    CARD_CLAUDE,
-    H_CLAUDE2,
-    local_caller,
-    make_env,
-    peer_caller,
-)
 
 HSID = "3f2a9c1d-1111-4222-8333-444455556666"
 HSID_OTHER = "9b4e7a02-1111-4222-8333-444455556666"
@@ -117,8 +119,7 @@ def test_f5_guard_preserves_awaiting_human_while_bound_input_required_exists(env
     task = env.send(sender, handle, "question?")
     run(env.service.respond(recipient, task.id, "input_required", text="which option?"))
 
-    reg = c.http._transport.app.state.identity.registry  # type: ignore[union-attr]
-    run(reg.set_respond_state(handle, AWAITING_HUMAN))
+    run(env.service._dir.set_respond_state(handle, AWAITING_HUMAN, env.clock.now()))
     before = _row(env, handle)
     assert before.state == AWAITING_HUMAN
 
@@ -136,14 +137,13 @@ def test_f5_guard_allows_transition_when_task_is_held_reassigned_terminal_or_sub
     c = env.client()
     handle = _register(c, env.keys.claude)
     env.add_session(H_CLAUDE2)
-    reg = c.http._transport.app.state.identity.registry  # type: ignore[union-attr]
     sender = local_caller(CARD_CLAUDE, H_CLAUDE2)
     recipient = local_caller(CARD_CLAUDE, handle)
 
     # 1. Held remote task in INPUT_REQUIRED (hold = 'quarantine') does NOT block transition
     held = env.send(peer_caller((CARD_CLAUDE,)), handle, "remote hello")
     assert held.status.state == pb.TaskState.TASK_STATE_INPUT_REQUIRED
-    run(reg.set_respond_state(handle, AWAITING_HUMAN))
+    run(env.service._dir.set_respond_state(handle, AWAITING_HUMAN, env.clock.now()))
     env.clock.advance(minutes=1)
     assert _post_state(c, env.keys.claude, {"session_id": HSID, "state": IDLE}).status_code == 200
     assert _row(env, handle).state == IDLE
@@ -151,20 +151,20 @@ def test_f5_guard_allows_transition_when_task_is_held_reassigned_terminal_or_sub
     # 2. Task bound to ANOTHER handle does NOT block transition
     other_task = env.send(local_caller(CARD_CLAUDE, handle), H_CLAUDE2, "for two")
     run(env.service.respond(local_caller(CARD_CLAUDE, H_CLAUDE2), other_task.id, "input_required", text="?"))
-    run(reg.set_respond_state(handle, AWAITING_HUMAN))
+    run(env.service._dir.set_respond_state(handle, AWAITING_HUMAN, env.clock.now()))
     env.clock.advance(minutes=1)
     assert _post_state(c, env.keys.claude, {"session_id": HSID, "state": WORKING}).status_code == 200
     assert _row(env, handle).state == WORKING
 
     # 3. Local task in SUBMITTED / WORKING does NOT block transition
     submitted = env.send(sender, handle, "submitted task")
-    run(reg.set_respond_state(handle, AWAITING_HUMAN))
+    run(env.service._dir.set_respond_state(handle, AWAITING_HUMAN, env.clock.now()))
     env.clock.advance(minutes=1)
     assert _post_state(c, env.keys.claude, {"session_id": HSID, "state": IDLE}).status_code == 200
     assert _row(env, handle).state == IDLE
 
     run(env.service.respond(recipient, submitted.id, "working"))
-    run(reg.set_respond_state(handle, AWAITING_HUMAN))
+    run(env.service._dir.set_respond_state(handle, AWAITING_HUMAN, env.clock.now()))
     env.clock.advance(minutes=1)
     assert _post_state(c, env.keys.claude, {"session_id": HSID, "state": IDLE}).status_code == 200
     assert _row(env, handle).state == IDLE
@@ -173,7 +173,7 @@ def test_f5_guard_allows_transition_when_task_is_held_reassigned_terminal_or_sub
     for terminal_state in ("completed", "failed", "rejected"):
         t = env.send(sender, handle, f"to {terminal_state}")
         run(env.service.respond(recipient, t.id, "input_required", text="need info"))
-        run(reg.set_respond_state(handle, AWAITING_HUMAN))
+        run(env.service._dir.set_respond_state(handle, AWAITING_HUMAN, env.clock.now()))
         follow = pb.Message(message_id=str(uuid.uuid4()), context_id=t.context_id, task_id=t.id, role=pb.Role.ROLE_USER)
         follow.parts.add(text="here is the answer")
         run(env.service.send_message(sender, CARD_CLAUDE, follow))
@@ -184,7 +184,7 @@ def test_f5_guard_allows_transition_when_task_is_held_reassigned_terminal_or_sub
 
     t_cancel = env.send(sender, handle, "to cancel")
     run(env.service.respond(recipient, t_cancel.id, "input_required", text="need info"))
-    run(reg.set_respond_state(handle, AWAITING_HUMAN))
+    run(env.service._dir.set_respond_state(handle, AWAITING_HUMAN, env.clock.now()))
     run(env.service.cancel_task(sender, t_cancel.id))
     env.clock.advance(minutes=1)
     assert _post_state(c, env.keys.claude, {"session_id": HSID, "state": IDLE}).status_code == 200
@@ -348,3 +348,41 @@ def test_display_state_unit_cases_and_working_max_s_leaves_db_untouched(env):
     row = _row(env, handle)
     assert row.state == WORKING and row.state_at == t_work
     assert display_state(ended=False, state=row.state, state_at=row.state_at, now=env.clock.now()) == UNKNOWN
+
+
+def test_bind_locks_are_shared_while_held_and_reclaimed_when_unreferenced(env):
+    reg = env.client().http._transport.app.state.identity.registry  # type: ignore[union-attr]
+    assert reg.engine is env.engine
+    lock1 = reg.bind_lock("claude-code@box/a~11111111")
+    lock2 = reg.bind_lock("claude-code@box/a~11111111")
+    assert lock1 is lock2
+    assert len(reg._bind_locks) == 1
+
+    del lock1, lock2
+    gc.collect()
+    assert len(reg._bind_locks) == 0
+
+
+def test_rate_limited_state_writes_short_circuit_before_querying_db(pg_db, monkeypatch):
+    from coordination.identity.registry import SessionRegistry
+
+    local_env = make_env(pg_db, state_write_limit_per_min=2)
+    c = local_env.client()
+    _register(c, local_env.keys.claude)
+
+    assert _post_state(c, local_env.keys.claude, {"session_id": HSID, "state": WORKING}).status_code == 200
+    assert _post_state(c, local_env.keys.claude, {"session_id": HSID, "state": IDLE}).status_code == 200
+
+    calls = 0
+    orig = SessionRegistry.by_harness_session
+
+    async def spy_lookup(self, card_id: str, harness_session_id: str):
+        nonlocal calls
+        calls += 1
+        return await orig(self, card_id, harness_session_id)
+
+    monkeypatch.setattr(SessionRegistry, "by_harness_session", spy_lookup)
+    limited = _post_state(c, local_env.keys.claude, {"session_id": HSID, "state": WORKING})
+    assert limited.status_code == 429
+    assert int(limited.headers["retry-after"]) >= 1
+    assert calls == 0

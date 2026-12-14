@@ -16,6 +16,7 @@ Rules held here:
 from __future__ import annotations
 
 import asyncio
+import weakref
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -27,9 +28,16 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from coordination.clock import Clock
 from coordination.identity.errors import HandleCollision
 from coordination.identity.liveness import liveness_state
-from coordination.identity.state import AWAITING_HUMAN, HOOK_STATES, IDLE, WORKING
+from coordination.identity.state import AWAITING_HUMAN, HOOK_STATES
 from coordination.service.directory import Session
-from coordination.store.tables import alias_registry, cards, session_aliases, session_conversations, sessions, task_index
+from coordination.store.tables import (
+    alias_registry,
+    cards,
+    session_aliases,
+    session_conversations,
+    sessions,
+    task_index,
+)
 
 #: A session's `last_seen_at` is written at most this often per handle by `touch` [design], so a
 #: chatty client does not turn every tool call into a database write. Far below the 15 minute
@@ -66,18 +74,6 @@ class PeerSession:
 
 
 @dataclass(frozen=True)
-class RecipientState:
-    """Session state fields for `recipient` views without reading `alias_registry`."""
-
-    handle: str
-    card_id: str
-    ended: bool
-    last_seen_at: datetime
-    state: str | None
-    state_at: datetime | None
-
-
-@dataclass(frozen=True)
 class SessionView:
     """A session as `GET /sessions` lists it."""
 
@@ -107,7 +103,11 @@ class SessionRegistry:
         self._engine = engine
         self._clock = clock
         self._touched: dict[str, datetime] = {}
-        self._bind_locks: dict[str, asyncio.Lock] = {}
+        self._bind_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+
+    @property
+    def engine(self) -> AsyncEngine:
+        return self._engine
 
     # -- reads ---------------------------------------------------------------------------
 
@@ -151,29 +151,6 @@ class SessionRegistry:
             PeerSession(r.handle, r.card_id, r.last_seen_at, r.job_id, r.state, r.state_at, r.alias)
             for r in rows
         ]
-
-    async def recipient_info(self, handle: str) -> RecipientState | None:
-        """Read session state and liveness inputs for `handle` without reading `alias_registry`."""
-        stmt = sa.select(
-            sessions.c.handle,
-            sessions.c.card_id,
-            sessions.c.ended_at,
-            sessions.c.last_seen_at,
-            sessions.c.state,
-            sessions.c.state_at,
-        ).where(sessions.c.handle == handle)
-        async with self._engine.connect() as conn:
-            row = (await conn.execute(stmt)).one_or_none()
-        if row is None:
-            return None
-        return RecipientState(
-            handle=row.handle,
-            card_id=row.card_id,
-            ended=row.ended_at is not None,
-            last_seen_at=row.last_seen_at,
-            state=row.state,
-            state_at=row.state_at,
-        )
 
     async def list_sessions(
         self,
@@ -448,35 +425,6 @@ class SessionRegistry:
             )
             .values(state=new_state, state_at=now)
         )
-        async with self._engine.begin() as conn:
-            result = await conn.execute(stmt)
-        return bool(result.rowcount)
-
-    async def set_respond_state(self, handle: str, new_state: str) -> bool:
-        """Update session state from `a2a_respond` (`awaiting_human` or `working`)."""
-        now = self._clock.now()
-        if new_state == AWAITING_HUMAN:
-            stmt = (
-                sa.update(sessions)
-                .where(
-                    sessions.c.handle == handle,
-                    sessions.c.ended_at.is_(None),
-                    sessions.c.state.is_distinct_from(AWAITING_HUMAN),
-                )
-                .values(state=AWAITING_HUMAN, state_at=now)
-            )
-        elif new_state == WORKING:
-            stmt = (
-                sa.update(sessions)
-                .where(
-                    sessions.c.handle == handle,
-                    sessions.c.ended_at.is_(None),
-                    sa.or_(sessions.c.state.is_(None), sessions.c.state.in_((IDLE, AWAITING_HUMAN))),
-                )
-                .values(state=WORKING, state_at=now)
-            )
-        else:
-            return False
         async with self._engine.begin() as conn:
             result = await conn.execute(stmt)
         return bool(result.rowcount)

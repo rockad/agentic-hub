@@ -19,7 +19,7 @@ from coordination.identity.liveness import ENDED, liveness_state
 from coordination.identity.state import ENDED as STATE_ENDED
 from coordination.identity.state import display_state
 from coordination.service import ListenerView, NoListeners
-from coordination.store.tables import alias_registry, sessions
+from coordination.store.tables import alias_registry, cards, sessions
 
 log = logging.getLogger("coordination.identity.aliases")
 
@@ -168,6 +168,7 @@ class AliasRegistry:
             ).scalar_one_or_none()
             if existing_handle is not None:
                 raise AliasError(ERR_HAS_ALIAS, "Handle already has an alias.")
+            await conn.execute(sa.select(cards.c.card_id).where(cards.c.card_id == srow.card_id).with_for_update())
             card_count = (
                 await conn.execute(
                     sa.select(sa.func.count())

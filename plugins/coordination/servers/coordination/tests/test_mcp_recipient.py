@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 from conftest import run
-from mcp_helpers import CARD_AGY, CARD_CLAUDE, H_AGY, H_CLAUDE, H_CLAUDE2, make_env
+from mcp_helpers import CARD_AGY, CARD_CLAUDE, H_CLAUDE, H_CLAUDE2, make_env
 
 from coordination import tunables
 from coordination.identity import AliasRegistry
@@ -189,3 +189,99 @@ def test_a2a_respond_updates_session_state_end_to_end(env):
     assert not recv.call(env.keys.claude, "a2a_respond", {"task_id": t3, "state": "rejected", "text": "no"}).is_error
     row = [r for r in env.session_rows() if r.handle == H_CLAUDE2][0]
     assert row.state == "working" and row.state_at == saved_state_at
+
+
+def test_sent_inbox_batches_recipient_lookups_in_one_query(env, monkeypatch):
+    app = env.app()
+    h_other = f"{CARD_CLAUDE}/three~aaaaaaa3"
+    env.add_session(H_CLAUDE, harness_session_id="sid-sender")
+    env.add_session(H_CLAUDE2, harness_session_id="sid-r2")
+    env.add_session(h_other, harness_session_id="sid-r3")
+
+    aliases = AliasRegistry(env.engine, env.clock, audit=env.audit_log)
+    run(aliases.set_alias("reviewer", H_CLAUDE2, actor="admin:uid1000"))
+
+    sender = _bound(env, env.keys.claude, H_CLAUDE, app)
+    assert (
+        sender.http.post(
+            "/sessions/state",
+            json={"session_id": "sid-r2", "state": "working"},
+            headers={"Authorization": f"Bearer {env.keys.claude}"},
+        ).status_code
+        == 200
+    )
+    working_at_iso = env.clock.now().isoformat()
+    env.clock.advance(seconds=5)
+    assert (
+        sender.http.post(
+            "/sessions/state",
+            json={"session_id": "sid-r3", "state": "idle"},
+            headers={"Authorization": f"Bearer {env.keys.claude}"},
+        ).status_code
+        == 200
+    )
+    idle_at_iso = env.clock.now().isoformat()
+
+    t1 = sender.call(env.keys.claude, "a2a_send", {"to": H_CLAUDE2, "text": "task 1"}).data["task_id"]
+    t2 = sender.call(env.keys.claude, "a2a_send", {"to": H_CLAUDE2, "text": "task 2"}).data["task_id"]
+    t3 = sender.call(env.keys.claude, "a2a_send", {"to": h_other, "text": "task 3"}).data["task_id"]
+
+    batch_calls = 0
+    batched_handles: list[set[str]] = []
+    single_handles: list[str] = []
+    per_task_summary_calls = 0
+
+    orig_sessions = env.service._dir.sessions
+    orig_session = env.service._dir.session
+    orig_summary = env.service.recipient_summary
+
+    async def spy_sessions(handles):
+        nonlocal batch_calls
+        batch_calls += 1
+        batched_handles.append(set(handles))
+        return await orig_sessions(handles)
+
+    async def spy_session(handle):
+        single_handles.append(handle)
+        return await orig_session(handle)
+
+    async def spy_summary(caller, task):
+        nonlocal per_task_summary_calls
+        per_task_summary_calls += 1
+        return await orig_summary(caller, task)
+
+    monkeypatch.setattr(env.service._dir, "sessions", spy_sessions)
+    monkeypatch.setattr(env.service._dir, "session", spy_session)
+    monkeypatch.setattr(env.service, "recipient_summary", spy_summary)
+
+    sent_list = sender.call(env.keys.claude, "a2a_inbox", {"sent": True})
+    assert not sent_list.is_error, sent_list.text
+    assert len(sent_list.tasks) == 3
+
+    assert batch_calls == 1
+    assert batched_handles == [{H_CLAUDE2, h_other}]
+    assert H_CLAUDE2 not in single_handles
+    assert h_other not in single_handles
+    assert per_task_summary_calls == 0
+
+    by_id = {t["task_id"]: t for t in sent_list.tasks}
+    expected_r2 = {
+        "handle": H_CLAUDE2,
+        "card": CARD_CLAUDE,
+        "alias": "reviewer",
+        "state": "working",
+        "state_at": working_at_iso,
+        "liveness": "active",
+    }
+    expected_r3 = {
+        "handle": h_other,
+        "card": CARD_CLAUDE,
+        "alias": None,
+        "state": "idle",
+        "state_at": idle_at_iso,
+        "liveness": "active",
+    }
+    assert by_id[t1]["recipient"] == expected_r2
+    assert by_id[t2]["recipient"] == expected_r2
+    assert by_id[t3]["recipient"] == expected_r3
+

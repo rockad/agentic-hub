@@ -6,6 +6,7 @@ import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Any
 
 from a2a.types import a2a_pb2 as pb
 from coordination.config import Config
@@ -159,6 +160,8 @@ class SentItem:
     sent_to: str | None
     #: The task is in an answered state the sender has not read yet (`a2a_get` or `a2a_wait` clears it).
     answer_unseen: bool
+    #: Precomputed `(include_recipient, recipient_dict_or_none)` when fetched in batch by `sent_tasks`.
+    recipient: tuple[bool, dict[str, Any] | None] | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)

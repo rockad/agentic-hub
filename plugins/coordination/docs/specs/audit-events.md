@@ -46,6 +46,9 @@ Only `handle_probe_limited` and its two fields are fixed by the spec. The other 
 | `session_ended` (Z17) | the ending key, or `system` for `idle_ttl` | handle | `via` |
 | `session_rebound` (Z17) | the key of the `a2a_hello` that took the handle | handle | `from_binding`, `to_binding` |
 | `alias_added` (Z17) | the registering key | handle | `alias` |
+| `alias_registered` (WS1) | admin caller | alias | `alias`, `card_id`, `handle` |
+| `alias_rebound` (WS1) | admin caller | alias | `alias`, `from_handle`, `to_handle` |
+| `alias_released` (WS1) | admin caller | alias | `alias`, `handle` |
 | `wake_sent` | `system` | handle | `pending_n` |
 | `hold_entered` | the sending key | task id | `origin` |
 | `hold_released` | the releasing human | task id | none |
@@ -70,6 +73,16 @@ Added 2026-11-18 on branch `feat/coordination-id`. Written by `IdentityService` 
 - `via` is checked by the writer: an unknown value is a `ValueError` before any row is built.
 - Renamed: `registration` (S1-OBS) became `session_registered`, and gained `via` and `revived`. Only `IdentityService` wrote the old name and nothing reads it, so no alias or backward-compatible writer was kept; rows already stored under the old name stay as they are. The enum, the writer method (`AuditLog.registration` became `AuditLog.session_registered`) and the tests that named it were updated.
 - `session_rebound` is the only event here that names a transport binding. The two ids are a prefix of a server-issued id and are not credentials; the usual row rules (section 4) apply to every field.
+
+### 3.2 Alias registry events (WS1)
+
+Written by `AliasRegistry` (`coordination/identity/aliases.py`) through `AuditLog` (`alias_registered`, `alias_rebound`, `alias_released`), in their own transaction after the `alias_registry` write commits. A failed audit write logs a warning (error class only) and does not undo the alias change.
+
+| event | written when | subject | required detail |
+| --- | --- | --- | --- |
+| `alias_registered` | `alias set` binds a new alias to a handle | `alias` | `alias`, `card_id`, `handle` |
+| `alias_rebound` | `alias rebind` moves an existing alias to another handle of the same card | `alias` | `alias`, `from_handle`, `to_handle` |
+| `alias_released` | `alias release` deletes an alias binding | `alias` | `alias`, `handle` |
 
 ## 4. What a row may hold
 

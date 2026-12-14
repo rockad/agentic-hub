@@ -295,6 +295,7 @@ def build_server_app(
         config, clock, engine, service, task_store, audit, directory, cards,
         keys=keys, mcp=mcp, listener_count=table.count,
         rate_limiter=rate_limiter, guess_counter=guess_counter, public_listener_bind=public_listener_bind,
+        listeners=table,
     )  # fmt: skip
     # The two hand-overs to S1-WAKE (admin.md section 6, identity.md section 6): a revoked key's
     # parked listeners are answered `403`, an ended session's `410`.

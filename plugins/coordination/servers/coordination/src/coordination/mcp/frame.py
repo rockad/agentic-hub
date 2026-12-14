@@ -267,6 +267,8 @@ def task_to_dict(
     history_length: int | None = None,
     max_data_bytes: int | None = None,
     budget: ScanBudget | None = None,
+    recipient: dict[str, Any] | None = None,
+    include_recipient: bool = False,
 ) -> dict[str, Any]:
     """The task shape of spec 4.3. `item` adds the inbox fields (`kind`, `addressed_to`, `offer_count`).
     `max_data_bytes` is passed to `part_to_dict`. `budget` bounds what the call converts (`ScanBudget`): what it
@@ -298,6 +300,8 @@ def task_to_dict(
         if block.get(block_key) is not None:
             out[out_key] = block[block_key]
     out["origin"] = origin_of(task)
+    if include_recipient:
+        out["recipient"] = recipient
     before = (budget.skipped_parts, budget.skipped_blocks) if budget is not None else (0, 0)
     out["messages"] = _bounded(history, message_to_dict, max_data_bytes, budget)
     if artifacts:
@@ -593,8 +597,9 @@ def _part_units(t: int, kind: str, b: int, part: dict[str, Any], budget: int, wa
 #: window runs out). They are shown as they are on each page, but never decide where a page ends, and never
 #: count towards the digest: a page boundary must not move between the call that gave `nextCursor` and the one
 #: that uses it. Packing reserves `_VOLATILE_RESERVE` bytes per task on a page for them instead.
-_VOLATILE = frozenset({"state", "delivery", "recipient_listening", "hold", "orphaned", "expires_at"})
+_VOLATILE = frozenset({"state", "delivery", "recipient_listening", "hold", "orphaned", "expires_at", "recipient"})
 _VOLATILE_RESERVE = 256
+_RECIPIENT_RESERVE = 256
 
 
 def _shape(limit: int, groups: list[list[_Unit]]) -> list[Any]:
@@ -732,6 +737,7 @@ def build_paged_frame(
     task_cost = [  # without the volatile fields, which `_VOLATILE_RESERVE` stands for
         _render_len({**{k: v for k, v in env.items() if k not in _VOLATILE}, "messages": [], **({"artifacts": []} if "artifacts" in t else {})})
         + _VOLATILE_RESERVE
+        + (_RECIPIENT_RESERVE if "recipient" in t else 0)
         for env, t in zip(envs, tasks, strict=True)
     ]
     block_cost = max(

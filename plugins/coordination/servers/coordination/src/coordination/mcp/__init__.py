@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from coordination.audit import AuditLog
 from coordination.clock import Clock
 from coordination.config import Config
-from coordination.identity import IdentityService
+from coordination.identity import AliasRegistry, IdentityService
 from coordination.mcp.server import McpEndpoint
 from coordination.mcp.sessions import McpSessions, SessionRegistry
 from coordination.mcp.tools import WAIT_POLL_S, Confirm, McpTools, Sleep
@@ -36,6 +36,7 @@ def build_endpoint(
     audit: AuditLog | None = None,
     listeners: ListenerView | None = None,
     identity: IdentityService | None = None,
+    aliases: AliasRegistry | None = None,
     confirm: Confirm | None = None,
     sleep: Sleep = asyncio.sleep,
     poll_s: float = WAIT_POLL_S,
@@ -49,6 +50,8 @@ def build_endpoint(
         identity = IdentityService(
             SessionRegistry(engine, clock), clock, audit=audit, listeners=listeners, pending=service.pending_count
         )
+    if aliases is None:
+        aliases = AliasRegistry(engine, clock, audit=audit, listeners=listeners)
     tools = McpTools(
         config,
         service,
@@ -57,6 +60,7 @@ def build_endpoint(
         audit=audit,
         listeners=listeners,
         identity=identity,
+        aliases=aliases,
         confirm=confirm,
         sleep=sleep,
         poll_s=poll_s,

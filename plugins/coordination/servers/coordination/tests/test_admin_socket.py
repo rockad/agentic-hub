@@ -209,6 +209,7 @@ def test_the_command_list_is_closed_and_has_no_admin_apply():
     assert set(COMMANDS) == {
         "key.create", "key.list", "key.rotate", "key.revoke",
         "review.list", "review.show", "review.release", "review.deny",
+        "alias.set", "alias.list", "alias.rebind", "alias.release",
         "status", "card.check", "expose.check",
     }  # fmt: skip
     with pytest.raises(AdminError):

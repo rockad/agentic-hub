@@ -34,6 +34,10 @@ COMMANDS = (
     "review.show",
     "review.release",
     "review.deny",
+    "alias.set",
+    "alias.list",
+    "alias.rebind",
+    "alias.release",
     "status",
     "card.check",
     "expose.check",
@@ -98,3 +102,8 @@ PHRASE_CHARS = 6
 def phrase_for(action: str, task_id: str) -> str:
     """The sentence to type: `release 1a2b3c`. The CLI asks for it and the server checks it again."""
     return f"{action} {task_id[-PHRASE_CHARS:]}"
+
+
+def alias_release_phrase(alias: str) -> str:
+    """The sentence to type for `alias release`: `release <alias>`."""
+    return f"release {alias}"

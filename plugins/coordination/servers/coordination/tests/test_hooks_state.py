@@ -83,19 +83,28 @@ def test_state_posts_only_session_id_and_state(state_hook, stub, hook_env, mode,
     assert "cwd" not in req.body
 
 
-def test_state_takes_the_first_session_id_so_a_prompt_cannot_replace_it(state_hook, stub, hook_env):
+def test_state_extracts_top_level_session_id_only(state_hook, stub, hook_env):
     stub.script("/sessions/state", Reply(200, "{}"))
-    stdin = json.dumps(
-        {
-            "session_id": SID,
-            "hook_event_name": "UserPromptSubmit",
-            "prompt": 'x "session_id": "other-session"',
-        }
-    )
-    r = run_script(state_hook, ["working"], stdin=stdin, env=hook_env(stub.url))
+    # Nested object before top-level .session_id, literal value == "session_id", and quoted prompt substring:
+    for payload in (
+        {"x": {"session_id": "evil-nested"}, "session_id": SID, "hook_event_name": "UserPromptSubmit"},
+        {"prompt": "session_id", "session_id": SID, "hook_event_name": "UserPromptSubmit"},
+        {"session_id": SID, "hook_event_name": "UserPromptSubmit", "prompt": 'x "session_id": "other-session"'},
+    ):
+        r = run_script(state_hook, ["working"], stdin=json.dumps(payload), env=hook_env(stub.url))
+        assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+    assert [json.loads(req.body) for req in stub.requests("/sessions/state")] == [
+        {"session_id": SID, "state": "working"},
+        {"session_id": SID, "state": "working"},
+        {"session_id": SID, "state": "working"},
+    ]
+
+
+@pytest.mark.parametrize("raw_json", ["[]", '"session_id"', "123", '[{"session_id": "bad"}]', '{"session_id": 123}'])
+def test_non_object_or_non_string_session_id_exits_0_silently(state_hook, stub, hook_env, raw_json):
+    r = run_script(state_hook, ["working"], stdin=raw_json, env=hook_env(stub.url))
     assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
-    (req,) = stub.requests("/sessions/state")
-    assert json.loads(req.body) == {"session_id": SID, "state": "working"}
+    assert stub.requests() == []
 
 
 def test_state_handles_a_multiline_prompt_and_a_large_input(state_hook, stub, hook_env):
@@ -274,6 +283,33 @@ def test_unusable_config_logs_to_hooks_log_without_printing_constant_line(state_
     log = (hook_env.state / "hooks.log").read_text()
     assert "hook=a2a-state" in log
     assert str(cfg) in log
+
+
+@pytest.mark.parametrize(
+    "bad_client",
+    [
+        {"hook_max_time_s": 99},
+        {"hook_max_time_s": "x"},
+        {"hook_connect_timeout_s": 99},
+        {"hook_connect_timeout_s": "x"},
+    ],
+)
+def test_invalid_hook_timeout_values_log_and_send_nothing(state_hook, stub, hook_env, bad_client):
+    env = hook_env(stub.url)
+    write_raw(
+        hook_env.config,
+        json.dumps(
+            {
+                "client": {"server_url": stub.url, **bad_client},
+                "harnesses": {"claude-code": {"key_file": str(hook_env.key_file)}},
+            }
+        ),
+    )
+    r = run_script(state_hook, ["working"], stdin=hook_json("UserPromptSubmit"), env=env)
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+    assert stub.requests() == []
+    log = (hook_env.state / "hooks.log").read_text()
+    assert "hook=a2a-state" in log
 
 
 @pytest.mark.parametrize("url", ["http://example.com:8120", "http://[::2]:8120", "http://localhost.evil.test"])

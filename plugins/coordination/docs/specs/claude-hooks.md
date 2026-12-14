@@ -180,10 +180,10 @@ The UserPromptSubmit command hook, timeout 5 in `hooks.json`, curl `--connect-ti
 
 ## 6a. `a2a-state` (Z36, WS3)
 
-The state-reporting command hook (`addressing-and-peer-trust.md` sections 6.1 and 9.1): `a2a-state working` on `UserPromptSubmit` and `a2a-state idle` on `Stop`, both with `timeout: 10` in `claude/hooks.json`, curl `--connect-timeout` `client.hook_connect_timeout_s` (default `1`, bounds `1..5`) and `--max-time` `client.hook_max_time_s` (default `2`, bounds `1..10`).
+The state-reporting command hook (`addressing-and-peer-trust.md` sections 6.1 and 9.1): `a2a-state working` on `UserPromptSubmit` and `a2a-state idle` on `Stop`, both with `timeout: 12` (giving 2 s headroom above the 10 s cap) in `claude/hooks.json`, curl `--connect-timeout` `client.hook_connect_timeout_s` (default `1`, bounds `1..5`) and `--max-time` `client.hook_max_time_s` (default `2`, bounds `1..10`).
 
-- Checks `$1` (`working` or `idle`, else silent exit 0), reads stdin up to 1 MiB, extracts only the first `"session_id"` (`^[A-Za-z0-9_-]{1,128}$`), and never reads or sends `prompt`, `cwd`, `transcript_path` or any other field.
-- Loads `config.json` via `a2a_load_config claude-code` (on failure logs one line to `$A2A_STATE_DIR/hooks.log`, prints nothing, exits 0), checks `client.server_url` with `a2a_url_check`, reads the key via `a2a_resolve_keyfile claude-code`, and hands the bearer header to curl on stdin (`curl -K -`, `--proto =http,https`, `--noproxy '*'`).
+- Checks `$1` (`working` or `idle`, else silent exit 0), reads stdin up to 1 MiB, loads `config.json` via `a2a_load_config claude-code` (on failure logs one line to `$A2A_STATE_DIR/hooks.log`, prints nothing, exits 0), then extracts only the top-level string `.session_id` via `jq` (`^[A-Za-z0-9_-]{1,128}$`); nested objects, `prompt`, `cwd`, `transcript_path` and all other fields are ignored and never sent.
+- Checks `client.server_url` with `a2a_url_check`, reads the key via `a2a_resolve_keyfile claude-code`, and hands the bearer header to curl on stdin (`curl -K -`, `--proto =http,https`, `--noproxy '*'`).
 - Posts `{"session_id":"<sid>","state":"working"|"idle"}` to `POST /sessions/state`, discards the response body (`-o /dev/null`), prints nothing to stdout or stderr, and always exits 0.
 
 ## 7. `claude/hooks.json`
@@ -191,16 +191,16 @@ The state-reporting command hook (`addressing-and-peer-trust.md` sections 6.1 an
 Differences from the api 11.1 sketch, all deliberate:
 
 - Commands are `"${CLAUDE_PLUGIN_ROOT}/bin/<script>" ...`, not `~/.local/share/a2a-coord/current/bin/...` (decision D28's installer copy is dropped for Claude and agy by Z20 and Z21: the plugin is installed by the harness and run from its own folder). [verified, `tests/test_plugin_layout.py`: every command names an existing executable script in `bin/`, and the set of scripts is the four Claude scripts; the agy-only scripts are not in this file.] `${CLAUDE_PLUGIN_ROOT}` expansion in a plugin command hook is **[unverified]** here (live check L1).
-- `UserPromptSubmit` has three entries: `a2a-state working` (synchronous, timeout 10) and `a2a-pending` (synchronous, timeout 5), then the `a2a-listen` re-arm with `asyncRewake` (BP2, BP3, D39), in place of the HTTP hook. `Stop` runs `a2a-state idle` (synchronous, timeout 10) before `a2a-listen`.
+- `UserPromptSubmit` has three entries in one matcher group (hooks in one group run in parallel): `a2a-state working` (synchronous, timeout 12), `a2a-pending` (synchronous, timeout 5), and `a2a-listen` (`asyncRewake`, BP2, BP3, D39), in place of the HTTP hook. `Stop` has two entries in one matcher group (also running in parallel): `a2a-state idle` (synchronous, timeout 12) alongside `a2a-listen` (`asyncRewake`).
 - The top-level `description` field is used as in the plugin hooks format **[unverified]** against the loader; the shape is `{"hooks": {Event: [{"matcher"?, "hooks": [...]}]}}`, the same as `plugins/jev/claude/hooks.json`.
 
 | event | matcher | script | timeout | notes |
 | --- | --- | --- | --- | --- |
 | SessionStart | `startup\|resume\|clear\|compact` | `a2a-register start` | 10 | |
 | SessionStart | `startup\|resume\|clear` | `a2a-listen` | 604800 | `asyncRewake` |
-| Stop | | `a2a-state idle` | 10 | sync, before `a2a-listen` |
+| Stop | | `a2a-state idle` | 12 | sync, alongside `a2a-listen` |
 | Stop | | `a2a-listen` | 604800 | `asyncRewake` |
-| UserPromptSubmit | | `a2a-state working` | 10 | sync |
+| UserPromptSubmit | | `a2a-state working` | 12 | sync, alongside `a2a-pending` and `a2a-listen` |
 | UserPromptSubmit | | `a2a-pending` | 5 | sync |
 | UserPromptSubmit | | `a2a-listen` | 604800 | `asyncRewake`, the re-arm after Esc |
 | SessionEnd | | `a2a-register end` | 2 | |

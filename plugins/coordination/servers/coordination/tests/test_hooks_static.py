@@ -72,7 +72,7 @@ def test_session_start_registers_first_on_four_sources_and_arms_the_listener_on_
 
 def test_stop_and_user_prompt_submit_arm_the_listener_and_the_prompt_hook_reports_the_count_first(hooks):
     (stop_state, stop) = entries(hooks, "Stop")
-    assert stop_state["command"].endswith('/bin/a2a-state" idle') and not stop_state.get("asyncRewake") and stop_state["timeout"] >= 5
+    assert stop_state["command"].endswith('/bin/a2a-state" idle') and not stop_state.get("asyncRewake") and stop_state["timeout"] == 12
     assert stop["command"].endswith('/bin/a2a-listen"') and stop["asyncRewake"] is True and stop["timeout"] == TIMEOUT_WEEK
     prompt_hooks = entries(hooks, "UserPromptSubmit")
     assert len(prompt_hooks) == 3
@@ -81,7 +81,7 @@ def test_stop_and_user_prompt_submit_arm_the_listener_and_the_prompt_hook_report
     rearm = prompt_hooks[-1]
     # BP5: the command hook a2a-pending (curl --max-time 2 inside), synchronous
     assert not pending.get("asyncRewake") and pending["timeout"] == 5
-    assert not prompt_state.get("asyncRewake") and prompt_state["timeout"] >= 5
+    assert not prompt_state.get("asyncRewake") and prompt_state["timeout"] == 12
     # BP2, BP3, D39: re-arm after Esc (Stop does not fire after Esc)
     assert rearm["command"].endswith('/bin/a2a-listen"') and rearm["asyncRewake"] is True and rearm["timeout"] == TIMEOUT_WEEK
 

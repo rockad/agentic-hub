@@ -1,14 +1,14 @@
 #!/bin/sh
 # a2a-state: Claude Code session state reporting hook (Z36, WS3; spec: addressing-and-peer-trust.md 6.1,
-# 9.1 and docs/specs/claude-hooks.md). POSIX sh plus curl and jq (via a2a-lib.sh), nothing else.
+# 9.1 and docs/specs/claude-hooks.md). POSIX sh plus curl and jq, nothing else.
 #
 #   a2a-state working   UserPromptSubmit hook: POST /sessions/state with {"session_id", "state": "working"}
 #   a2a-state idle      Stop hook: POST /sessions/state with {"session_id", "state": "idle"}
 #
-# Only `session_id` is read from stdin hook JSON: `prompt`, `cwd`, `transcript_path` and all other fields
-# never leave the machine. Uses client.hook_connect_timeout_s (default 1) and client.hook_max_time_s
-# (default 2). Silent on every failure (prints nothing to stdout or stderr) and exits 0 always so a turn
-# or prompt is never held up.
+# Only top-level `.session_id` is read from stdin hook JSON via jq: `prompt`, `cwd`, `transcript_path` and
+# all other fields never leave the machine. Uses client.hook_connect_timeout_s (default 1) and
+# client.hook_max_time_s (default 2). Silent on every failure (prints nothing to stdout or stderr) and
+# exits 0 always so a turn or prompt is never held up.
 #
 # When config.json (or jq) cannot be used (missing, invalid, not trusted, jq absent) the hook logs ONE
 # line (reason, file path, fix) to $A2A_STATE_DIR/hooks.log, prints nothing, and exits 0.
@@ -33,24 +33,22 @@ mode=${1:-}
 case $mode in working|idle) ;; *) exit 0 ;; esac
 
 input=''
-if [ ! -t 0 ]; then input=$(head -c 1048576 2>/dev/null | tr '\n\r' '  '); fi
-
-# First occurrence of "session_id" only; validated against ^[A-Za-z0-9_-]{1,128}$.
-# Prompt, cwd, transcript_path and all other fields are ignored and never sent.
-pat='"session_id"'
-rest=${input#*"$pat"}
-[ "$rest" = "$input" ] && exit 0
-sid=$(printf '%s' "$rest" | sed -n 's/^[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p;q')
-case $sid in
-  ''|*[!A-Za-z0-9_-]*) exit 0 ;;
-esac
-[ "${#sid}" -le 128 ] || exit 0
+if [ ! -t 0 ]; then input=$(head -c 1048576 2>/dev/null); fi
+[ -n "$input" ] || exit 0
 
 command -v a2a_load_config >/dev/null 2>&1 || exit 0
 if ! a2a_load_config claude-code; then
   a2a_hook_log a2a-state "$A2A_CFG_LOG"
   exit 0
 fi
+
+# Top-level `.session_id` (JSON object string) only; validated against ^[A-Za-z0-9_-]{1,128}$.
+# Nested objects, prompt, cwd, transcript_path and all other fields are ignored and never sent.
+sid=$(printf '%s' "$input" | jq -r 'objects | .session_id // empty | strings' 2>/dev/null)
+case $sid in
+  ''|*[!A-Za-z0-9_-]*) exit 0 ;;
+esac
+[ "${#sid}" -le 128 ] || exit 0
 URL=${A2A_C_SERVER_URL%/}
 a2a_url_check "$URL" || exit 0
 KEYFILE=""

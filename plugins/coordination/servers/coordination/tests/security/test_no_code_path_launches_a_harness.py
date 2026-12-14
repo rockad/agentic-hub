@@ -132,7 +132,7 @@ def test_the_scripts_launch_no_harness_and_name_no_driver():
         pytest.skip("bin/ is outside the image build context; the CI checkout run covers it")
     sources = _shell_sources()
     labels = {s.label for s in sources}
-    assert {"bin/a2a-listen", "bin/a2a-register", "bin/a2a-pending", "bin/a2a-agy-session", "bin/a2a-agy-pending", "bin/a2a-lib.sh"} <= labels
+    assert {"bin/a2a-listen", "bin/a2a-register", "bin/a2a-pending", "bin/a2a-state", "bin/a2a-agy-session", "bin/a2a-agy-pending", "bin/a2a-lib.sh"} <= labels
     assert _findings(sources) == []
 
 

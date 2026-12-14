@@ -734,7 +734,7 @@ def test_a_superseded_listener_does_not_post_an_end(listen, stub, hook_env):
 
 def test_no_other_runtime_is_needed(listen):
     """The scripts are POSIX sh plus curl: no python, jq, node or bun in them."""
-    for name in ("a2a-listen", "a2a-register", "a2a-pending"):
+    for name in ("a2a-listen", "a2a-register", "a2a-pending", "a2a-state"):
         text = plugin_file(f"bin/{name}").read_text()
         code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
         for tool in ("python", "jq ", "node ", "bun ", "perl ", "ruby ", "agy", "claude "):

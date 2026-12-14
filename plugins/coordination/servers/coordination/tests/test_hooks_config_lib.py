@@ -7,7 +7,7 @@ reach a hook. These tests parse the library text and fail on any drift, in both 
 
 - every `client.*` and `harness.*` key of the schema that is not reserved has a branch;
 - every branch is a key of the schema (a stale branch is a dead name);
-- a reserved key (WS1-WS5: `a2a_route`, `picker_*`, `hook_*`) has none, and is not emitted by the jq program;
+- a reserved key (WS1-WS5: `a2a_route`, `picker_*`) has none, and is not emitted by the jq program;
 - the names the jq program really emits (for both harnesses, with the defaults only) are exactly the branches;
 - the constant line in the library is the one the tests and the doctor spec name.
 

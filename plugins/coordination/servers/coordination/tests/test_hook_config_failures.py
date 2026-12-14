@@ -90,6 +90,14 @@ HOOKS = [
         "pending", "a2a-pending", "claude-code", (), hook_json("UserPromptSubmit", prompt="hello"),
         _json_line("UserPromptSubmit"), "hooks.log", "hook=a2a-pending",
     ),
+    Hook(
+        "state-working", "a2a-state", "claude-code", ("working",), hook_json("UserPromptSubmit", prompt="hello"),
+        None, "hooks.log", "hook=a2a-state",
+    ),
+    Hook(
+        "state-idle", "a2a-state", "claude-code", ("idle",), hook_json("Stop"),
+        None, "hooks.log", "hook=a2a-state",
+    ),
     Hook("listen", "a2a-listen", "claude-code", (), hook_json("Stop"), None, "listen.log", "sid=3f2a9c1d"),
     Hook(
         "agy-session", "a2a-agy-session", "antigravity", (), agy.hook_input(event="SessionStart"),
@@ -270,7 +278,7 @@ def test_the_constant_line_names_no_reason_no_path_and_no_value():
 # ---- controls: the same environment with a good file does reach the stub -------------------------
 
 
-@pytest.mark.parametrize("hook_id", ["register-start", "pending", "agy-pending", "agy-session"])
+@pytest.mark.parametrize("hook_id", ["register-start", "pending", "state-working", "state-idle", "agy-pending", "agy-session"])
 def test_control_a_valid_trusted_file_reaches_the_server(hook_id, stub, tmp_path, key_file):
     hook = next(h for h in HOOKS if h.id == hook_id)
     run = make_run(hook, tmp_path, stub.url, key_file)

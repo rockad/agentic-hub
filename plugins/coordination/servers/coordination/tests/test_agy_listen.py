@@ -294,9 +294,10 @@ def test_the_backoff_is_capped(listen, stub, hook_env):
 def test_the_lifetime_ends_with_the_expiry_line_and_exit_0(listen, stub, hook_env):
     stub.script("/wake/listen", listen_reply(408))
     t0 = time.monotonic()
-    r = quiet(run_script(listen, [CONV], env=env_for(hook_env, stub.url, harness={"listen_max_s": 2}), timeout=30))
+    r = quiet(run_script(listen, [CONV], env=env_for(hook_env, stub.url, harness={"listen_max_s": 3}), timeout=30))
     assert r.stdout == EXPIRED
-    assert 1.5 <= time.monotonic() - t0 < 10
+    # The script counts whole seconds (`date +%s`), so a lifetime of 3 s can end just over 2 s after the start.
+    assert 1.9 <= time.monotonic() - t0 < 10
 
 
 def test_the_lifetime_also_ends_a_round_that_is_parked(listen, stub, hook_env):

@@ -58,10 +58,20 @@ def test_bind_persists_mcp_sid_before_unbind_others_under_per_handle_lock(env, m
     assert order == ["db_update", "unbind_others", "db_update", "unbind_others"]
 
 
-def test_concurrent_hellos_leave_in_memory_holder_matching_persisted_binder(env):
+def test_concurrent_hellos_leave_in_memory_holder_matching_persisted_binder(env, monkeypatch):
     env.add_session(H_CLAUDE)
     app = env.app()
     mcp = app.state.mcp
+    registry = app.state.identity.registry
+    orig_bind = registry.bind_mcp_session
+    delays = iter((0.05, 0.0))
+
+    async def slow_bind(handle: str, sid_sha256: str) -> bool:
+        ok = await orig_bind(handle, sid_sha256)
+        await asyncio.sleep(next(delays, 0.0))
+        return ok
+
+    monkeypatch.setattr(registry, "bind_mcp_session", slow_bind)
 
     async def scenario():
         transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 50000))
@@ -90,7 +100,7 @@ def test_concurrent_hellos_leave_in_memory_holder_matching_persisted_binder(env)
             # Subsequent inbox calls succeed only for the session matching persisted bound_mcp_sid_sha256
             winner_client, loser_client = (c1, c2) if holders[0].session_id == c1._sid else (c2, c1)
             assert not (await winner_client.call("a2a_inbox")).get("isError")
-            assert (await loser_client.call("a2a_inbox")).get("isError")
+            assert (await loser_client.call("a2a_inbox")).get("isError") is True
 
     run(scenario())
     assert CARD_CLAUDE in H_CLAUDE

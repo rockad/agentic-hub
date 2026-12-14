@@ -21,7 +21,7 @@ def test_approval_store_exists_and_is_the_only_writer_of_task_approvals():
     approval_store = SRC / "approval" / "store.py"
     assert approval_store.is_file(), "coordination/approval/store.py must exist"
 
-    insert_files: list[str] = []
+    insert_files: set[str] = set()
     update_grant_files: list[str] = []
     clear_ended_files: list[str] = []
     grant_fields = {
@@ -37,11 +37,15 @@ def test_approval_store_exists_and_is_the_only_writer_of_task_approvals():
         for node in ast.walk(tree):
             if isinstance(node, ast.Call):
                 f = node.func
-                is_insert = (isinstance(f, ast.Attribute) and f.attr == "insert") or (
-                    isinstance(f, ast.Name) and f.id == "insert"
+                is_insert_fn = (isinstance(f, ast.Attribute) and f.attr == "insert") or (
+                    isinstance(f, ast.Name) and (f.id == "insert" or f.id == "pg_insert" or f.id.endswith("_insert"))
                 )
-                if is_insert and any("task_approvals" in ast.unparse(arg) for arg in node.args):
-                    insert_files.append(rel)
+                is_method_on_table = isinstance(f, ast.Attribute) and f.attr == "insert" and "task_approvals" in ast.unparse(f.value)
+                args_mention_table = any("task_approvals" in ast.unparse(arg) for arg in node.args) or any(
+                    "task_approvals" in ast.unparse(kw.value) for kw in node.keywords
+                )
+                if (is_insert_fn and args_mention_table) or is_method_on_table:
+                    insert_files.add(rel)
                 call_src = ast.unparse(node)
                 if "update(task_approvals)" in call_src:
                     for kw in node.keywords:
@@ -50,7 +54,7 @@ def test_approval_store_exists_and_is_the_only_writer_of_task_approvals():
                         if kw.arg == "ended_at" and isinstance(kw.value, ast.Constant) and kw.value.value is None:
                             clear_ended_files.append(rel)
 
-    assert insert_files == ["approval/store.py"], f"unexpected task_approvals inserts: {insert_files}"
+    assert insert_files == {"approval/store.py"}, f"unexpected task_approvals inserts: {sorted(insert_files)}"
     assert update_grant_files == [], f"grant fields must never be updated: {update_grant_files}"
     assert clear_ended_files == [], f"ended_at must never be cleared: {clear_ended_files}"
 
@@ -58,7 +62,7 @@ def test_approval_store_exists_and_is_the_only_writer_of_task_approvals():
 def test_approval_grant_store_is_called_only_from_review_approve_and_service_approve():
     store_importers: list[str] = []
     insert_callers: list[str] = []
-    service_approve_callers: list[str] = []
+    approve_callers: set[str] = set()
     for rel, tree in _modules():
         for node in ast.walk(tree):
             if (
@@ -74,12 +78,12 @@ def test_approval_grant_store_is_called_only_from_review_approve_and_service_app
                     isinstance(f, ast.Name) and f.id == "insert_in"
                 ):
                     insert_callers.append(rel)
-                if isinstance(f, ast.Attribute) and f.attr == "approve" and "service" in ast.unparse(f.value):
-                    service_approve_callers.append(rel)
+                if isinstance(f, ast.Attribute) and f.attr == "approve":
+                    approve_callers.add(rel)
     assert store_importers, "approval.store (ApprovalStore) must be imported by the approve path"
     assert set(store_importers) <= {"admin/review.py", "service/service.py", "approval/__init__.py"}, store_importers
     assert insert_callers == ["service/service.py"], insert_callers
-    assert service_approve_callers == ["admin/review.py"], service_approve_callers
+    assert approve_callers == {"admin/review.py", "admin/ops.py"}, sorted(approve_callers)
 
 
 def test_release_hold_sole_caller_is_review_admin_release():

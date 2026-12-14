@@ -74,7 +74,9 @@ def test_admin_paths_cannot_displace_live_holder_and_concurrent_rebinds_serializ
 
     outcomes = run(race())
     winners = [o for o in outcomes if isinstance(o, dict)]
-    assert len(winners) >= 1
+    losers = [o for o in outcomes if isinstance(o, AliasError)]
+    assert len(winners) == 1, outcomes
+    assert len(losers) == 1 and losers[0].code == ERR_HOLDER_LIVE, outcomes
     holder = run(reg.resolve("pm"))
     assert holder in (H_CLAUDE2, h3)
 

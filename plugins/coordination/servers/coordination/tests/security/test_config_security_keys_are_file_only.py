@@ -104,8 +104,29 @@ def test_config_set_on_security_key_requires_terminal_and_typed_phrase(tmp_path:
         out=io.StringIO(),
         err=err3,
     )
-    assert code3 == 1
+    assert code3 == 1 and "phrase did not match" in err3.getvalue()
     assert json.loads(cfg_path.read_text()) == {}
+
+    # Correct typed phrase on a real terminal -> accepted and written
+    short_name = key_name.rsplit(".", 1)[1]
+    out4, err4 = io.StringIO(), io.StringIO()
+    term4 = FakeTerminal(stdin=True, stdout=True, typed=f"set {short_name}")
+    code4 = main(
+        ["config", "--file", str(cfg_path), "set", key_name, val],
+        environ={"A2A_CONFIG_FILE": str(cfg_path)},
+        terminal=term4,
+        out=out4,
+        err=err4,
+    )
+    assert code4 == 0 and err4.getvalue() == ""
+    assert f"set {short_name}" in term4.prompts[0]
+    written = json.loads(cfg_path.read_text())
+    if key_name.startswith("harnesses."):
+        _, harness, field = key_name.split(".")
+        assert written["harnesses"][harness][field] == int(val)
+    else:
+        section, field = key_name.split(".")
+        assert written[section][field] == int(val)
 
 
 def test_symlinked_or_group_writable_config_file_is_refused(tmp_path: Path):

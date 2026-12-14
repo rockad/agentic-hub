@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import pytest
+import sqlalchemy as sa
 from conftest import run
+from coordination.store.tables import task_approvals
 from mcp_helpers import CARD_CLAUDE, H_CLAUDE, H_CLAUDE2, local_caller, make_env
 
 
@@ -94,6 +96,21 @@ def test_idle_ttl_and_directory_fallback_end_approval_even_after_revive(env):
     # Idle TTL sweep ends the session via Directory.end_idle fallback
     env.clock.advance(hours=13)
     run(env.service.sweep())
+
+    sess = run(env.service._dir.session(H_CLAUDE))
+    assert sess is not None and sess.ended
+    stored = run(env.store.get(task.id))
+    index = run(env.store.get_index(task.id))
+    assert stored is not None and index is not None
+    stamp, _ = run(env.service.approval_stamp(stored.task, index, viewer_handle=H_CLAUDE, is_bound_session=True))
+    assert stamp is None
+
+    async def approval_row():
+        async with env.engine.connect() as conn:
+            return (await conn.execute(sa.select(task_approvals).where(task_approvals.c.task_id == task.id))).one()
+
+    row = run(approval_row())
+    assert row.ended_at is not None and row.end_reason == "session_ended"
 
     # Revive via re-initialize + a2a_hello(handle) -> approval stays dead (revived_at > approved_at)
     c.initialize(env.keys.claude)

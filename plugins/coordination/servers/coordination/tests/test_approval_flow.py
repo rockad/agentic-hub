@@ -55,7 +55,7 @@ from coordination.mcp.frame import (
     task_to_dict,
 )
 from coordination.service import ApproveGate
-from coordination.service.errors import ApprovalRefused, ReviewStale
+from coordination.service.errors import ApprovalRefused, ReviewIncomplete, ReviewStale
 from coordination.store.tables import sessions
 
 
@@ -738,7 +738,7 @@ def test_key_revoke_hook_sweep_and_cli_commands(pg_db, tmp_path):
 
 
 def test_concurrent_followups_respect_max_followups_limit(pg_db):
-    env = make_env(pg_db, approval_max_followups=1)
+    env = make_env(pg_db, approval_max_followups=2)
     env.add_session(H_CLAUDE)
     env.add_session(H_MAC)
 
@@ -765,15 +765,46 @@ def test_concurrent_followups_respect_max_followups_limit(pg_db):
             await env.service.approve(t.id, scope="edit", actor="admin:test", gate=gate)
             await env.service.respond(rec, t.id, "working", text="Started")
 
-            await asyncio.gather(
-                env.service.send_message(sender, CARD_CLAUDE, msg("Followup A", task_id=t.id)),
-                env.service.send_message(sender, CARD_CLAUDE, msg("Followup B", task_id=t.id)),
+            # Follow-up #1 is within max_followups=2 -> stays active
+            await env.service.send_message(sender, CARD_CLAUDE, msg("Followup 1", task_id=t.id))
+            row1 = await env.service._approvals.get(t.id)  # noqa: SLF001
+            assert row1 is not None and row1.max_followups == 2 and row1.ended_at is None
+            t_after_1 = (await env.store.get(t.id)).task
+            stamp1, cov_u1 = await env.service.approval_stamp(
+                t_after_1, None, viewer_handle=H_CLAUDE, is_bound_session=True, record_followup_audit=True
             )
+            assert stamp1 is not None and stamp1["follow_up"] is True and cov_u1 == 1
+
+            # Race Followup 2 (within cap=2) and Followup 3 (exceeds cap=2) inside store.transition
+            barrier = asyncio.Barrier(2)
+            orig_transition = env.store.transition
+            barrier_entries = 0
+
+            async def racing_transition(*args, **kwargs):
+                nonlocal barrier_entries
+                if barrier_entries < 2:
+                    barrier_entries += 1
+                    await asyncio.wait_for(barrier.wait(), timeout=5.0)
+                return await orig_transition(*args, **kwargs)
+
+            env.store.transition = racing_transition
+            try:
+                await asyncio.gather(
+                    env.service.send_message(sender, CARD_CLAUDE, msg("Followup 2", task_id=t.id)),
+                    env.service.send_message(sender, CARD_CLAUDE, msg("Followup 3", task_id=t.id)),
+                )
+            finally:
+                env.store.transition = orig_transition
+
+            assert barrier_entries == 2
             row = await env.service._approvals.get(t.id)  # noqa: SLF001
             assert row is not None
+            assert row.max_followups == 2
             assert row.end_reason == "followup_limit"
 
             latest = (await env.store.get(t.id)).task
+            user_followups = sum(1 for m in latest.history if m.role == pb.Role.ROLE_USER) - row.covered_user_messages
+            assert user_followups == 3
             stamp, cov_u = await env.service.approval_stamp(
                 latest, None, viewer_handle=H_CLAUDE, is_bound_session=True, record_followup_audit=True
             )
@@ -786,6 +817,8 @@ def test_concurrent_followups_respect_max_followups_limit(pg_db):
     ended_rows = [r for r in env.audit_rows("approval_ended") if r.subject == t_id]
     assert len(ended_rows) == 1
     assert (ended_rows[0].detail_json or {}).get("end_reason") == "followup_limit"
+    followup_rows = [r for r in env.audit_rows("approval_followup") if r.subject == t_id]
+    assert len(followup_rows) == 1
 
 
 def test_review_admin_show_and_approve_after_session_revive(pg_db):
@@ -891,6 +924,17 @@ def test_review_admin_show_multipage_and_approve_local_task(pg_db):
             assert p1["total_pages"] >= 2
             assert p1.get("nonce") is None
             assert p1["pages_viewed"] == [1]
+
+            # Negative multi-page case: direct service.approve refuses with ReviewIncomplete when pages are unrecorded
+            cur_hist_len = len((await env.store.get(t.id)).task.history)
+            incomplete_gate = ApproveGate(
+                history_len=cur_hist_len,
+                total_pages=p1["total_pages"],
+                bound_mcp_sid_sha256=sid_sha,
+                revived_at=None,
+            )
+            with pytest.raises(ReviewIncomplete):
+                await env.service.approve(t.id, scope="edit", actor="admin:test", gate=incomplete_gate)
 
             last_show = p1
             for page_n in range(2, p1["total_pages"] + 1):

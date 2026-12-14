@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+import pytest
 from conftest import PLUGIN_DIR
 from coordination.admin.protocol import COMMANDS
 from coordination.app import build_server_app
@@ -60,6 +61,8 @@ def test_only_admin_input_required_to_submitted_was_added_to_transitions():
 
 def test_server_api_section_9_carries_f7_amendments():
     spec = PLUGIN_DIR / "docs" / "specs" / "server-api.md"
+    if not spec.is_file():
+        pytest.skip("docs/ is outside the image build context; the CI checkout run covers it")
     text = spec.read_text(encoding="utf-8")
     assert "The server never becomes a second approval path for cognitive-engine" in text
     assert (

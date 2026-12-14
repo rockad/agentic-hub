@@ -38,6 +38,9 @@ class AuditEvent(StrEnum):
     SESSION_ENDED = "session_ended"
     SESSION_REBOUND = "session_rebound"
     ALIAS_ADDED = "alias_added"
+    ALIAS_REGISTERED = "alias_registered"
+    ALIAS_REBOUND = "alias_rebound"
+    ALIAS_RELEASED = "alias_released"
     WAKE_SENT = "wake_sent"
     HOLD_ENTERED = "hold_entered"
     HOLD_RELEASED = "hold_released"
@@ -57,6 +60,9 @@ REQUIRED_DETAIL: dict[AuditEvent, frozenset[str]] = {
     AuditEvent.SESSION_ENDED: frozenset({"via"}),
     AuditEvent.SESSION_REBOUND: frozenset({"from_binding", "to_binding"}),
     AuditEvent.ALIAS_ADDED: frozenset({"alias"}),
+    AuditEvent.ALIAS_REGISTERED: frozenset({"alias", "card_id", "handle"}),
+    AuditEvent.ALIAS_REBOUND: frozenset({"alias", "from_handle", "to_handle"}),
+    AuditEvent.ALIAS_RELEASED: frozenset({"alias", "handle"}),
 }
 
 #: Allowed `via` values (S1-ID, Z17). `session_registered`: who registered the session.

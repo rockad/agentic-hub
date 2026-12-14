@@ -30,7 +30,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any, TextIO
 
 from coordination import __version__, configfile, db_admin
-from coordination.admin.protocol import AdminError, phrase_for
+from coordination.admin.protocol import AdminError, alias_release_phrase, phrase_for
 from coordination.cli import config_cmd, render
 from coordination.cli.client import (
     AdminClient,
@@ -103,6 +103,20 @@ def build_parser() -> argparse.ArgumentParser:
             review_cmd.add_argument(
                 "--page", type=int, metavar="N", help="page N of a task too big for one screen (default 1); release needs every page viewed"
             )
+
+    # -- alias ------------------------------------------------------------------------------
+    alias = add("alias", help="agent aliases (admin socket; set, rebind and release need a terminal)")
+    alias_sub = alias.add_subparsers(dest="alias_command", required=True)
+    alias_set = alias_sub.add_parser("set", allow_abbrev=False, help="bind an alias to a session handle")
+    alias_set.add_argument("alias")
+    alias_set.add_argument("--handle", required=True, help="session handle to bind")
+    alias_list = alias_sub.add_parser("list", allow_abbrev=False, help="list aliases")
+    as_json(alias_list)
+    alias_rebind = alias_sub.add_parser("rebind", allow_abbrev=False, help="rebind an alias to a new handle of the same card")
+    alias_rebind.add_argument("alias")
+    alias_rebind.add_argument("--handle", required=True, help="new session handle")
+    alias_release = alias_sub.add_parser("release", allow_abbrev=False, help="release an alias after a typed phrase")
+    alias_release.add_argument("alias")
 
     # -- status, card check, stubs ----------------------------------------------------------
     as_json(add("status", help="sessions, listeners, pending, wake budgets, stale offers, schema"))
@@ -179,6 +193,8 @@ class _Cli:
             return getattr(self, f"_key_{a.key_command}")(a)
         if a.command == "review":
             return getattr(self, f"_review_{a.review_command or 'list'}")(a)
+        if a.command == "alias":
+            return getattr(self, f"_alias_{a.alias_command}")(a)
         if a.command == "status":
             return self._show("status", {}, render.status, a)
         if a.command == "card":
@@ -277,6 +293,32 @@ class _Cli:
 
     def _review_deny(self, a: argparse.Namespace) -> int:
         return self._decide(a, "deny", "review.deny", "denied (REJECTED, denied_by_human)")
+
+    # -- alias ------------------------------------------------------------------------------
+
+    def _alias_set(self, a: argparse.Namespace) -> int:
+        require_real_terminal(self.terminal, self.environ, "alias set")
+        result = self.client.call("alias.set", {"alias": a.alias, "handle": a.handle})
+        render.alias_written(self.out, result, verb="bound")
+        return 0
+
+    def _alias_list(self, a: argparse.Namespace) -> int:
+        return self._show("alias.list", {}, render.alias_list, a)
+
+    def _alias_rebind(self, a: argparse.Namespace) -> int:
+        require_real_terminal(self.terminal, self.environ, "alias rebind")
+        result = self.client.call("alias.rebind", {"alias": a.alias, "handle": a.handle})
+        render.alias_written(self.out, result, verb="rebound")
+        return 0
+
+    def _alias_release(self, a: argparse.Namespace) -> int:
+        require_real_terminal(self.terminal, self.environ, "alias release")
+        phrase = alias_release_phrase(a.alias)
+        if not confirm(self.terminal, f"Type '{render.clean(phrase)}' to release this alias: ", phrase):
+            return self.fail("the phrase did not match; nothing was released")
+        result = self.client.call("alias.release", {"alias": a.alias, "phrase": phrase})
+        render.alias_written(self.out, result, verb="released")
+        return 0
 
     # -- card check -------------------------------------------------------------------------
 

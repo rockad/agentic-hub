@@ -163,6 +163,7 @@ class Config:
     alias_stale_after_s: int = 900
     alias_max_per_card: int = 32
     state_write_limit_per_min: int = 30
+    state_working_max_s: int = 3600
     # -- derived, not keys of their own -----------------------------------------------------------
     # Is the public listener on? Unset (null) it follows the stage (not at s1); set to a value, it is on;
     # set to the empty string, it is off.

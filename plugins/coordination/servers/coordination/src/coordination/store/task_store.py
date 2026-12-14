@@ -65,7 +65,7 @@ from a2a.utils.task import decode_list_tasks_cursor, encode_list_tasks_cursor
 from coordination.audit.events import AuditRow
 from coordination.audit.sql import insert_audit
 from coordination.clock import Clock, SystemClock
-from coordination.store.tables import sessions, task_index
+from coordination.store.tables import sessions, task_approvals, task_index
 
 #: The one `owner` value of every task row. Visibility is in `task_index`, not in `owner`.
 OWNER = "coord"
@@ -1024,6 +1024,7 @@ class CoordTaskStore:
         async with self._maker.begin() as session:
             for model in (PushNotificationConfigModel, TaskEventModel, TaskVersionModel):
                 await session.execute(sa.delete(model).where(model.task_id.in_(ids)))
+            await session.execute(sa.delete(task_approvals).where(task_approvals.c.task_id.in_(ids)))
             await session.execute(sa.delete(task_index).where(task_index.c.task_id.in_(ids)))
             result = await session.execute(sa.delete(self._tm).where(self._tm.id.in_(ids)))
         return result.rowcount

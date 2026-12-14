@@ -558,7 +558,7 @@ def test_send_to_a_handle_and_to_a_card(env):
     env.add_session(H_AGY)
     to_handle = sender.call(env.keys.claude, "a2a_send", {"to": H_AGY, "text": "hi", "data": {"k": [1, 2]}})
     assert not to_handle.is_error, to_handle.text
-    assert set(to_handle.data) == {"task_id", "context_id", "state", "delivery", "recipient_listening"}
+    assert set(to_handle.data) == {"task_id", "context_id", "state", "delivery", "recipient_listening", "recipient"}
     assert to_handle.data["state"] == "TASK_STATE_SUBMITTED" and to_handle.data["recipient_listening"] is False
     to_card = sender.call(env.keys.claude, "a2a_send", {"to": CARD_AGY, "text": "anyone"})
     assert not to_card.is_error and to_card.data["delivery"] in ("queued", "offered")
@@ -840,7 +840,9 @@ def test_peers_lists_handle_names_and_liveness_only(env):
     assert set(cards) == {CARD_CLAUDE, CARD_AGY, "claude-code@mac"}
     assert cards[CARD_AGY]["harness"] == "antigravity" and cards[CARD_AGY]["machine"] == "box"
     assert [s["handle"] for s in cards[CARD_CLAUDE]["sessions"]] == [H_CLAUDE2]  # not self, not ended
-    assert {k for s in cards[CARD_AGY]["sessions"] for k in s} == {"handle", "liveness", "last_seen_at", "job"}  # Z27: job, null here
+    assert {k for s in cards[CARD_AGY]["sessions"] for k in s} == {
+        "handle", "liveness", "last_seen_at", "job", "alias", "state", "state_at",
+    }
     assert cards[CARD_AGY]["sessions"][0]["liveness"] == "active"
     env.clock.advance(minutes=20)
     assert c.call(env.keys.claude, "a2a_peers").data["cards"][0]["sessions"][0]["liveness"] == "registered"
@@ -898,7 +900,15 @@ def test_peers_shows_the_background_job_id_for_display_and_null_for_a_session_wi
     env.add_session(H_AGY)
     cards = {card["card"]: card for card in c.call(env.keys.claude, "a2a_peers").data["cards"]}
     (mine,) = cards[CARD_CLAUDE]["sessions"]
-    assert mine == {"handle": H_CLAUDE2, "liveness": "active", "last_seen_at": mine["last_seen_at"], "job": "0a1b2c3d"}
+    assert mine == {
+        "handle": H_CLAUDE2,
+        "liveness": "active",
+        "last_seen_at": mine["last_seen_at"],
+        "job": "0a1b2c3d",
+        "alias": None,
+        "state": "unknown",
+        "state_at": None,
+    }
     assert [s["job"] for s in cards[CARD_AGY]["sessions"]] == [None]
 
 

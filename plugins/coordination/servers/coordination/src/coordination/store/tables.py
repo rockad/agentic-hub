@@ -108,8 +108,50 @@ sessions = sa.Table(
     #: Z27 (B15): the Claude Code background job id the registration hook sent (display only, never a
     #: routing key or part of a handle). NULL for anything that is not a job or did not say.
     sa.Column("job_id", sa.String(32), nullable=True),
+    #: WS1 (Z36): hook-reported session state, rebind/revive timestamps, and MCP session id binder.
+    sa.Column("state", sa.String(16), nullable=True),
+    sa.Column("state_at", sa.DateTime(timezone=True), nullable=True),
+    sa.Column("revived_at", sa.DateTime(timezone=True), nullable=True),
+    sa.Column("rebound_at", sa.DateTime(timezone=True), nullable=True),
+    sa.Column("bound_mcp_sid_sha256", sa.String(64), nullable=True),
     sa.UniqueConstraint("card_id", "harness_session_id", name="uq_sessions_card_hsid"),
 )
+
+#: Admin-managed unique alias registry (Z36, WS1). One alias per handle; follows its handle.
+alias_registry = sa.Table(
+    "alias_registry",
+    metadata,
+    sa.Column("alias", sa.String(32), primary_key=True),
+    sa.Column("card_id", sa.String(80), nullable=False),
+    sa.Column("handle", sa.String(128), nullable=False),
+    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+    sa.Column("bound_at", sa.DateTime(timezone=True), nullable=False),
+    sa.Column("created_by", sa.String(255), nullable=False),
+    sa.UniqueConstraint("handle", name="uq_alias_registry_handle"),
+)
+
+#: Task approvals granted by admin review (Z36, WS1/WS2). One row per task.
+task_approvals = sa.Table(
+    "task_approvals",
+    metadata,
+    sa.Column("task_id", sa.String(36), primary_key=True),
+    sa.Column("body_sha256", sa.String(64), nullable=False),
+    sa.Column("scope", sa.String(24), nullable=False),
+    sa.Column("bound_handle", sa.String(128), nullable=False),
+    sa.Column("peer_principal", sa.String(255), nullable=False),
+    sa.Column("peer_handle", sa.String(128), nullable=True),
+    sa.Column("origin", sa.String(16), nullable=False),
+    sa.Column("mode", sa.String(16), nullable=False),
+    sa.Column("covered_messages", sa.Integer, nullable=False),
+    sa.Column("covered_user_messages", sa.Integer, nullable=False),
+    sa.Column("approved_at", sa.DateTime(timezone=True), nullable=False),
+    sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
+    sa.Column("max_followups", sa.SmallInteger, nullable=False),
+    sa.Column("approved_by", sa.String(255), nullable=False),
+    sa.Column("ended_at", sa.DateTime(timezone=True), nullable=True),
+    sa.Column("end_reason", sa.String(24), nullable=True),
+)
+sa.Index("ix_task_approvals_bound_handle", task_approvals.c.bound_handle)
 
 #: A name a later `SessionStart` supplied for a session that already had a handle (spec 5.4.1, D30;
 #: S1-ID). The handle never changes; the alias is a second name for it. At most 8 per handle (the

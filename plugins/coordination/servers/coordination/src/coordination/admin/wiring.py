@@ -12,6 +12,7 @@ from collections.abc import Callable
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from coordination.a2a.cards import CardRegistry
+from coordination.admin.alias import AliasAdmin
 from coordination.admin.hooks import RevokeHooks
 from coordination.admin.keyadmin import KeyAdmin
 from coordination.admin.keystore import KeyAdminStore, SqlKeyAdminStore
@@ -22,8 +23,9 @@ from coordination.admin.status import StatusAdmin
 from coordination.audit import AuditLog
 from coordination.clock import Clock
 from coordination.config import Config
+from coordination.identity.aliases import AliasRegistry
 from coordination.mcp import McpEndpoint
-from coordination.service import CoordinationService, Directory
+from coordination.service import CoordinationService, Directory, ListenerView
 from coordination.store.task_store import CoordTaskStore
 
 
@@ -43,6 +45,8 @@ def build_admin(
     rate_limiter: object | None = None,
     guess_counter: object | None = None,
     public_listener_bind: Callable[[], str | None] | None = None,
+    aliases: AliasRegistry | None = None,
+    listeners: ListenerView | None = None,
 ) -> AdminServer:
     """The admin socket for one server process. Revoking a key drops its MCP sessions (S1-MCP's
     `McpSessions.drop_key`); the parked-listener hook is registered by S1-WAKE on
@@ -71,8 +75,13 @@ def build_admin(
         guess_counter=guess_counter,
         public_listener_bind=public_listener_bind,
     )
+    alias_registry = aliases if aliases is not None else AliasRegistry(engine, clock, audit=audit, listeners=listeners)
+    alias_admin = AliasAdmin(alias_registry)
     return AdminServer(
-        config.admin_socket, AdminOps(key_admin, review, status), hooks, read_timeout_s=config.admin_read_timeout_s
+        config.admin_socket,
+        AdminOps(key_admin, review, status, alias_admin),
+        hooks,
+        read_timeout_s=config.admin_read_timeout_s,
     )
 
 

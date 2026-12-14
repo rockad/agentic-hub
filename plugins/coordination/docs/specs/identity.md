@@ -7,15 +7,17 @@ Labels: **spec** is written in `server-api.md`. **[design]** is a choice made wh
 ## 1. What is in the code
 
 - `coordination/identity/handles.py`: the handle grammar and the name derivation (`derive_name`, `sid8_of`, `build_handle`, `name_part`), the agy `_meta` key names, and the session-id shape check.
-- `coordination/identity/registry.py`: `SessionRegistry`. It is the class S1-MCP built in `mcp/sessions.py`, moved here and extended; `coordination.mcp.sessions` re-exports it. There is one registry, not two.
+- `coordination/identity/state.py`: WS1 session state register constants (`idle`, `working`, `awaiting_human`, `ended`, `unknown`), `TRANSITIONS`, and `display_state`.
+- `coordination/identity/aliases.py`: WS1 `AliasRegistry` and `AliasError` (`alias_registry` CRUD with card, quota, liveness, and audit checks).
+- `coordination/identity/registry.py`: `SessionRegistry`. It is the class S1-MCP built in `mcp/sessions.py`, moved here and extended; `coordination.mcp.sessions` re-exports it. There is one registry, not two. Includes `bind_mcp_session` and per-handle `bind_lock`.
 - `coordination/identity/service.py`: `IdentityService`, the one place that registers, resolves, lists and ends sessions. The HTTP routes and the MCP tools both call it.
-- `coordination/identity/routes.py`: `POST /sessions`, `GET /sessions`, `POST /sessions/end` (`SessionsEndpoint`).
+- `coordination/identity/routes.py`: `POST /sessions`, `GET /sessions`, `POST /sessions/end`, `POST /sessions/state` (`SessionsEndpoint`).
 - `coordination/identity/liveness.py`: `listening`, `active`, `registered`, `ended` as one function.
 - `coordination/identity/hooks.py`: `SessionEndHooks`, the registry S1-WAKE plugs its parked-listener close into (section 6).
 - `coordination/identity/errors.py`: constant-coded errors shared by the routes and the tools.
 - `coordination/mcp/tools.py`, `server.py`, `__init__.py`: `a2a_hello` (`name` mode) and the agy conversation binding now call `IdentityService`; `build_endpoint` takes an optional `identity`; `McpEndpoint.identity` exposes it.
 - `coordination/app.py`: `create_app(..., identity=...)` adds the three routes and keeps the service on `app.state.identity`; `build_server_app` passes the one `/mcp` uses.
-- `coordination/store/`: migration m0003, two tables (section 7).
+- `coordination/store/`: migration m0003 (`session_aliases`, `session_conversations`) and migration m0008 (`sessions` state/binder columns, `alias_registry`, `task_approvals`; section 7).
 
 ## 2. Handle grammar (spec 5.1, X1)
 
@@ -67,7 +69,7 @@ Request, strict (an unknown field is `400`; names are listed in the error, value
 
 ## 4. The Claude and agy paths
 
-- **Claude.** `SessionStart` calls `POST /sessions` (the hook sends `session_id` as `harness_session_id` and `session_title` as `name_hint`); the model then calls `a2a_hello(handle)`, which binds the `Mcp-Session-Id` to the handle in memory (S1-MCP, unchanged). `a2a_hello(handle)` requires an existing handle of the key's own card (`unknown_handle`, `wrong_card`); an ended one is revived (section 3.2) [verified]. A resume gets a new `Mcp-Session-Id` and binds the same handle again [verified].
+- **Claude.** `SessionStart` calls `POST /sessions` (the hook sends `session_id` as `harness_session_id` and `session_title` as `name_hint`); the model then calls `a2a_hello(handle)`, which binds the `Mcp-Session-Id` to the handle in memory (S1-MCP, unchanged) and atomically persists `bound_mcp_sid_sha256` via `SessionRegistry.bind_mcp_session` under per-handle `bind_lock` (WS1). Calling `bind_mcp_session` first ensures the database `UPDATE` runs before the in-memory `unbind_others` / `ctx.session.handle` bind; when the SHA-256 differs from the stored binder (including NULL), `rebound_at` is set to now, `state` is reset to NULL, and `state_at` is set to now. `a2a_hello(handle)` requires an existing handle of the key's own card (`unknown_handle`, `wrong_card`); an ended one is revived (section 3.2) [verified]. A resume gets a new `Mcp-Session-Id` and binds the same handle again [verified].
   - **Rebind (decided, Z17).** Spec 3.5 said `a2a_hello` "refuses a handle that another live registration holds"; that sentence is replaced. When `a2a_hello(H)` arrives from `Mcp-Session-Id` M2 while another live M1 of the same card is bound to `H`, then after the card check M2 is bound to `H` and M1's binding is dropped: the newest binding wins. M1's next identity-bound call finds itself unbound and gets the constant "Not bound. Call a2a_hello." error [verified]. This is what a resume needs, since the old `Mcp-Session-Id` stays in the map until its TTL, and it matches spec 5.1 and decision D-H (sessions sharing a key may assert each other's handles). "Same card" means the card of the binding, so a second key of the same card can take the handle too, and a key of another card cannot: it is refused `wrong_card` before any binding moves [verified]. A binding idle past the `Mcp-Session-Id` TTL is not live and is not a rebind. Each binding dropped writes one `session_rebound` row (section 9.1). A repeated `a2a_hello` by the holder moves nothing and writes nothing [verified]. The binding map is in process memory (`McpSessions.unbind_others`), so a restart loses all bindings, as before.
 - **agy.** `SessionStart` registers the conversation id the same way (`conversationId` as `harness_session_id`). On every `tools/call`, `params._meta["antigravity.google/conversation_id"]` is mapped to the session of the key's card (`IdentityService.resolve_conversation`). `Mcp-Session-Id` is never agy identity [verified: one shared `Mcp-Session-Id` over two conversations gives two handles and separate inboxes].
   - Registered conversation: its handle.
@@ -108,12 +110,37 @@ Request, strict (an unknown field is `400`; names are listed in the error, value
   - **Gap, handed on: closed (Z18).** `CoordinationService.sweep` calls `IdentityService.end_idle` when one is bound (`service.bind_idle_ender`, done by `build_server_app` once the identity service exists), so the sweep fires the end hooks and writes the audit row. A service built without the binding (a caller that builds the parts alone, such as most service tests) still uses `Directory.end_idle`, which marks sessions ended in one statement without naming them and so fires no hooks and writes no audit row. [verified] through the real wiring: a parked listener of a session idle past the TTL gets `410` with `X-Coord-Reason: ended` from `service.sweep()`, one `session_ended` row (`via` `idle_ttl`, actor `system`) is written, and a second sweep ends nothing and writes nothing (`tests/test_wake_sweep.py`).
 - Audit: the end is written by `AuditLog.session_ended` (section 9.1).
 
-## 7. Schema (migration m0003)
+## 6.1 `POST /sessions/state` and the session state register (WS1)
 
-- `session_aliases(handle, alias, card_id, created_at)`, primary key (handle, alias), index (card_id, alias).
-- `session_conversations(card_id, conversation_id, handle, root_conversation_id, parent_conversation_id, first_seen_at)`, primary key (card_id, conversation_id), index (handle).
-- The frozen DDL is in `store/migrations/m0003_session_aliases_conversations.py`, the head schema in `store/tables.py`; the existing test that compares the two covers the new tables [verified]. `sessions` is unchanged. Neither new table holds a message body, a path or a working directory.
-- `coord_schema_version` goes to 3. An older server refuses this database (`SchemaTooNew`), as designed.
+- `coordination/identity/state.py` defines the five display states (`idle`, `working`, `awaiting_human`, `ended`, `unknown`), the `STORED_STATES` (`idle`, `working`, `awaiting_human`), the `HOOK_STATES` (`idle`, `working`), the transition table `TRANSITIONS`, and `display_state`.
+- `display_state` returns `ended` when `ended` is true, `unknown` when stored `state` is NULL, and derives `unknown` on read when `state == "working"` and `(now - state_at) > server.state_working_max_s` (default `3600` s). Stored `state` and `state_at` are untouched.
+- `POST /sessions/state` accepts strict JSON `{"session_id": "...", "state": "working" | "idle"}` from a `local-harness` key only (`400 invalid_request` on extra fields or invalid values; `awaiting_human` is refused).
+- Unknown or ended sessions return `200 {}` (fail-open, no oracle).
+- Per-handle rate limit `server.state_write_limit_per_min` (default `30` / min) returns `429 rate_limited` with `Retry-After`.
+- Compare-and-set update (`SessionRegistry.set_reported_state`) writes `state` and `state_at` only when the value changes and preserves `awaiting_human` while the session holds a bound non-terminal, non-held task in `TASK_STATE_INPUT_REQUIRED` (F5).
+- `a2a_respond` updates `state` via `SessionRegistry.set_respond_state` (`input_required` -> `awaiting_human`; `working` from `idle`, `awaiting_human`, or NULL -> `working`). `SessionRegistry.revive` clears `state` to NULL and sets `state_at` and `revived_at` to now.
+
+## 6.2 `AliasRegistry` (`alias_registry`, WS1)
+
+Admin-managed routing aliases live in `alias_registry` (`coordination/identity/aliases.py`), distinct from `session_aliases` (display names from `SessionStart`, m0003).
+
+- Grammar: `^[a-z0-9][a-z0-9._-]{0,31}$` (no `/`, `~`, or `@`, so an alias never parses as a handle or card id).
+- One alias per handle (`uq_alias_registry_handle`). An alias follows its handle across `a2a_hello` rebinds, not a transport session.
+- `set_alias(alias, handle, *, actor, card_id=None)`: requires valid alias, live non-ended handle, matching card if given, alias unused (`exists`), handle unbound (`has_alias`), and card count below `server.alias_max_per_card` (default `32`, else `quota`). Writes `alias_registered` audit row.
+- `rebind_alias(alias, handle, *, actor)`: moves an existing alias (`not_found`) to another live non-ended handle of the same `card_id` (`wrong_card`, `has_alias`) only when the current holder is ended or stale (not `listening` in `ListenerView` and `now - last_seen_at > server.alias_stale_after_s`, default `900` s); otherwise refuses with `holder_live`. Writes `alias_rebound` audit row.
+- `release_alias(alias, *, actor)`: deletes the row even if the holder is live. Writes `alias_released` audit row.
+- `list_aliases()`: joins `alias_registry` with `sessions` and computes `liveness` and `display_state` for each holder.
+
+## 7. Schema (migrations m0003 and m0008)
+
+- `session_aliases(handle, alias, card_id, created_at)`, primary key (handle, alias), index (card_id, alias) (migration m0003).
+- `session_conversations(card_id, conversation_id, handle, root_conversation_id, parent_conversation_id, first_seen_at)`, primary key (card_id, conversation_id), index (handle) (migration m0003).
+- Migration m0008 (`store/migrations/m0008_addressing_and_approvals.py`) adds:
+  - `sessions` nullable columns: `state` (`VARCHAR(16)`), `state_at`, `revived_at`, `rebound_at` (`TIMESTAMPTZ`), and `bound_mcp_sid_sha256` (`VARCHAR(64)`).
+  - `alias_registry(alias, card_id, handle, created_at, bound_at, created_by)` with primary key `alias` and unique constraint `uq_alias_registry_handle` on `handle`.
+  - `task_approvals(task_id, body_sha256, scope, bound_handle, peer_principal, peer_handle, origin, mode, covered_messages, covered_user_messages, approved_at, expires_at, max_followups, approved_by, ended_at, end_reason)` with primary key `task_id` and index `ix_task_approvals_bound_handle` on `bound_handle` (schema added here for WS2).
+- The frozen DDLs live in `store/migrations/` and match the head schema in `store/tables.py`; `tests/test_store_migrations.py` verifies they agree.
+- `coord_schema_version` goes to 8. An older server refuses this database (`SchemaTooNew`), as designed.
 
 ## 8. Liveness (spec 5.5)
 
@@ -126,12 +153,15 @@ Request, strict (an unknown field is `400`; names are listed in the error, value
 
 ### 9.1 Lifecycle events (Z17)
 
-Written through the S1-OBS writer (`AuditLog`); the full table is in [audit-events.md](https://github.com/rockad/agentic-hub/blob/main/plugins/coordination/docs/specs/audit-events.md) section 3. Each is written exactly once per action [verified], and a failed audit write is logged without the value and never undoes the action.
+Written through the S1-OBS writer (`AuditLog`); the full table is in [audit-events.md](audit-events.md) section 3. Each is written exactly once per action [verified], and a failed audit write is logged without the value and never undoes the action.
 
 - `session_registered`: `card_id`, `via` (`hook` for `POST /sessions`, `hello` for `a2a_hello` in `name` mode and for the revival by `a2a_hello(handle)`, `auto_agy` for an unseen or ended agy conversation) and `revived` (false for a new session, true for one that came back).
 - `session_ended`: `via` `explicit` (`POST /sessions/end`) or `idle_ttl` (`end_idle`, actor `system`).
 - `session_rebound`: subject the handle, detail `from_binding` and `to_binding`, the first 8 characters of the two `Mcp-Session-Id` values (the same 8 characters that form `<sid8>` of a `name`-mode handle; the full value is never stored).
-- `alias_added`: subject the handle, detail `alias`.
+- `alias_added`: subject the handle, detail `alias` (display-only hint from `SessionStart`).
+- `alias_registered`: subject the alias, actor the admin caller, detail `alias`, `card_id`, and `handle` (WS1 `AliasRegistry.set_alias`).
+- `alias_rebound`: subject the alias, actor the admin caller, detail `alias`, `from_handle`, and `to_handle` (WS1 `AliasRegistry.rebind_alias`).
+- `alias_released`: subject the alias, actor the admin caller, detail `alias` and `handle` (WS1 `AliasRegistry.release_alias`).
 - **Renamed.** The first build wrote `registration` (S1-OBS). It is now `session_registered`: nothing but `IdentityService` wrote it, and no other stream, script or table depends on the old name, so no alias is kept. The tests that named it (`test_audit.py`, `test_obs_app.py`, and the audit assertions of `test_identity.py` and `test_mcp_tools.py`) were updated. A database that already holds `registration` rows keeps them as written; this branch is unmerged, so none exist outside test databases.
 
 ### 9.2 Not built

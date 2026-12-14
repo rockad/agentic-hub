@@ -114,6 +114,7 @@ from coordination.store.task_store import (
     version_number,
 )
 from coordination.store.task_store import TaskNotFound as StoreTaskNotFound
+from coordination.text_sanitize import sanitize_preview
 from coordination.wake.protocol import Notifier
 
 log = logging.getLogger("coordination.service")
@@ -891,7 +892,7 @@ class CoordinationService:
         art = [_artifact(a) for a in artifacts]
         current = logical_state(stored.task)
         if to_state is State.WORKING and current is State.WORKING:
-            return await self._progress(caller, task_id, message, art)
+            return await self._progress(caller, handle, task_id, message, art)
 
         def extra(task: pb.Task, _was: State) -> None:
             if message is not None:
@@ -927,12 +928,16 @@ class CoordinationService:
                     raise AlreadyClaimed(task_id) from None
             raise
         fresh = await self._store.get_index(task_id)
+        if to_state is State.INPUT_REQUIRED:
+            await self._dir.set_respond_state(handle, "awaiting_human", self._clock.now())
+        elif to_state is State.WORKING:
+            await self._dir.set_respond_state(handle, "working", self._clock.now())
         if to_state in (State.COMPLETED, State.FAILED, State.REJECTED, State.INPUT_REQUIRED):
             await self._notify_sender(result.task, exclude=handle)
         return await self._view(result.task, fresh)
 
     async def _progress(
-        self, caller: Caller, task_id: str, message: pb.Message | None, art: list[pb.Artifact]
+        self, caller: Caller, handle: str, task_id: str, message: pb.Message | None, art: list[pb.Artifact]
     ) -> pb.Task:
         """`working` on a `WORKING` task: a progress message, and the follow-ups are confirmed."""
 
@@ -953,7 +958,58 @@ class CoordinationService:
             raise InvalidTransition(f"task is {S.Name(exc.state)}") from None
         except StoreTaskNotFound:
             raise TaskNotFound(task_id) from None
+        await self._dir.set_respond_state(handle, "working", self._clock.now())
         return await self._view(result.task, await self._store.get_index(task_id))
+
+    async def recipient_summary(
+        self, caller: Caller, task: pb.Task, index: IndexRow | None = None
+    ) -> tuple[bool, dict[str, Any] | None]:
+        """Return `(include_recipient, recipient_dict_or_none)` for an originator local caller."""
+        if not caller.local:
+            return False, None
+        if index is None:
+            index = await self._store.get_index(task.id)
+        if index is None or index.origin == "import":
+            return False, None
+        if caller.handle is not None and caller.handle == index.to_handle:
+            return False, None
+        sender = C.coord_get(task).get("from")
+        if index.from_principal != caller.principal:
+            return False, None
+        if caller.handle is not None and isinstance(sender, str) and "/" in sender and sender != caller.handle:
+            return False, None
+        if index.to_handle is None:
+            return True, None
+
+        from coordination.identity.state import display_state
+
+        sess = await self._dir.session(index.to_handle)
+        now = self._clock.now()
+        ended = sess is None or sess.ended
+        listening = (not ended) and self._listeners.is_listening(index.to_handle)
+        if ended:
+            liveness = "ended"
+        elif listening:
+            liveness = "listening"
+        elif sess is not None and sess.active(now):
+            liveness = "active"
+        else:
+            liveness = "registered"
+        state = display_state(
+            ended=ended,
+            state=sess.state if sess is not None else None,
+            state_at=sess.state_at if sess is not None else None,
+            now=now,
+        )
+        card = sess.card_id if sess is not None else (card_of(index.to_handle) or index.to_card or "")
+        return True, {
+            "handle": sanitize_preview(index.to_handle),
+            "card": sanitize_preview(card),
+            "alias": None,
+            "state": state,
+            "state_at": sess.state_at.isoformat() if (sess is not None and sess.state_at is not None) else None,
+            "liveness": liveness,
+        }
 
     # ======================================================================================
     # Originator: cancel

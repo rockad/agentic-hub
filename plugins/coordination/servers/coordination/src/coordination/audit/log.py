@@ -116,6 +116,30 @@ class AuditLog:
     async def alias_added(self, *, actor: str, handle: str, alias: str) -> AuditRow:
         return await self._write(AuditEvent.ALIAS_ADDED, actor, handle, alias=alias)
 
+    async def alias_registered(
+        self, *, actor: str, alias: str, card_id: str, handle: str
+    ) -> AuditRow:
+        return await self._write(
+            AuditEvent.ALIAS_REGISTERED, actor, alias, alias=alias, card_id=card_id, handle=handle
+        )
+
+    async def alias_rebound(
+        self, *, actor: str, alias: str, from_handle: str, to_handle: str
+    ) -> AuditRow:
+        return await self._write(
+            AuditEvent.ALIAS_REBOUND,
+            actor,
+            alias,
+            alias=alias,
+            from_handle=from_handle,
+            to_handle=to_handle,
+        )
+
+    async def alias_released(self, *, actor: str, alias: str, handle: str) -> AuditRow:
+        return await self._write(
+            AuditEvent.ALIAS_RELEASED, actor, alias, alias=alias, handle=handle
+        )
+
     async def wake_sent(self, *, actor: str, handle: str, pending_n: int) -> AuditRow:
         return await self._write(AuditEvent.WAKE_SENT, actor, handle, pending_n=pending_n)
 

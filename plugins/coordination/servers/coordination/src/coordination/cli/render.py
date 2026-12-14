@@ -334,3 +334,32 @@ def expose_check(out: TextIO, r: dict[str, Any]) -> None:
     for problem in r.get("problems", []):
         print(f"PROBLEM: {clean(problem)}", file=out)
     print("expose checks OK" if r["ok"] else f"{len(r['problems'])} failing check(s)", file=out)
+
+
+def alias_list(out: TextIO, result: dict[str, Any]) -> None:
+    aliases = result.get("aliases", [])
+    if not aliases:
+        print("no aliases", file=out)
+        return
+    table(
+        out,
+        ["ALIAS", "CARD", "HANDLE", "LIVENESS", "STATE", "STATE AT", "BOUND"],
+        [
+            [
+                a["alias"], a["card_id"], a["handle"], a["liveness"], a["state"],
+                ts(a.get("state_at")), ts(a.get("bound_at")),
+            ]
+            for a in aliases
+        ],
+    )  # fmt: skip
+
+
+def alias_written(out: TextIO, result: dict[str, Any], *, verb: str) -> None:
+    print(f"alias {clean(verb)}", file=out)
+    print(f"  alias:           {clean(result['alias'])}", file=out)
+    print(f"  card:            {clean(result['card_id'])}", file=out)
+    print(f"  handle:          {clean(result['handle'])}", file=out)
+    if result.get("previous_handle"):
+        print(f"  previous handle: {clean(result['previous_handle'])}", file=out)
+    print(f"  liveness:        {clean(result['liveness'])}", file=out)
+    print(f"  state:           {clean(result['state'])}", file=out)

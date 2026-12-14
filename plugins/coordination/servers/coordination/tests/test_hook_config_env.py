@@ -60,6 +60,8 @@ NET = [
     Net("agy-session", "a2a-agy-session", "antigravity", (), agy.hook_input(event="SessionStart")),
     Net("agy-pending", "a2a-agy-pending", "antigravity", (), agy.hook_input()),
     Net("agy-listen", "a2a-agy-listen", "antigravity", (agy.CONV,), ""),
+    Net("state-working", "a2a-state", "claude-code", ("working",), hook_json("UserPromptSubmit", prompt="hello")),
+    Net("state-idle", "a2a-state", "claude-code", ("idle",), hook_json("Stop")),
 ]
 
 
@@ -92,6 +94,7 @@ def script_all(stub) -> None:
     """Every path answers, so a hook that gets that far finishes fast: the listeners are woken at once."""
     stub.script("/sessions", session_reply())
     stub.script("/sessions/end", Reply(200, "{}"))
+    stub.script("/sessions/state", Reply(200, "{}"))
     stub.script("/wake/listen", listen_reply(200, "1"))
     stub.script("/wake/pending", Reply(200, "0"))
 

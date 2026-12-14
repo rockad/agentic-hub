@@ -38,7 +38,7 @@ AGY_ONLY = {"a2a-agy-session", "a2a-agy-pending"}
 # The agy idle-wake listener (AW2, Z23): started by the session itself with `run_command` when the user asks
 # (skill a2a-wake), so it is in neither hooks file.
 AGY_LISTEN = "a2a-agy-listen"
-CLAUDE_ONLY = {"a2a-register", "a2a-listen", "a2a-pending"}
+CLAUDE_ONLY = {"a2a-register", "a2a-listen", "a2a-pending", "a2a-state"}
 # The doctor is run by hand, never as a hook: it is in neither hooks file (docs/specs/doctor.md).
 DOCTOR = "a2a-doctor"
 # The host wrapper of `a2a-coord config ...`, run by hand, never as a hook (docs/specs/config.md section 4).
@@ -146,7 +146,7 @@ def test_every_claude_hook_command_names_an_existing_executable_script_under_the
     commands = claude_commands()
     assert commands, "claude/hooks.json holds no command"
     for _event, command in commands:
-        match = re.fullmatch(r'"\$\{CLAUDE_PLUGIN_ROOT\}/bin/([a-z0-9-]+)"( (?:start|end))?', command)
+        match = re.fullmatch(r'"\$\{CLAUDE_PLUGIN_ROOT\}/bin/([a-z0-9-]+)"( (?:start|end|working|idle))?', command)
         assert match, f"unexpected command shape: {command}"
         assert is_executable(PLUGIN_DIR / "bin" / match.group(1)), f"{command} is missing or not executable"
 

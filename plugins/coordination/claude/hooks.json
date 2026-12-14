@@ -1,5 +1,5 @@
 {
-  "description": "A2A coordination: session registration, the idle-wake listener (asyncRewake) and the pending count at each prompt. Scripts: bin/a2a-register, bin/a2a-listen, bin/a2a-pending (docs/specs/claude-hooks.md).",
+  "description": "A2A coordination: session registration, session state reporting, the idle-wake listener (asyncRewake) and the pending count at each prompt. Scripts: bin/a2a-register, bin/a2a-state, bin/a2a-listen, bin/a2a-pending (docs/specs/claude-hooks.md).",
   "hooks": {
     "SessionStart": [
       {
@@ -29,6 +29,11 @@
         "hooks": [
           {
             "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/a2a-state\" idle",
+            "timeout": 10
+          },
+          {
+            "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/a2a-listen\"",
             "asyncRewake": true,
             "timeout": 604800
@@ -39,6 +44,11 @@
     "UserPromptSubmit": [
       {
         "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/a2a-state\" working",
+            "timeout": 10
+          },
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/a2a-pending\"",

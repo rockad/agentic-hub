@@ -307,10 +307,18 @@ def world(tmp_path):
     return World(tmp_path)
 
 
-def ready(stub: StubServer, *, claude: Reply | None = None, agy_reply: Reply | None = None, end: Reply | None = None) -> StubServer:
-    """The stub answers /healthz 200, the two registrations (Claude first, then agy) and /sessions/end."""
+def ready(
+    stub: StubServer,
+    *,
+    claude: Reply | None = None,
+    agy_reply: Reply | None = None,
+    state: Reply | None = None,
+    end: Reply | None = None,
+) -> StubServer:
+    """The stub answers /healthz 200, the two registrations (Claude first, then agy), /sessions/state and /sessions/end."""
     stub.script("/healthz", Reply(200, '{"ok":true}'))
     stub.script("/sessions", claude or session_reply(CLAUDE_HANDLE), agy_reply or session_reply(AGY_HANDLE))
+    stub.script("/sessions/state", state or Reply(200, "{}"))
     stub.script("/sessions/end", end or Reply(200, '{"ended":true}'))
     return stub
 
@@ -332,6 +340,7 @@ def test_a_healthy_install_is_all_green_and_exits_0(world, stub):
     assert res.out.rstrip().endswith("a2a-doctor: 0 FAIL, 0 WARN")
     res.expect("OK", "GET", "/healthz answered 200")
     res.expect("OK", "claude-code key accepted: registered as", CLAUDE_HANDLE)
+    res.expect("OK", "claude-code state route answered 200")
     res.expect("OK", "antigravity key accepted: registered as", AGY_HANDLE)
     res.expect("OK", "antigravity key file and mcp_config.json literal match")
     res.expect("OK", "claude/mcp.json declares headersHelper pointing to bin/a2a-mcp-headers")
@@ -346,8 +355,13 @@ def test_the_doctor_calls_healthz_without_a_key_and_registers_and_ends_a_probe_p
     (health,) = stub.requests("/healthz")
     assert health.method == "GET" and "authorization" not in health.headers
     regs = stub.requests("/sessions")
+    states = stub.requests("/sessions/state")
     ends = stub.requests("/sessions/end")
     assert [r.method for r in regs] == ["POST", "POST"] and [e.method for e in ends] == ["POST", "POST"]
+    assert len(states) == 1 and states[0].method == "POST"
+    assert states[0].headers["authorization"] == f"Bearer {world.claude_key}"
+    claude_reg = json.loads(regs[0].body)
+    assert json.loads(states[0].body) == {"session_id": claude_reg["harness_session_id"], "state": "working"}
     for reg, end, card, key in zip(regs, ends, (CLAUDE_CARD, AGY_CARD), (world.claude_key, world.agy_key), strict=True):
         body = json.loads(reg.body)
         assert body["card"] == card and re.fullmatch(r"doctor-[0-9]+", body["harness_session_id"]), body
@@ -355,7 +369,7 @@ def test_the_doctor_calls_healthz_without_a_key_and_registers_and_ends_a_probe_p
         assert json.loads(end.body) == body
         assert end.headers["authorization"] == f"Bearer {key}"
         assert reg.at < end.at
-    assert regs[0].at < ends[0].at < regs[1].at < ends[1].at  # Claude's probe, ended, then agy's
+    assert regs[0].at < states[0].at < ends[0].at < regs[1].at < ends[1].at  # Claude's probe + state, ended, then agy's
 
 
 def test_the_output_has_the_documented_sections_in_order(world, stub):
@@ -537,7 +551,7 @@ def run_copy(world: World, script: Path, *args: str, path: str | None = None, ru
 
 def test_all_scripts_are_found_and_the_version_is_printed(world):
     res = world.run("--no-network")
-    for name in ("a2a-register", "a2a-listen", "a2a-pending", "a2a-agy-session", "a2a-agy-pending", "a2a-agy-listen"):
+    for name in ("a2a-register", "a2a-listen", "a2a-pending", "a2a-state", "a2a-agy-session", "a2a-agy-pending", "a2a-agy-listen"):
         res.expect("OK", name, "present and executable")
     res.expect("OK", "a2a-lib.sh found next to a2a-doctor")
     res.expect("OK", "skills/a2a-wake/SKILL.md present")
@@ -1796,7 +1810,7 @@ def test_a_key_is_never_in_any_process_argument_list_or_a_childs_environment(wor
     descendant's environment holds it either, with `A2A_API_KEY` set in the doctor's own environment."""
     world.write_agy(stub.url)
     ready(stub)
-    for path in ("/healthz", "/sessions", "/sessions/end"):
+    for path in ("/healthz", "/sessions", "/sessions/state", "/sessions/end"):
         replies = stub._scripts[path]
         for r in replies:
             r.delay = 0.3
@@ -1825,6 +1839,7 @@ def test_a_fake_curl_sees_the_key_on_stdin_only_and_every_call_is_bounded(world,
         '{ printf "ARGV:"; for a; do printf " [%s]" "$a"; done; printf "\\n"; env | sed "s/^/ENV:/"; printf "STDIN:\\n"; cat; printf "\\nEND\\n"; } >> "$A2A_TEST_LOG"\n'
         'case $last in\n'
         '  */healthz) printf 200 ;;\n'
+        '  */sessions/state) printf 200 ;;\n'
         '  */sessions/end) printf 200 ;;\n'
         '  */sessions) case $data in\n'
         '      *antigravity@box*) printf \'{"handle":"antigravity@box/doctor-2~3f2a9c1e"}\\n201\' ;;\n'
@@ -2100,7 +2115,7 @@ def curl_calls() -> list[str]:
 
 def test_every_curl_call_is_bounded_protocol_limited_and_ignores_proxies():
     calls = curl_calls()
-    assert len(calls) == 3, calls  # healthz, the probe registration, the probe end
+    assert len(calls) == 4, calls  # healthz, the probe registration, state route, the probe end
     for call in calls:
         for needle in ("--proto '=http,https'", "--connect-timeout 2", "--max-time 5", "--noproxy '*'"):
             assert needle in call, (needle, call)
@@ -2117,7 +2132,7 @@ def test_a_key_only_reaches_curl_on_stdin():
         assert not re.search(r"\s-u\s|--user|--oauth2", call), call
         if "/sessions" in call:
             assert "-K -" in call
-    assert text.count('header = "Authorization: Bearer %s') == 2
+    assert text.count('header = "Authorization: Bearer %s') == 3
     assert not re.search(r"echo[^\n]*\$(pr_key|dr_ckey|dr_atok)", text)
 
 

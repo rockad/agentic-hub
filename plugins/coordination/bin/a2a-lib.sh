@@ -318,6 +318,8 @@ a2a_load_config() {
       END_MAX_TIME_S) A2A_C_END_MAX_TIME_S=$a2a_cfg_val ;;
       CLI_CONNECT_TIMEOUT_S) A2A_C_CLI_CONNECT_TIMEOUT_S=$a2a_cfg_val ;;
       CLI_REPLY_TIMEOUT_S) A2A_C_CLI_REPLY_TIMEOUT_S=$a2a_cfg_val ;;
+      HOOK_CONNECT_TIMEOUT_S) A2A_C_HOOK_CONNECT_TIMEOUT_S=$a2a_cfg_val ;;
+      HOOK_MAX_TIME_S) A2A_C_HOOK_MAX_TIME_S=$a2a_cfg_val ;;
       CARD) A2A_C_CARD=$a2a_cfg_val ;;
       KEY_FILE) A2A_C_KEY_FILE=$a2a_cfg_val ;;
       LISTEN_MAX_S) A2A_C_LISTEN_MAX_S=$a2a_cfg_val ;;

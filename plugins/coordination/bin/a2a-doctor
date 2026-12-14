@@ -187,7 +187,7 @@ if [ "$LIB_OK" = 1 ]; then
 else
   fail "a2a-lib.sh not found next to a2a-doctor"
 fi
-for dr_f in a2a-register a2a-listen a2a-pending a2a-agy-session a2a-agy-pending a2a-agy-listen; do
+for dr_f in a2a-register a2a-listen a2a-pending a2a-state a2a-agy-session a2a-agy-pending a2a-agy-listen; do
   if [ ! -f "$DIR/$dr_f" ]; then
     fail "$dr_f is missing next to a2a-doctor (reinstall the plugin)"
   elif [ ! -x "$DIR/$dr_f" ]; then
@@ -213,7 +213,7 @@ else
 fi
 # No script of the plugin may be writable by group or other (a checkout made under umask 002 is the usual cause).
 dr_wbad=0
-for dr_f in a2a-lib.sh a2a-doctor a2a-config a2a-mcp-headers a2a-register a2a-listen a2a-pending a2a-agy-session a2a-agy-pending a2a-agy-listen; do
+for dr_f in a2a-lib.sh a2a-doctor a2a-config a2a-mcp-headers a2a-register a2a-listen a2a-pending a2a-state a2a-agy-session a2a-agy-pending a2a-agy-listen; do
   [ -f "$DIR/$dr_f" ] || continue
   mode_of "$DIR/$dr_f"
   if [ -n "$dr_mode" ] && mode_has 022; then
@@ -830,6 +830,21 @@ probe() {
         case $pr_handle in
           "$pr_card"/*)
             ok "$pr_label key accepted: registered as $pr_handle"
+            if [ "$pr_label" = claude-code ]; then
+              pr_sbody=$(printf '{"session_id":"doctor-%s","state":"working"}' "$$")
+              pr_scode=$(printf 'header = "Authorization: Bearer %s"\n' "$pr_key" |
+                curl -q -sS --proto '=http,https' --noproxy '*' --connect-timeout 2 --max-time 5 --max-filesize 65536 -K - -X POST \
+                  -H 'Content-Type: application/json' -H 'Accept: application/json' -o /dev/null -w '%{http_code}' \
+                  --data "$pr_sbody" "$URL/sessions/state" 2>/dev/null)
+              case $pr_scode in
+                [0-9][0-9][0-9]) ;;
+                *) pr_scode=000 ;;
+              esac
+              case $pr_scode in
+                200) ok "$pr_label state route answered 200" ;;
+                *) fail "$pr_label state route failed with status $(clean "$pr_scode")" ;;
+              esac
+            fi
             pr_ecode=$(printf 'header = "Authorization: Bearer %s"\n' "$pr_key" |
               curl -q -sS --proto '=http,https' --noproxy '*' --connect-timeout 2 --max-time 5 --max-filesize 65536 -K - -X POST \
                 -H 'Content-Type: application/json' -o /dev/null -w '%{http_code}' \

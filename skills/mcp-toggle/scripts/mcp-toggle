@@ -80,7 +80,7 @@ function show_status() {
     jmode=$(jq -r '.defaults.mode // "off"' "$jcfg" 2>/dev/null || echo "off")
   fi
 
-  echo -e "  - chrome-devtools:  $(get_plugin_state chrome-devtools false) (30 tools, ~12,000–14,000 tokens/turn)"
+  echo -e "  - chrome-devtools:  $(get_plugin_state chrome-devtools false) (25 tools, ~9,000–10,000 tokens/turn; slim: 3, full: 37)"
   echo -e "  - google-workspace: $(get_plugin_state google-workspace false) (21 tools, ~8,000–10,000 tokens/turn)"
   echo -e "  - deepl:            $(get_mcp_server_state deepl false) (on-demand NMT: translate-text, rephrase-text)"
   echo -e "  - drawio:           $(get_mcp_server_state drawio false) (on-demand diagrams: @drawio/mcp via npx)"

@@ -34,7 +34,7 @@
       "name": "chrome-devtools",
       "displayName": "Chrome DevTools Browser Automation",
       "description": "DevTools MCP browser automation, Lighthouse audits, and a11y/performance debugging.",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "path": "plugins/chrome-devtools",
       "skills": [
         "plugins/chrome-devtools/skills/chrome-devtools"

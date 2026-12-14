@@ -1,6 +1,6 @@
 ---
 name: chrome-devtools
-description: Automate browsing and web inspection using persistent Windows Chrome via Chrome DevTools Protocol. Supports page navigation, script evaluation, screenshots, and AI tab group management.
+description: Automate browsing and web inspection using cross-platform Chrome (WSL/macOS/Linux) running headless by default on port 9223 via Chrome DevTools Protocol. Supports page navigation, script evaluation, screenshots, and AI tab group management.
 when_to_use: Automate web browsing, interact with dynamic web applications, fill forms, take screenshots, run Lighthouse audits, or inspect page DOM using Chrome DevTools Protocol.
 allowed-tools: mcp(chrome-devtools/*)
 metadata:
@@ -11,11 +11,11 @@ metadata:
 
 # Chrome DevTools Browser Automation Skill
 
-This skill guides AI agents (Google Antigravity, Claude Code, and other assistants) in controlling Google Chrome running on Windows via the Chrome DevTools Protocol (`chrome-devtools-mcp`).
+This skill guides AI agents (Google Antigravity, Claude Code, and other assistants) in controlling Google Chrome across WSL, macOS, and Linux via the Chrome DevTools Protocol (`chrome-devtools-mcp`). It runs on dedicated port `9223` in headless mode by default (`CHROME_HEADLESS=1`).
 
 ## 1. Tool Mapping & Capabilities
 
-The following MCP tools are available under the `chrome-devtools` server:
+The following MCP tools are available under the `chrome-devtools` server (with `CHROME_MCP_PROFILE=lean` exposing 25 tools by default):
 
 | Tool | Purpose | Primary Arguments |
 | :--- | :--- | :--- |
@@ -64,7 +64,7 @@ mcp(chrome-devtools/lighthouse_audit) { "pageId": 1 }
    - Reuse an existing blank or completed page when appropriate rather than endlessly spawning new tabs.
 
 2. **Respect the user's browser environment**:
-   - The browser is connected to the user's desktop environment.
+   - The browser runs on dedicated port `9223` with persistent profile state stored at `~/.config/chrome-devtools-mcp/profile` (or Windows equivalent via WSL).
    - Do **NOT** close user tabs. Only close tabs that were created by the agent during the current session.
 
 3. **Snapshots & Selectors**:
@@ -79,6 +79,7 @@ mcp(chrome-devtools/lighthouse_audit) { "pageId": 1 }
    - For Single Page Applications (SPAs) and dynamic apps, use `evaluate_script` or `wait_for` to check DOM state and verify that elements are mounted before clicking.
    - Prefer semantic CSS selectors or unique element IDs.
 
-6. **Authentication & Bot Friction**:
-   - Because Chrome runs with `--remote-allow-origins=*` and an isolated profile at `%USERPROFILE%\.config\chrome-devtools-mcp\profile`, logins and cookies persist across sessions.
-   - If a site (like Google Accounts) triggers bot detection (*"This browser or app may not be secure"*), instruct the user to complete the initial login in that profile with the debugger detached. Future agent runs will inherit the authenticated session.
+6. **Auth, Bot Friction & Profiles**:
+   - Running headless by default (`CHROME_HEADLESS=1`) preserves session cookies and state.
+   - If bot detection or CAPTCHAs require manual interaction, use `--relaunch-headful` via the launcher script (`scripts/launch.js`) to switch to a visible window, complete authentication, and then resume headless mode with `--relaunch-headless`.
+   - Set `CHROME_MCP_PROFILE=full` if advanced performance, network interception, memory, or emulation tools are required beyond the `lean` default (25 tools).

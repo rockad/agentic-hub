@@ -3,9 +3,10 @@
     "chrome-devtools": {
       "command": "node",
       "args": [
-        "${CLAUDE_PLUGIN_ROOT}/scripts/launch-windows.js"
+        "${CLAUDE_PLUGIN_ROOT}/scripts/launch.js"
       ],
       "env": {
+        "CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS": "1",
         "NO_PROXY": "127.0.0.1,localhost",
         "no_proxy": "127.0.0.1,localhost"
       }

@@ -23,7 +23,7 @@ In Google Antigravity, MCP tool definitions are injected into the agent's prompt
 
 | Target | Tools | Token Cost / Turn | Default State | Rationale |
 | :--- | :---: | :---: | :---: | :--- |
-| **`chrome-devtools`** | 30 | ~12,000–14,000 | **Disabled** | Needed only for active web browsing, DOM inspection, or Lighthouse audits. |
+| **`chrome-devtools`** | 25 (slim: 3, full: 37) | ~9,000–10,000 | **Disabled** | Needed only for active web browsing, DOM inspection, or Lighthouse audits. |
 | **`google-workspace`** | 21 | ~8,000–10,000 | **Disabled** | Needed only when explicitly reading Gmail or managing Google Calendar. |
 | **`deepl`** (`deepl-mcp-server`) | 4 | ~1,200–1,500 | **Disabled** | Needed only for ad-hoc interactive DeepL NMT calls (`translate-text`, `rephrase-text`). Batch CV back-translation runs deterministically via `job-app backtranslate`. |
 | **Core Servers** (`jev`, `gitea`, `obsidian`, `memory`) | ~35 | ~8,000 | **Enabled** | Always active core developer capabilities (decision coprocessor, repos, vault, memory). |
@@ -46,7 +46,7 @@ Both argument orders are supported: `mcp-toggle <target> <on|off>` or `mcp-toggl
 | :--- | :--- | :--- |
 | `mcp-toggle status` | Display status table of all MCP plugins and servers. | `mcp-toggle`, `mcp-status` |
 | `mcp-toggle browser on` | Enable Chrome DevTools MCP plugin. | `mcp-toggle chrome on`, `mcp-toggle chrome-devtools on` |
-| `mcp-toggle browser off` | Disable Chrome DevTools plugin to reclaim ~14k tokens. | `mcp-toggle chrome off` |
+| `mcp-toggle browser off` | Disable Chrome DevTools plugin to reclaim ~9k–10k tokens. | `mcp-toggle chrome off` |
 | `mcp-toggle google on` | Enable Google Workspace (Gmail/Calendar) plugin. | `mcp-toggle workspace on`, `mcp-toggle google-workspace on` |
 | `mcp-toggle google off` | Disable Google Workspace plugin to reclaim ~10k tokens. | `mcp-toggle workspace off` |
 | `mcp-toggle deepl on` | Enable DeepL MCP server (`npx -y deepl-mcp-server` using `DEEPL_API_KEY` from `~/.config/zsh/secrets.env`). | `mcp-toggle deepl-mcp on` |

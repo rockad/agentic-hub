@@ -10,7 +10,7 @@
       "name": "jev",
       "displayName": "TypeSafe Jev Decision Engine",
       "description": "System 1 pre-flight routing, free-tier offloading, thinking effort governance, and quality gates.",
-      "version": "2.3.21",
+      "version": "2.3.22",
       "path": "plugins/jev",
       "skills": [
         "plugins/jev/skills/jev",

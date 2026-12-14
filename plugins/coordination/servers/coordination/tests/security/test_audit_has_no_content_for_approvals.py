@@ -8,7 +8,7 @@ from coordination.audit.events import REQUIRED_DETAIL, AuditError, AuditEvent, v
 
 def test_approval_and_alias_audit_events_exist_with_required_details():
     expected = {
-        "approval_granted": {"task_id", "scope", "mode", "bound_handle", "origin", "first_digest", "expires_at"},
+        "approval_granted": {"task_id", "scope", "mode", "bound_handle", "origin", "expires_at"},
         "approval_ended": {"task_id", "end_reason"},
         "approval_followup": {"task_id", "after_approval_n"},
         "alias_registered": {"alias", "card_id", "handle"},

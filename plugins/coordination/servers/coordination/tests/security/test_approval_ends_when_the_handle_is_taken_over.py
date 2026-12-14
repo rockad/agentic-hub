@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 import sqlalchemy as sa
 from conftest import run
-from coordination.admin.protocol import AdminError
 from coordination.admin.review import ReviewAdmin
+from coordination.service.errors import ApprovalRefused
 from coordination.store.tables import sessions
 from mcp_helpers import H_AGY, H_CLAUDE, H_CLAUDE2, make_env
 
@@ -16,6 +16,7 @@ def _setup_approved(pg_db):
     env.add_session(H_CLAUDE, harness_session_id="sid-target")
     env.add_session(H_CLAUDE2, harness_session_id="sid-sender")
     app = env.app()
+    env.service.bind_is_connected(app.state.mcp.sessions.has_bound_session)
 
     c_target = env.client(app)
     c_target.initialize(env.keys.claude)
@@ -58,6 +59,7 @@ def test_takeover_via_hello_ends_approval_with_rebound_and_keeps_alias(pg_db):
     aliases = AliasRegistry(env.engine, env.clock, audit=env.audit_log)
     run(aliases.set_alias("builder", H_CLAUDE, actor="admin:uid1000"))
 
+    env.clock.advance(seconds=5)
     c_sib = env.client(app)
     c_sib.initialize(env.keys.claude_other)
     assert not c_sib.call(env.keys.claude_other, "a2a_hello", {"handle": H_CLAUDE}).is_error
@@ -87,7 +89,9 @@ def test_rm1_idle_expiry_restart_reconnect_and_same_session_repeat(pg_db):
 
     # (b) Server restart (new McpSessions map), then any a2a_hello(handle=H_CLAUDE)
     env2, _app2, _ct2, _cs2, tid2 = _setup_approved(pg_db)
+    env2.clock.advance(seconds=5)
     restarted_app = env2.app()
+    env2.service.bind_is_connected(restarted_app.state.mcp.sessions.has_bound_session)
     c_re = env2.client(restarted_app)
     c_re.initialize(env2.keys.claude)
     assert not c_re.call(env2.keys.claude, "a2a_hello", {"handle": H_CLAUDE}).is_error
@@ -96,6 +100,7 @@ def test_rm1_idle_expiry_restart_reconnect_and_same_session_repeat(pg_db):
 
     # (c) Same client re-initialises (new Mcp-Session-Id) and calls a2a_hello(handle=H_CLAUDE)
     env3, app3, _ct3, _cs3, tid3 = _setup_approved(pg_db)
+    env3.clock.advance(seconds=5)
     c_new_sid = env3.client(app3)
     c_new_sid.initialize(env3.keys.claude)
     assert not c_new_sid.call(env3.keys.claude, "a2a_hello", {"handle": H_CLAUDE}).is_error
@@ -104,6 +109,7 @@ def test_rm1_idle_expiry_restart_reconnect_and_same_session_repeat(pg_db):
 
     # (e) Same session calling a2a_hello(handle=H_CLAUDE) twice does NOT end the approval
     env4, _app4, c_t4, _cs4, tid4 = _setup_approved(pg_db)
+    env4.clock.advance(seconds=5)
     assert not c_t4.call(env4.keys.claude, "a2a_hello", {"handle": H_CLAUDE}).is_error
     task4 = next(t for t in c_t4.call(env4.keys.claude, "a2a_inbox").tasks if t["task_id"] == tid4)
     assert task4["approval"]["scope"] == "edit"
@@ -122,27 +128,38 @@ def test_stamp_binder_rule_refuses_unbound_handle_fallback_and_null_binder_and_a
     env2 = make_env(pg_db)
     env2.add_session(H_CLAUDE, harness_session_id="sid-old")
     env2.add_session(H_CLAUDE2, harness_session_id="sid-s")
-    c_s = env2.client()
+    app2 = env2.app()
+    env2.service.bind_is_connected(app2.state.mcp.sessions.has_bound_session)
+    c_s = env2.client(app2)
     c_s.initialize(env2.keys.claude)
     assert not c_s.call(env2.keys.claude, "a2a_hello", {"handle": H_CLAUDE2}).is_error
     tid2 = c_s.call(env2.keys.claude, "a2a_send", {"to": H_CLAUDE, "text": "hi"}).data["task_id"]
-    c_r = env2.client()
+    c_r = env2.client(app2)
     c_r.initialize(env2.keys.claude)
     assert not c_r.call(env2.keys.claude, "a2a_respond", {"task_id": tid2, "state": "input_required", "handle": H_CLAUDE}).is_error
     review2 = ReviewAdmin(env2.service, env2.store)
-    with pytest.raises(AdminError) as exc:
-        run(review2.show({"task_id": tid2, "page": 1}))
+    shown2 = run(review2.show({"task_id": tid2, "page": 1}))
+    assert shown2["approve_blocker"] == "bound session has no persisted Mcp-Session-Id"
+    with pytest.raises(ApprovalRefused) as exc:
+        run(
+            review2.approve(
+                {"task_id": tid2, "scope": "read", "phrase": f"approve {tid2[-6:]} read {shown2['nonce']}"},
+                "admin:uid1000",
+            )
+        )
     assert exc.value.code == "not_bound_since_upgrade"
 
     # agy handle is refused by approve (`unsupported_harness`)
     env3 = make_env(pg_db)
     env3.add_session(H_AGY, harness_session_id="conv-agy-1")
     env3.add_session(H_CLAUDE2, harness_session_id="sid-s3")
-    c_s3 = env3.client()
+    app3 = env3.app()
+    env3.service.bind_is_connected(app3.state.mcp.sessions.has_bound_session)
+    c_s3 = env3.client(app3)
     c_s3.initialize(env3.keys.claude)
     assert not c_s3.call(env3.keys.claude, "a2a_hello", {"handle": H_CLAUDE2}).is_error
     tid3 = c_s3.call(env3.keys.claude, "a2a_send", {"to": H_AGY, "text": "hi agy"}).data["task_id"]
-    c_agy = env3.client()
+    c_agy = env3.client(app3)
     c_agy.initialize(env3.keys.agy)
     assert not c_agy.call(
         env3.keys.agy,
@@ -151,6 +168,13 @@ def test_stamp_binder_rule_refuses_unbound_handle_fallback_and_null_binder_and_a
         meta={"antigravity.google/conversation_id": "conv-agy-1"},
     ).is_error
     review3 = ReviewAdmin(env3.service, env3.store)
-    with pytest.raises(AdminError) as exc3:
-        run(review3.show({"task_id": tid3, "page": 1}))
+    shown3 = run(review3.show({"task_id": tid3, "page": 1}))
+    assert shown3["approve_blocker"] == "antigravity sessions cannot be approved yet"
+    with pytest.raises(ApprovalRefused) as exc3:
+        run(
+            review3.approve(
+                {"task_id": tid3, "scope": "read", "phrase": f"approve {tid3[-6:]} read {shown3['nonce']}"},
+                "admin:uid1000",
+            )
+        )
     assert exc3.value.code == "unsupported_harness"

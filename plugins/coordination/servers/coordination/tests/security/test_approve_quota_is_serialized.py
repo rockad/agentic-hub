@@ -9,6 +9,7 @@ from conftest import run
 from coordination import tunables
 from coordination.admin.protocol import AdminError
 from coordination.admin.review import ReviewAdmin
+from coordination.service.errors import ApprovalRefused
 from mcp_helpers import H_CLAUDE, H_CLAUDE2, make_env
 
 
@@ -18,6 +19,7 @@ def test_concurrent_approves_serialize_under_session_row_lock_at_quota_1(pg_db):
     env.add_session(H_CLAUDE, harness_session_id="sid-target")
     env.add_session(H_CLAUDE2, harness_session_id="sid-sender")
     app = env.app()
+    env.service.bind_is_connected(app.state.mcp.sessions.has_bound_session)
 
     c_t = env.client(app)
     c_t.initialize(env.keys.claude)
@@ -55,7 +57,7 @@ def test_concurrent_approves_serialize_under_session_row_lock_at_quota_1(pg_db):
 
     results = run(race())
     ok = [r for r in results if isinstance(r, dict)]
-    errs = [r for r in results if isinstance(r, AdminError)]
+    errs = [r for r in results if isinstance(r, (AdminError, ApprovalRefused))]
     assert len(ok) == 1 and len(errs) == 1, results
     assert errs[0].code == "quota"
 

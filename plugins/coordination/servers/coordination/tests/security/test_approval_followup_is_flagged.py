@@ -16,11 +16,13 @@ def env(pg_db):
 
 
 def test_originator_followup_flagged_once_and_post_end_followup_carries_no_approval(env):
-    from coordination.approval.store import ApprovalStore
+    from coordination.admin.protocol import PHRASE_CHARS, phrase_for
+    from coordination.admin.review import ReviewAdmin
 
     env.add_session(H_CLAUDE)
     env.add_session(H_CLAUDE2)
     app = env.app()
+    env.service.bind_is_connected(app.state.mcp.sessions.has_bound_session)
 
     c_sender = env.client(app)
     c_sender.initialize(env.keys.claude)
@@ -35,18 +37,26 @@ def test_originator_followup_flagged_once_and_post_end_followup_carries_no_appro
     context_id = sent.data["context_id"]
     run(env.service.respond(local_caller(CARD_CLAUDE, H_CLAUDE), task_id, "input_required", text="approve?"))
 
-    store = ApprovalStore(env.engine, env.clock)
-    run(
-        store.grant(
-            task_id=task_id,
-            scope="verify",
-            bound_handle=H_CLAUDE,
-            peer_principal=CARD_CLAUDE,
-            peer_handle=H_CLAUDE2,
-            origin="local",
-            actor="admin:uid1000",
-        )
+    admin = ReviewAdmin(
+        env.service,
+        env.store,
+        engine=env.engine,
+        clock=env.clock,
+        is_connected=app.state.mcp.sessions.has_bound_session,
     )
+
+    async def do_approve():
+        shown = await admin.show({"task_id": task_id})
+        await admin.approve(
+            {
+                "task_id": task_id,
+                "scope": "verify",
+                "phrase": f"approve {task_id[-PHRASE_CHARS:]} verify {shown['nonce']}",
+            },
+            "admin:uid1000",
+        )
+
+    run(do_approve())
 
     follow1 = pb.Message(message_id=str(uuid.uuid4()), context_id=context_id, task_id=task_id, role=pb.Role.ROLE_USER)
     follow1.parts.add(text="first follow-up")
@@ -66,7 +76,7 @@ def test_originator_followup_flagged_once_and_post_end_followup_carries_no_appro
     assert len(env.audit_rows("approval_followup")) == 1
 
     # End the approval via revoke; a later follow-up arrives plain without approval or after_approval
-    run(store.end(task_id, reason="revoked", actor="admin:uid1000"))
+    run(admin.revoke({"task_id": task_id, "phrase": phrase_for("revoke", task_id)}, "admin:uid1000"))
 
     follow2 = pb.Message(message_id=str(uuid.uuid4()), context_id=context_id, task_id=task_id, role=pb.Role.ROLE_USER)
     follow2.parts.add(text="after revoke follow-up")

@@ -30,7 +30,7 @@ def test_review_release_refuses_a_plain_input_required_question_and_leaves_every
             before_notifies = list(env.notifier.calls)
 
             review = ReviewAdmin(env.service, env.store)
-            with pytest.raises(AdminError):
+            with pytest.raises((AdminError, InvalidTransition)):
                 await review.release({"task_id": task.id, "phrase": f"release {task.id[-6:]}"}, ACTOR)
 
             with pytest.raises((InvalidTransition, UnsupportedOperation)):

@@ -15,10 +15,12 @@ BAD_NONCE_CHARS = set("0O1Il")
 def _setup_awaiting(env, handle=H_CLAUDE, sid="sid-t"):
     env.add_session(handle, harness_session_id=sid)
     env.add_session(H_CLAUDE2, harness_session_id="sid-s")
-    c_t = env.client()
+    app = env.app()
+    env.service.bind_is_connected(app.state.mcp.sessions.has_bound_session)
+    c_t = env.client(app)
     c_t.initialize(env.keys.claude)
     assert not c_t.call(env.keys.claude, "a2a_hello", {"handle": handle}).is_error
-    c_s = env.client()
+    c_s = env.client(app)
     c_s.initialize(env.keys.claude)
     assert not c_s.call(env.keys.claude, "a2a_hello", {"handle": H_CLAUDE2}).is_error
     tid = c_s.call(env.keys.claude, "a2a_send", {"to": handle, "text": "work"}).data["task_id"]

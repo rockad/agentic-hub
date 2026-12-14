@@ -16,6 +16,7 @@ def test_revoking_sender_key_ends_approval_even_when_revoke_hooks_raise(pg_db):
     env.add_session(H_CLAUDE, harness_session_id="sid-target")
     env.add_session(H_MAC, harness_session_id="sid-mac")
     app = env.app()
+    env.service.bind_is_connected(app.state.mcp.sessions.has_bound_session)
 
     c_mac = env.client(app)
     c_mac.initialize(env.keys.mac)
@@ -71,6 +72,7 @@ def test_second_active_key_on_same_card_keeps_approval_live(pg_db):
     env.add_session(h_sender, harness_session_id="sid-s")
     env.add_session(H_CLAUDE, harness_session_id="sid-t")
     app = env.app()
+    env.service.bind_is_connected(app.state.mcp.sessions.has_bound_session)
 
     c_sender = env.client(app)
     c_sender.initialize(env.keys.claude)

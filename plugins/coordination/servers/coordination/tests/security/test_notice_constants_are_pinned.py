@@ -40,7 +40,8 @@ def test_approval_sentence_and_scope_constants_are_pinned_and_ascii():
     for never_word in ("push", "publish", "send", "delete", "secrets", "spending", "settings"):
         assert never_word in approval_sentence
 
-    scope_map = scopes.SCOPES
+    assert scopes.SCOPES == ("reply", "read", "verify", "edit")
+    scope_map = scopes.SCOPE_TEXTS
     assert tuple(scope_map.keys()) == ("reply", "read", "verify", "edit")
     for name, text in scope_map.items():
         assert isinstance(text, str) and text.isascii(), name

@@ -14,15 +14,18 @@ def test_sibling_on_same_card_sees_no_approval_and_cannot_claim_or_respond(pg_db
     env.add_session(H_CLAUDE, harness_session_id="sid-target")
     env.add_session(H_CLAUDE2, harness_session_id="sid-sibling")
 
-    c_sender = env.client()
+    app = env.app()
+    env.service.bind_is_connected(app.state.mcp.sessions.has_bound_session)
+
+    c_sender = env.client(app)
     c_sender.initialize(env.keys.claude)
     assert not c_sender.call(env.keys.claude, "a2a_hello", {"handle": h_sender}).is_error
 
-    c_target = env.client()
+    c_target = env.client(app)
     c_target.initialize(env.keys.claude)
     assert not c_target.call(env.keys.claude, "a2a_hello", {"handle": H_CLAUDE}).is_error
 
-    c_sib = env.client()
+    c_sib = env.client(app)
     c_sib.initialize(env.keys.claude_other)
     assert not c_sib.call(env.keys.claude_other, "a2a_hello", {"handle": H_CLAUDE2}).is_error
 

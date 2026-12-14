@@ -17,9 +17,11 @@ def env(pg_db):
 
 
 def _setup_approved(env, sender_handle: str | None, *, peer_handle_override: str | None = "__USE_SENDER__"):
-    from coordination.approval.store import ApprovalStore
+    from coordination.admin.protocol import PHRASE_CHARS
+    from coordination.admin.review import ReviewAdmin
 
     app = env.app()
+    env.service.bind_is_connected(app.state.mcp.sessions.has_bound_session)
     c_recip = env.client(app)
     c_recip.initialize(env.keys.claude)
     assert not c_recip.call(env.keys.claude, "a2a_hello", {"handle": H_CLAUDE}).is_error
@@ -30,19 +32,26 @@ def _setup_approved(env, sender_handle: str | None, *, peer_handle_override: str
     task = run(env.service.send_message(sender_caller, CARD_CLAUDE, msg, metadata={"coord": {"to": H_CLAUDE}}))
     run(env.service.respond(local_caller(CARD_CLAUDE, H_CLAUDE), task.id, "input_required", text="approve?"))
 
-    store = ApprovalStore(env.engine, env.clock)
-    peer_h = sender_handle if peer_handle_override == "__USE_SENDER__" else peer_handle_override
-    run(
-        store.grant(
-            task_id=task.id,
-            scope="read",
-            bound_handle=H_CLAUDE,
-            peer_principal=CARD_CLAUDE,
-            peer_handle=peer_h,
-            origin="local",
-            actor="admin:uid1000",
-        )
+    admin = ReviewAdmin(
+        env.service,
+        env.store,
+        engine=env.engine,
+        clock=env.clock,
+        is_connected=app.state.mcp.sessions.has_bound_session,
     )
+
+    async def do_approve():
+        shown = await admin.show({"task_id": task.id})
+        await admin.approve(
+            {
+                "task_id": task.id,
+                "scope": "read",
+                "phrase": f"approve {task.id[-PHRASE_CHARS:]} read {shown['nonce']}",
+            },
+            "admin:uid1000",
+        )
+
+    run(do_approve())
     return app, c_recip, task
 
 

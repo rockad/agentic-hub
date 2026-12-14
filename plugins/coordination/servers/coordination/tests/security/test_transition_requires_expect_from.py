@@ -12,7 +12,7 @@ from conftest import run
 from coordination.service import CoordinationService
 from coordination.service.errors import InvalidTransition
 from coordination.service.states import Actor, State
-from service_helpers import CARD_A, H_A1, local, msg, service_env, to_meta
+from service_helpers import CARD_A, H_A1, H_A2, local, msg, service_env, to_meta
 
 SRC = Path(coordination.__file__).resolve().parent
 
@@ -32,6 +32,11 @@ def test_only_release_hold_and_approve_call_transition_with_submitted_and_admin(
         def __init__(self) -> None:
             self.stack: list[str] = []
             self.hits: list[tuple[str, ast.Call]] = []
+
+        def visit_ClassDef(self, node: ast.ClassDef) -> None:
+            self.stack.append(node.name)
+            self.generic_visit(node)
+            self.stack.pop()
 
         def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
             self.stack.append(node.name)
@@ -73,8 +78,9 @@ def test_transition_refuses_when_expect_from_does_not_match_logical_state(pg_db)
     async def go():
         async with service_env(pg_db()) as env:
             await env.add_session(H_A1)
+            await env.add_session(H_A2)
             task = await env.service.send_message(
-                local(CARD_A, H_A1), CARD_A, msg("question"), metadata=to_meta(H_A1)
+                local(CARD_A, H_A2), CARD_A, msg("question"), metadata=to_meta(H_A1)
             )
             await env.service.respond(local(CARD_A, H_A1), task.id, "input_required", text="need info")
             with pytest.raises(InvalidTransition):

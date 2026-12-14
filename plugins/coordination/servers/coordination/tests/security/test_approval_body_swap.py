@@ -15,13 +15,15 @@ def env(pg_db):
 
 
 def test_altering_first_message_after_approval_ends_it_with_body_mismatch(env):
-    from coordination.approval.store import ApprovalStore
+    from coordination.admin.protocol import PHRASE_CHARS
+    from coordination.admin.review import ReviewAdmin
     from coordination.mcp.frame import LOCAL_REQUEST_NOTICE
     from coordination.store.tables import task_approvals
 
     env.add_session(H_CLAUDE)
     env.add_session(H_CLAUDE2)
     app = env.app()
+    env.service.bind_is_connected(app.state.mcp.sessions.has_bound_session)
 
     c_recip = env.client(app)
     c_recip.initialize(env.keys.claude)
@@ -30,18 +32,26 @@ def test_altering_first_message_after_approval_ends_it_with_body_mismatch(env):
     task = env.send(local_caller(CARD_CLAUDE, H_CLAUDE2), H_CLAUDE, "safe initial prompt")
     run(env.service.respond(local_caller(CARD_CLAUDE, H_CLAUDE), task.id, "input_required", text="approve?"))
 
-    store = ApprovalStore(env.engine, env.clock)
-    run(
-        store.grant(
-            task_id=task.id,
-            scope="edit",
-            bound_handle=H_CLAUDE,
-            peer_principal=CARD_CLAUDE,
-            peer_handle=H_CLAUDE2,
-            origin="local",
-            actor="admin:uid1000",
-        )
+    admin = ReviewAdmin(
+        env.service,
+        env.store,
+        engine=env.engine,
+        clock=env.clock,
+        is_connected=app.state.mcp.sessions.has_bound_session,
     )
+
+    async def do_approve():
+        shown = await admin.show({"task_id": task.id})
+        await admin.approve(
+            {
+                "task_id": task.id,
+                "scope": "edit",
+                "phrase": f"approve {task.id[-PHRASE_CHARS:]} edit {shown['nonce']}",
+            },
+            "admin:uid1000",
+        )
+
+    run(do_approve())
 
     # Tamper with history[0] directly in the SDK tasks table
     async def swap_body():
@@ -53,7 +63,7 @@ def test_altering_first_message_after_approval_ends_it_with_body_mismatch(env):
 
     run(swap_body())
 
-    got = c_recip.call(env.keys.claude, "a2a_get", {"task_id": task.id})
+    got = c_recip.call(env.keys.claude, "a2a_inbox")
     assert not got.is_error
     assert got.data["notice"] == LOCAL_REQUEST_NOTICE
     assert "approval" not in got.tasks[0]

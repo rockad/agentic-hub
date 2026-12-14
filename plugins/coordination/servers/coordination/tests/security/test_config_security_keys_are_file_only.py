@@ -70,10 +70,11 @@ def test_config_set_on_security_key_requires_terminal_and_typed_phrase(tmp_path:
     cfg_path = tmp_path / "config.json"
     cf.write_atomic(cfg_path, {})
     out, err = io.StringIO(), io.StringIO()
+    val = "120" if key_name == "server.alias_stale_after_s" else "10"
 
     # No terminal -> refused
     code = main(
-        ["config", "--file", str(cfg_path), "set", key_name, "10"],
+        ["config", "--file", str(cfg_path), "set", key_name, val],
         environ={"A2A_CONFIG_FILE": str(cfg_path)},
         terminal=FakeTerminal(stdin=False, stdout=False, typed=f"set {key_name}"),
         out=out,
@@ -85,7 +86,7 @@ def test_config_set_on_security_key_requires_terminal_and_typed_phrase(tmp_path:
     # Agent-session variable -> refused
     err2 = io.StringIO()
     code2 = main(
-        ["config", "--file", str(cfg_path), "set", key_name, "10"],
+        ["config", "--file", str(cfg_path), "set", key_name, val],
         environ={"A2A_CONFIG_FILE": str(cfg_path), "CLAUDECODE": "1"},
         terminal=FakeTerminal(stdin=True, stdout=True, typed=f"set {key_name}"),
         out=io.StringIO(),
@@ -97,7 +98,7 @@ def test_config_set_on_security_key_requires_terminal_and_typed_phrase(tmp_path:
     # Wrong phrase -> refused
     err3 = io.StringIO()
     code3 = main(
-        ["config", "--file", str(cfg_path), "set", key_name, "10"],
+        ["config", "--file", str(cfg_path), "set", key_name, val],
         environ={"A2A_CONFIG_FILE": str(cfg_path)},
         terminal=FakeTerminal(stdin=True, stdout=True, typed="yes"),
         out=io.StringIO(),

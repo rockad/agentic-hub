@@ -36,9 +36,13 @@ def test_approval_store_exists_and_is_the_only_writer_of_task_approvals():
             continue
         for node in ast.walk(tree):
             if isinstance(node, ast.Call):
-                call_src = ast.unparse(node)
-                if "insert(task_approvals)" in call_src:
+                f = node.func
+                is_insert = (isinstance(f, ast.Attribute) and f.attr == "insert") or (
+                    isinstance(f, ast.Name) and f.id == "insert"
+                )
+                if is_insert and any("task_approvals" in ast.unparse(arg) for arg in node.args):
                     insert_files.append(rel)
+                call_src = ast.unparse(node)
                 if "update(task_approvals)" in call_src:
                     for kw in node.keywords:
                         if kw.arg in grant_fields:
@@ -52,13 +56,30 @@ def test_approval_store_exists_and_is_the_only_writer_of_task_approvals():
 
 
 def test_approval_grant_store_is_called_only_from_review_approve_and_service_approve():
-    callers: list[str] = []
+    store_importers: list[str] = []
+    insert_callers: list[str] = []
+    service_approve_callers: list[str] = []
     for rel, tree in _modules():
         for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.module and "approval.store" in node.module:
-                callers.append(rel)
-    assert callers, "approval.store must be imported by the approve path"
-    assert set(callers) <= {"admin/review.py", "service/service.py", "approval/__init__.py"}, callers
+            if (
+                isinstance(node, ast.ImportFrom)
+                and node.module
+                and "approval.store" in node.module
+                and any(alias.name != "ApprovalRow" for alias in node.names)
+            ):
+                store_importers.append(rel)
+            if isinstance(node, ast.Call):
+                f = node.func
+                if (isinstance(f, ast.Attribute) and f.attr == "insert_in") or (
+                    isinstance(f, ast.Name) and f.id == "insert_in"
+                ):
+                    insert_callers.append(rel)
+                if isinstance(f, ast.Attribute) and f.attr == "approve" and "service" in ast.unparse(f.value):
+                    service_approve_callers.append(rel)
+    assert store_importers, "approval.store (ApprovalStore) must be imported by the approve path"
+    assert set(store_importers) <= {"admin/review.py", "service/service.py", "approval/__init__.py"}, store_importers
+    assert insert_callers == ["service/service.py"], insert_callers
+    assert service_approve_callers == ["admin/review.py"], service_approve_callers
 
 
 def test_release_hold_sole_caller_is_review_admin_release():

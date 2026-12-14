@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import hashlib
 
+import httpx
 import pytest
 import sqlalchemy as sa
 from conftest import run
 from coordination.store.tables import sessions
-from mcp_helpers import CARD_CLAUDE, H_CLAUDE, make_env
+from mcp_helpers import CARD_CLAUDE, HOST, H_CLAUDE, make_env
+from wake_helpers import McpAsync
 
 
 @pytest.fixture
@@ -61,34 +63,34 @@ def test_concurrent_hellos_leave_in_memory_holder_matching_persisted_binder(env)
     app = env.app()
     mcp = app.state.mcp
 
-    c1 = env.client(app)
-    c1.initialize(env.keys.claude)
-    c2 = env.client(app)
-    c2.initialize(env.keys.claude)
+    async def scenario():
+        transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 50000))
+        async with httpx.AsyncClient(transport=transport, base_url=f"http://{HOST}") as http:
+            c1 = McpAsync(http, env.keys.claude)
+            c2 = McpAsync(http, env.keys.claude)
+            await c1.initialize()
+            await c2.initialize()
 
-    async def race():
-        await asyncio.gather(
-            asyncio.to_thread(c1.call, env.keys.claude, "a2a_hello", {"handle": H_CLAUDE}),
-            asyncio.to_thread(c2.call, env.keys.claude, "a2a_hello", {"handle": H_CLAUDE}),
-        )
+            await asyncio.gather(
+                c1.call("a2a_hello", {"handle": H_CLAUDE}),
+                c2.call("a2a_hello", {"handle": H_CLAUDE}),
+            )
 
-    run(race())
+            async with env.engine.connect() as conn:
+                persisted_sha = (
+                    await conn.execute(sa.select(sessions.c.bound_mcp_sid_sha256).where(sessions.c.handle == H_CLAUDE))
+                ).scalar_one()
 
-    async def read_persisted():
-        async with env.engine.connect() as conn:
-            return (
-                await conn.execute(sa.select(sessions.c.bound_mcp_sid_sha256).where(sessions.c.handle == H_CLAUDE))
-            ).scalar_one()
+            s1 = mcp.sessions.get(c1._sid)
+            s2 = mcp.sessions.get(c2._sid)
+            holders = [s for s in (s1, s2) if s is not None and s.handle == H_CLAUDE]
+            assert len(holders) == 1
+            assert hashlib.sha256(holders[0].session_id.encode()).hexdigest() == persisted_sha
 
-    persisted_sha = run(read_persisted())
-    s1 = mcp.sessions.get(c1.session_id)
-    s2 = mcp.sessions.get(c2.session_id)
-    holders = [s for s in (s1, s2) if s is not None and s.handle == H_CLAUDE]
-    assert len(holders) == 1
-    assert hashlib.sha256(holders[0].session_id.encode()).hexdigest() == persisted_sha
+            # Subsequent inbox calls succeed only for the session matching persisted bound_mcp_sid_sha256
+            winner_client, loser_client = (c1, c2) if holders[0].session_id == c1._sid else (c2, c1)
+            assert not (await winner_client.call("a2a_inbox")).get("isError")
+            assert (await loser_client.call("a2a_inbox")).get("isError")
 
-    # Subsequent inbox calls succeed only for the session matching persisted bound_mcp_sid_sha256
-    winner_client, loser_client = (c1, c2) if holders[0].session_id == c1.session_id else (c2, c1)
-    assert not winner_client.call(env.keys.claude, "a2a_inbox").is_error
-    assert loser_client.call(env.keys.claude, "a2a_inbox").is_error
+    run(scenario())
     assert CARD_CLAUDE in H_CLAUDE

@@ -16,6 +16,7 @@ def _setup_case(pg_db):
     env.add_session(H_CLAUDE, harness_session_id="sid-sender")
     env.add_session(H_CLAUDE2, harness_session_id="sid-target")
     app = env.app()
+    env.service.bind_is_connected(app.state.mcp.sessions.has_bound_session)
 
     c_sender = env.client(app)
     c_sender.initialize(env.keys.claude)

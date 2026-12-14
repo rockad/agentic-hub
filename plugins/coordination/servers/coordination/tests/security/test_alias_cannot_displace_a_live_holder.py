@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+import sqlalchemy as sa
 from conftest import run
+from coordination.store.tables import sessions
 from mcp_helpers import CARD_CLAUDE, H_CLAUDE, H_CLAUDE2, make_env
 from service_helpers import FakeListeners
 
@@ -51,8 +53,17 @@ def test_admin_paths_cannot_displace_live_holder_and_concurrent_rebinds_serializ
         run(reg.rebind_alias("pm", H_CLAUDE2, actor="admin:uid1000"))
     assert exc.value.code == ERR_HOLDER_LIVE
 
-    # Unpark -> stale -> two concurrent rebinds race: only one wins, and winner cannot be displaced
+    # Unpark -> stale -> refresh candidate sessions so both are live, then two concurrent rebinds race:
+    # only one wins, and the live winner cannot be displaced.
     listeners.unpark_all()
+
+    async def refresh_live():
+        async with env.engine.begin() as conn:
+            await conn.execute(
+                sa.update(sessions).where(sessions.c.handle.in_([H_CLAUDE2, h3])).values(last_seen_at=env.clock.now())
+            )
+
+    run(refresh_live())
 
     async def race():
         return await asyncio.gather(

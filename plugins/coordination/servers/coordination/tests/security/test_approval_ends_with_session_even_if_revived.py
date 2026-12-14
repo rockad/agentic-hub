@@ -12,27 +12,36 @@ def env(pg_db):
     return make_env(pg_db)
 
 
-def _grant(env, task_id: str) -> None:
-    from coordination.approval.store import ApprovalStore
+def _grant(env, app, task_id: str) -> None:
+    from coordination.admin.protocol import PHRASE_CHARS
+    from coordination.admin.review import ReviewAdmin
 
-    run(
-        ApprovalStore(env.engine, env.clock).grant(
-            task_id=task_id,
-            scope="read",
-            bound_handle=H_CLAUDE,
-            peer_principal=CARD_CLAUDE,
-            peer_handle=H_CLAUDE2,
-            origin="local",
-            actor="admin:uid1000",
-        )
+    admin = ReviewAdmin(
+        env.service,
+        env.store,
+        engine=env.engine,
+        clock=env.clock,
+        is_connected=app.state.mcp.sessions.has_bound_session,
     )
+
+    async def do_approve():
+        shown = await admin.show({"task_id": task_id})
+        await admin.approve(
+            {
+                "task_id": task_id,
+                "scope": "read",
+                "phrase": f"approve {task_id[-PHRASE_CHARS:]} read {shown['nonce']}",
+            },
+            "admin:uid1000",
+        )
+
+    run(do_approve())
 
 
 def test_explicit_end_then_revive_leaves_approval_permanently_ended(env):
-    from coordination.approval.store import ApprovalStore
-
     hsid = "3f2a9c1d-1111-4222-8333-444455556666"
     app = env.app()
+    env.service.bind_is_connected(app.state.mcp.sessions.has_bound_session)
     c = env.client(app)
     reg = c.http.post(
         "/sessions",
@@ -48,18 +57,7 @@ def test_explicit_end_then_revive_leaves_approval_permanently_ended(env):
     task = env.send(local_caller(CARD_CLAUDE, H_CLAUDE2), handle, "work")
     run(env.service.respond(local_caller(CARD_CLAUDE, handle), task.id, "input_required", text="approve?"))
 
-    store = ApprovalStore(env.engine, env.clock)
-    run(
-        store.grant(
-            task_id=task.id,
-            scope="read",
-            bound_handle=handle,
-            peer_principal=CARD_CLAUDE,
-            peer_handle=H_CLAUDE2,
-            origin="local",
-            actor="admin:uid1000",
-        )
-    )
+    _grant(env, app, task.id)
     assert "approval" in c.call(env.keys.claude, "a2a_get", {"task_id": task.id}).tasks[0]
 
     # Explicit end -> approval ends
@@ -84,19 +82,21 @@ def test_idle_ttl_and_directory_fallback_end_approval_even_after_revive(env):
     env.add_session(H_CLAUDE)
     env.add_session(H_CLAUDE2)
     app = env.app()
+    env.service.bind_is_connected(app.state.mcp.sessions.has_bound_session)
     c = env.client(app)
     c.initialize(env.keys.claude)
     assert not c.call(env.keys.claude, "a2a_hello", {"handle": H_CLAUDE}).is_error
 
     task = env.send(local_caller(CARD_CLAUDE, H_CLAUDE2), H_CLAUDE, "work")
     run(env.service.respond(local_caller(CARD_CLAUDE, H_CLAUDE), task.id, "input_required", text="approve?"))
-    _grant(env, task.id)
+    _grant(env, app, task.id)
 
     # Idle TTL sweep ends the session via Directory.end_idle fallback
     env.clock.advance(hours=13)
     run(env.service.sweep())
 
-    # Revive via a2a_hello(handle) -> approval stays dead (revived_at > approved_at)
+    # Revive via re-initialize + a2a_hello(handle) -> approval stays dead (revived_at > approved_at)
+    c.initialize(env.keys.claude)
     assert not c.call(env.keys.claude, "a2a_hello", {"handle": H_CLAUDE}).is_error
     got = c.call(env.keys.claude, "a2a_get", {"task_id": task.id})
     assert not got.is_error and "approval" not in got.tasks[0]

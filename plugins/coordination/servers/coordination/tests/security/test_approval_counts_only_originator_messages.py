@@ -16,12 +16,14 @@ def env(pg_db):
 
 
 def test_recipient_replies_and_artifacts_never_set_after_approval_or_follow_up(env):
-    from coordination.approval.store import ApprovalStore
+    from coordination.admin.protocol import PHRASE_CHARS
+    from coordination.admin.review import ReviewAdmin
 
     env.add_session(H_CLAUDE)
     env.add_session(H_CLAUDE2)
 
     app = env.app()
+    env.service.bind_is_connected(app.state.mcp.sessions.has_bound_session)
     c_sender = env.client(app)
     c_sender.initialize(env.keys.claude)
     assert not c_sender.call(env.keys.claude, "a2a_hello", {"handle": H_CLAUDE2}).is_error
@@ -38,18 +40,26 @@ def test_recipient_replies_and_artifacts_never_set_after_approval_or_follow_up(e
     recip = local_caller(CARD_CLAUDE, H_CLAUDE)
     run(env.service.respond(recip, task_id, "input_required", text="need approval to read"))
 
-    store = ApprovalStore(env.engine, env.clock)
-    run(
-        store.grant(
-            task_id=task_id,
-            scope="read",
-            bound_handle=H_CLAUDE,
-            peer_principal=CARD_CLAUDE,
-            peer_handle=H_CLAUDE2,
-            origin="local",
-            actor="admin:uid1000",
-        )
+    admin = ReviewAdmin(
+        env.service,
+        env.store,
+        engine=env.engine,
+        clock=env.clock,
+        is_connected=app.state.mcp.sessions.has_bound_session,
     )
+
+    async def do_approve():
+        shown = await admin.show({"task_id": task_id})
+        await admin.approve(
+            {
+                "task_id": task_id,
+                "scope": "read",
+                "phrase": f"approve {task_id[-PHRASE_CHARS:]} read {shown['nonce']}",
+            },
+            "admin:uid1000",
+        )
+
+    run(do_approve())
 
     # Recipient sends progress + artifact (ROLE_AGENT)
     assert not c_recip.call(env.keys.claude, "a2a_respond", {"task_id": task_id, "state": "working", "text": "checking"}).is_error

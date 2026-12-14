@@ -33,7 +33,7 @@ One JSON file holds every setting that is not a secret and not a bootstrap value
 
 Per key, highest first:
 
-1. **Environment**, only for a key the schema marks `env override` (two: `server.log_level` as `A2A_LOG_LEVEL`, and `client.a2a_route` as `A2A_ROUTE`). `harnesses.antigravity.listen_max_s` (the old `A2A_LISTEN_MAX_S`) is **not** an env override: a positive value lifts the listener's owner-is-pid-1 refusal, so it is a file-only security key. An invalid value is an error, not a fallback.
+1. **Environment**, only for a key the schema marks `env override` (two: `server.log_level` as `A2A_LOG_LEVEL`, and `client.a2a_route` as `A2A_ROUTE` [Exception: for client.a2a_route / A2A_ROUTE in bin/a2a-to-config, an invalid or unreadable value falls back to "shortest" with a diagnostic note instead of failing; see addressing-and-peer-trust.md section 11.]). `harnesses.antigravity.listen_max_s` (the old `A2A_LISTEN_MAX_S`) is **not** an env override: a positive value lifts the listener's owner-is-pid-1 refusal, so it is a file-only security key. An invalid value is an error, not a fallback.
 2. `harnesses.<harness>` in the file.
 3. The `client` or `server` section in the file.
 4. The schema default.

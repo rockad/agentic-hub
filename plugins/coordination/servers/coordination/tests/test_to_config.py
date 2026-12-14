@@ -100,7 +100,11 @@ def test_to_skill_frontmatter_and_contract():
     assert fm["name"] == "to"
     assert fm["disable-model-invocation"] is True
     assert "disable-model-invocation: false" not in text
-    assert "mcp(a2a-coord/*)" in fm["allowed-tools"]
+    allowed = fm["allowed-tools"]
+    assert "a2a-coord/*" not in allowed
+    assert ", bash," not in allowed and not allowed.endswith(", bash")
+    for tool_pat in ("a2a_peers", "a2a_send", "bin/a2a-to-config", "AskUserQuestion", "SendMessage"):
+        assert tool_pat in allowed, tool_pat
     assert fm["metadata"]["stream"] == "WS4"
     assert fm["metadata"]["decision"] == "Z36"
 
@@ -109,6 +113,15 @@ def test_to_skill_frontmatter_and_contract():
         "bin/a2a-to-config",
         "a2a_peers",
         "a2a_send",
+        "self.card",
+        "cards[].machine",
+        "empty or unparseable",
+        "verbatim",
+        "unknown_handle",
+        "unavailable",
+        "never both routes for one message",
+        "card` id",
+        "recipient.alias",
         "AskUserQuestion",
         "ask_question",
         "SendMessage",

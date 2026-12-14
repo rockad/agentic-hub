@@ -1145,16 +1145,17 @@ class CoordinationService:
     # ======================================================================================
 
     async def record_review_page(self, task_id: str, *, history_len: int, page: int, total_pages: int) -> None:
-        """Record that a reviewer was shown page `page` of `total_pages` of the unreviewed content of the held task
-        `task_id`, which has `history_len` messages (#144). Called by `ReviewAdmin.show` only, after it built the
-        page it returns, so a page that was not served cannot be recorded.
+        """Record that a reviewer was shown page `page` of `total_pages` of the review/approval scope of
+        `task_id` — either a held task (`State.QUARANTINED`) or a local approvable question (`State.INPUT_REQUIRED`
+        with `origin == "local"`), which has `history_len` messages (#144, Z36). Called by `ReviewAdmin.show`
+        only, after it built the page it returns, so a page that was not served cannot be recorded.
 
         It is a write of the task's metadata and nothing else (`stamp=False`: the time the hold began, the state,
         the index and the audit are untouched), made by the same compare-and-swap as every other write, so a
-        concurrent view of another page is merged and not lost, and a concurrent release or follow-up is seen
-        by the check inside it: a task that is no longer held is `UnsupportedOperation`, and one whose message
-        count is not `history_len` (released and held again, with more in it) is `ReviewStale`. A view recorded
-        for other dimensions replaces the record instead of adding to it."""
+        concurrent view of another page is merged and not lost, and a concurrent release, approve, or follow-up
+        is seen by the check inside it: a task that is neither held nor awaiting local approval is
+        `UnsupportedOperation`, and one whose message count is not `history_len` is `ReviewStale`. A view
+        recorded for other dimensions replaces the record instead of adding to it."""
         if (
             any(isinstance(n, bool) or not isinstance(n, int) for n in (history_len, page, total_pages))
             or history_len < 1

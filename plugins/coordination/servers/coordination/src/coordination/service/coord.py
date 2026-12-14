@@ -15,10 +15,11 @@ Stored in the task (`Task.metadata.coord`):
 - `createdAt`: ISO 8601 in UTC with a `Z` suffix (`iso_z`)
 - `unread`: unread follow-up messages for the recipient (spec 6.4)
 - `reviewed`: how many messages the last human release covered (set by `release_hold`)
-- `reviewView`: while a task is held, which pages of its unreviewed content a reviewer was shown (#144):
-  `{"historyLen", "totalPages", "pages": [...]}`. Written only by `record_review_page`, wiped by a release and by a
-  RE-HELD follow-up, never shown to a caller (`CoordinationService._view`). A `Struct` round trip turns its
-  integers into floats, so it is read back only through `review_view_pages`, which validates every number.
+- `reviewView`: while a task is held or awaiting local approval, which pages of its review/approval scope a
+  reviewer was shown (#144, Z36): `{"historyLen", "totalPages", "pages": [...]}`. Written only by
+  `record_review_page`, wiped by `release_hold`, `approve`, and a RE-HELD follow-up, never shown to a caller
+  (`CoordinationService._view`). A `Struct` round trip turns its integers into floats, so it is read back only
+  through `review_view_pages`, which validates every number.
 
 Computed when a task is shown (`CoordinationService` views): `delivery`, `recipientListening`,
 `expiresAt`, `orphaned`. Keys are camelCase like the A2A protocol fields (decision Z16). They are never stored, so they cannot go stale.

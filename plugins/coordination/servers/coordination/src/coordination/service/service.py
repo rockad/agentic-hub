@@ -109,7 +109,7 @@ from coordination.service.types import (
     card_of,
     derive_task_id,
 )
-from coordination.store.tables import alias_registry, cards, sessions, task_approvals
+from coordination.store.tables import cards, sessions, task_approvals
 from coordination.store.task_store import (
     CoordTaskStore,
     HeldCap,
@@ -191,7 +191,10 @@ class CoordinationService:
         self._notifier = notifier
         self._limiter = limiter if limiter is not None else SlidingWindowLimiter(clock)
         self._idle_ender = idle_ender
-        self._approvals = approvals if approvals is not None else ApprovalStore(directory._engine)
+        engine = getattr(directory, "_engine", None)
+        self._approvals = (
+            approvals if approvals is not None else (ApprovalStore(engine) if engine is not None else None)
+        )
         self._is_connected = is_connected
 
     def bind_idle_ender(self, idle_ender: IdleEnder) -> None:
@@ -534,7 +537,7 @@ class CoordinationService:
             return rows
 
         async def tx_post(session: Any, before: pb.Task, after: pb.Task) -> Sequence[AuditRow]:
-            if rehold:
+            if rehold or self._approvals is None:
                 return ()
             locked = (
                 await session.execute(
@@ -1400,20 +1403,13 @@ class CoordinationService:
     async def list_approvals(self) -> list[dict[str, Any]]:
         """Read-only active approvals listing for `a2a-coord review approvals` (spec 5.5)."""
         now = self._clock.now()
+        if self._approvals is None:
+            return []
         rows = await self._approvals.list_active(now)
         if not rows:
             return []
         handles = {r.bound_handle for r in rows}
         sess_map = await self._dir.sessions(handles)
-        async with self._dir._engine.connect() as conn:  # noqa: SLF001
-            alias_rows = (
-                await conn.execute(
-                    sa.select(alias_registry.c.handle, alias_registry.c.alias).where(
-                        alias_registry.c.handle.in_(list(handles))
-                    )
-                )
-            ).all()
-        aliases = {r.handle: r.alias for r in alias_rows}
         out: list[dict[str, Any]] = []
         for row in rows:
             stored = await self._store.get(row.task_id)
@@ -1441,7 +1437,7 @@ class CoordinationService:
                     "task_id": row.task_id,
                     "scope": row.scope,
                     "bound_handle": sanitize_preview(row.bound_handle),
-                    "alias": sanitize_preview(aliases[row.bound_handle]) if row.bound_handle in aliases else None,
+                    "alias": None,
                     "state": state,
                     "origin": row.origin,
                     "mode": row.mode,
@@ -1464,7 +1460,7 @@ class CoordinationService:
         record_followup_audit: bool = False,
     ) -> tuple[dict[str, Any] | None, int | None]:
         """Evaluate live approval predicate & stamp binder rule (`R-M1`) for a delivered task."""
-        if not is_bound_session:
+        if not is_bound_session or self._approvals is None:
             return None, None
         if index is None:
             index = await self._store.get_index(task.id)
@@ -1582,16 +1578,17 @@ class CoordinationService:
                 stored = await self._store.get(task_id)
                 await self._notify(await self._store.get_index(task_id), stored.task if stored else None)
         approvals_ended = 0
-        for task_id in await self._approvals.expired_unclosed(now, 500):
-            if await self._approvals.mark_ended(task_id, now, "cap"):
-                approvals_ended += 1
-                await self._audit.approval_ended(actor=SYSTEM_ACTOR, task_id=task_id, end_reason="cap")
-        for row in await self._approvals.list_active(now, limit=500):
-            stored = await self._store.get(row.task_id)
-            if stored is None or logical_state(stored.task) in TERMINAL:
-                if await self._approvals.mark_ended(row.task_id, now, "task_end"):
+        if self._approvals is not None:
+            for task_id in await self._approvals.expired_unclosed(now, 500):
+                if await self._approvals.mark_ended(task_id, now, "cap"):
                     approvals_ended += 1
-                    await self._audit.approval_ended(actor=SYSTEM_ACTOR, task_id=row.task_id, end_reason="task_end")
+                    await self._audit.approval_ended(actor=SYSTEM_ACTOR, task_id=task_id, end_reason="cap")
+            for row in await self._approvals.list_active(now, limit=500):
+                stored = await self._store.get(row.task_id)
+                if stored is None or logical_state(stored.task) in TERMINAL:
+                    if await self._approvals.mark_ended(row.task_id, now, "task_end"):
+                        approvals_ended += 1
+                        await self._audit.approval_ended(actor=SYSTEM_ACTOR, task_id=row.task_id, end_reason="task_end")
         self._limiter.forget_idle()
         return SweepResult(ended, submitted, held, failed, requeued, approvals_ended)
 

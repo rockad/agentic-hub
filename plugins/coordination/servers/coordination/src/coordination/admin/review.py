@@ -354,7 +354,22 @@ class ReviewAdmin:
         return {"held": [_summary(t, i) for t, i in await self._held()]}
 
     async def list_approvals(self) -> dict[str, Any]:
-        return {"approvals": await self._service.list_approvals()}
+        rows = await self._service.list_approvals()
+        if rows and self._engine is not None:
+            handles = [r["bound_handle"] for r in rows if r.get("bound_handle")]
+            if handles:
+                async with self._engine.connect() as conn:
+                    alias_rows = (
+                        await conn.execute(
+                            sa.select(alias_registry.c.handle, alias_registry.c.alias).where(
+                                alias_registry.c.handle.in_(handles)
+                            )
+                        )
+                    ).all()
+                aliases = {r.handle: sanitize_preview(r.alias) for r in alias_rows}
+                for row in rows:
+                    row["alias"] = aliases.get(row["bound_handle"])
+        return {"approvals": rows}
 
     async def show(self, args: Mapping[str, Any]) -> dict[str, Any]:
         """One page of a held or approvable task's body inside the untrusted frame. An oversized body is split

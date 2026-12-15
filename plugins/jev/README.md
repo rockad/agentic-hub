@@ -3,12 +3,26 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.x-blue.svg)](https://www.typescriptlang.org/)
 [![Bun](https://img.shields.io/badge/Bundler-bun-478636?logo=bun)](https://bun.sh/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Status](https://img.shields.io/badge/Status-Stable-v2.3.5-brightgreen)](https://github.com/rockad/agentic-hub)
+[![Status](https://img.shields.io/badge/Status-Stable-v2.3.22-brightgreen)](https://github.com/rockad/agentic-hub)
 
 **Path:** `agentic-hub/plugins/jev`  
-**Version:** 2.3.5  
+**Version:** 2.3.22  
 **Runtime:** Bun / Node (ESM)  
 **Dependencies:** TypeScript, Zod, OpenRouter SDK, Agent Framework Adapters
+
+---
+
+## Install
+
+- **Google Antigravity:**
+  ```bash
+  agy plugin install https://github.com/rockad/agentic-hub/tree/main/plugins/jev
+  ```
+- **Claude Code:**
+  ```bash
+  /plugin marketplace add rockad/agentic-hub
+  /plugin install jev@agentic-hub
+  ```
 
 ---
 
@@ -54,7 +68,7 @@ Mode `off` does nothing and writes nothing. Mode `on-demand` is a passive coproc
 Before a task hits the primary model, `jev_dispatch` runs a calibrated inference on the task metadata. It produces a **probability distribution** over:
 - **Subagents:** Which specialized helper should handle the task?
 - **Execution Tiers:** `openrouter_free`, `flash_lite`, `flash`, or `pro`.
-- **Session Model Ceiling Clamping:** Dynamically clamps subagent recommendations $\le$ active session model tier (`Gemini 3.8 Flash`), preventing over-eager `pro` recommendations for routine CLI porting.
+- **Session Model Ceiling Clamping:** Dynamically clamps subagent recommendations $\le$ active session model tier (`Flash` / `Gemini 4 Hydrogen`), preventing over-eager `pro` recommendations for routine CLI porting.
 - **Scaffolding Detection:** Automatically detects package/crate creation tasks and flags `scaffoldFirst: true` to trigger Tier 0 `$0.00` mechanical boilerplate generation.
 - **Dynamic Semantic Batch Dispatch (`jev_batch_dispatch`):** Decomposes multi-task roadmaps or phases into parallel and sequential execution waves, enforces dependency order, and applies safety concurrency caps ($\le 10$ simultaneous free workers). Routes tasks dynamically using the OpenRouter Decisions API (`~typesafe/jev-latest`), with automatic fallback to local token and description keyword scoring if offline or timed out. Configurable via `routing.strategy` (`"router"` | `"keyword"`) in `~/.config/jev/config.json`.
 - **Stage schema (`kind`, `needsEdit`):** each `jev_batch_dispatch` task may carry two optional fields. `kind` is `mechanical` (haiku), `settled-edit` (sonnet) or `judgement` (opus), the stage rubric below, and it is used instead of guessing. `needsEdit: true` keeps read-only subagent types (`Plan`, `Explore`) and the free tier (text only, it cannot edit files) off the stage; `needsEdit: false` overrides edit wording in the task text. Without `needsEdit` the wording decides. Without `kind` the router is asked for each stage's tier under the rubric, then whole-word keywords offline; the result says which one set it (`tierSource`: `kind`, `router` or `keyword`). On Antigravity and OpenCode the fields work per item: an item that sends `kind` (`flash_lite` / `flash` / `pro`) or `needsEdit` gets the rubric tier and the output keys `kind`, `needsEdit` and `tierSource` (`kind` or `keyword`, never `router`); a `judgement` stage is exempt from the session-model ceiling. An item that sends neither keeps the keyword tier and has no new keys. On every harness a stage that edits files (by `needsEdit` or wording) is kept off the free tier and off a read-only persona. On Claude Code a read-only `Plan` or `Explore` becomes `general-purpose`; on Antigravity, OpenCode and the CLI a read-only persona (`Plan`, `Explore`, `research`, `knowledge-researcher`) becomes `code-engineer`, `Code Engineer` or `self`, in that order.

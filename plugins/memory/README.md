@@ -4,23 +4,55 @@ Unified Memory umbrella wrapping **Recall** (durable memory graph @ `127.0.0.1:8
 
 ## Features
 
-- **Unified Memory CLI (`scripts/memory.sh`)**: Canonical CLI tool managing cross-harness session state and semantic transcript retrieval across Google Antigravity and OpenCode.
+- **Unified Memory CLI (`scripts/memory.sh`)**: Canonical CLI tool managing cross-harness session state and semantic transcript retrieval across Google Antigravity, Claude Code, and OpenCode.
 - **Recall Integration (`http://127.0.0.1:8110/mcp`)**: Stores durable, structured session memory state in Recall note `session-memory:<workspace>` (with `session-handoff:<workspace>` mirrored for full backwards compatibility) with YAML frontmatter metadata.
 - **Lookup Integration (`http://127.0.0.1:8100/mcp`)**: Fast SQLite FTS5 search across agent transcripts (`~/.gemini/antigravity-cli/brain/`), OpenCode logs (`~/.local/share/opencode/`), vault notes, and knowledge archives via `search_archive`.
 - **Local Fallback**: Automatically caches and syncs with `.agents/memory.json` / `.agents/MEMORY.md` (and `.agents/handoff.json` / `.agents/HANDOFF.md`) if services are offline.
-- **Harness Hooks**: Preflight hooks automatically inject memory state into Antigravity turns (`scripts/jev-preflight.ts`) and OpenCode turns (`plugins/jev/opencode/plugin.ts`).
-- **Backwards Compatibility**: `scripts/handoff.sh` is provided as a transparent wrapper forwarding directly to `scripts/memory.sh`.
+- **Harness Hooks**: Preflight hooks automatically inject memory state into Antigravity turns (`plugins/jev/antigravity/preflight.ts`) and Claude Code turns (`plugins/jev/claude/`).
+
+## Install
+
+- **Claude Code:**
+  ```bash
+  /plugin marketplace add rockad/agentic-hub
+  /plugin install memory@agentic-hub
+  # or from shell:
+  claude plugin install memory --marketplace rockad/agentic-hub
+  ```
+- **Google Antigravity:**
+  ```bash
+  agy plugin install https://github.com/rockad/agentic-hub/tree/main/plugins/memory
+  ```
 
 ## Structure
 
 ```
 memory/
-├── plugin.json
+├── .claude-plugin/
+│   └── plugin.json
+├── .env.example
 ├── README.md
+├── claude/
+│   └── mcp.json
+├── docker-compose.build.yml
+├── docker-compose.yml
+├── docs/
+│   └── v1-migration-plan.md
+├── plugin.json
+├── rules/
+│   └── AGENTS.md
 ├── scripts/
 │   └── memory.sh
+├── servers/
+│   └── lookup/          # Resident SQLite FTS5 search engine, extractors, and MCP server
 └── skills/
-    └── memory/
+    ├── lookup/
+    │   └── SKILL.md
+    ├── memory/
+    │   └── SKILL.md
+    ├── recall/
+    │   └── SKILL.md
+    └── session-handoff/
         └── SKILL.md
 ```
 

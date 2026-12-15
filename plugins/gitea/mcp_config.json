@@ -1,0 +1,23 @@
+{
+  "mcpServers": {
+    "gitea": {
+      "command": "gitea-mcp",
+      "env": {
+        "GITEA_HOST": "${GITEA_HOST}",
+        "GITEA_ACCESS_TOKEN": "${GITEA_ACCESS_TOKEN}"
+      },
+      "variables": [
+        {
+          "name": "GITEA_HOST",
+          "title": "Gitea Host URL",
+          "description": "Base URL of your Gitea instance (for example, https://gitea.example.com)."
+        },
+        {
+          "name": "GITEA_ACCESS_TOKEN",
+          "title": "Gitea Access Token",
+          "description": "Personal access token for authenticating with the Gitea API."
+        }
+      ]
+    }
+  }
+}

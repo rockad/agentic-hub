@@ -34,6 +34,13 @@ Keeping heavyweight and on-demand plugins disabled when not in use **saves ~22,0
 
 ## 2. CLI Usage & Syntax
 
+If installed standalone via `npx skills add rockad/agentic-hub --skill mcp-toggle`, link `scripts/mcp-toggle` onto your `PATH` (for example into `~/.local/bin/`):
+
+```bash
+mkdir -p ~/.local/bin
+ln -sf ~/.agents/skills/mcp-toggle/scripts/mcp-toggle ~/.local/bin/mcp-toggle
+```
+
 ```bash
 mcp-toggle [target] [action]
 ```

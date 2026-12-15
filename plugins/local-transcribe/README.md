@@ -30,6 +30,20 @@ turns that off. *Known limits* below says exactly what a given file will do.
 
 ## Install
 
+Install the plugin directly from GitHub:
+
+- **Claude Code:**
+  ```bash
+  /plugin marketplace add rockad/agentic-hub
+  /plugin install local-transcribe@agentic-hub
+  # or from shell:
+  claude plugin install local-transcribe --marketplace rockad/agentic-hub
+  ```
+- **Google Antigravity:**
+  ```bash
+  agy plugin install https://github.com/rockad/agentic-hub/tree/main/plugins/local-transcribe
+  ```
+
 Only one prerequisite: **[`uv`](https://docs.astral.sh/uv/)**. Recording with
 OBS additionally needs OBS itself; nothing else in the plugin depends on it.
 

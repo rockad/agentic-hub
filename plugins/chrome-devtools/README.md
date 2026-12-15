@@ -10,7 +10,7 @@ In WSL, Linux, or macOS development environments, interacting with a desktop bro
 
 The `chrome-devtools` plugin solves this by:
 1. **Cross-Platform Resilient Launcher (`scripts/launch.js`)**: Automatically detects the operating system (WSL2 Windows Chrome via PowerShell, macOS native app, or native Linux Chromium/Chrome) and manages process lifecycles.
-2. **Dedicated Debug Port & Profile**: Launches Chrome with `--remote-debugging-port=9223` (avoiding port collisions with desktop Chrome on `9223` / `9222`), `--remote-allow-origins=*`, and an isolated persistent profile directory (`~/.config/chrome-devtools-mcp/profile` or Windows equivalent), preserving your cookies and session state.
+2. **Dedicated Debug Port & Profile**: Launches Chrome with `--remote-debugging-port=9223` (avoiding port collisions with desktop Chrome on `9222`), `--remote-allow-origins=*`, and an isolated persistent profile directory (`~/.config/chrome-devtools-mcp/profile` or Windows equivalent), preserving your cookies and session state.
 3. **Headless Default with User-Agent Masking**: Runs headless by default (`CHROME_HEADLESS=1`) with proper User-Agent masking, while supporting instant headful relaunch when manual authentication or CAPTCHA intervention is required.
 4. **Flexible Profiles & Version Control**: Supports configurable MCP tool profiles (`lean` default with 25 tools, `slim` with 3 tools, and `full` with 37 tools) and a pinned MCP server version (`CHROME_MCP_VERSION=1.16.0`).
 
@@ -47,13 +47,15 @@ Bridges directly to the `chrome-devtools` MCP server (`CHROME_MCP_VERSION=1.16.0
 ## Installation
 
 ### Google Antigravity
-Install via the marketplace manifest:
+Install the plugin directly from GitHub:
 ```bash
-agy marketplace add https://github.com/rockad/agentic-hub.git
+agy plugin install https://github.com/rockad/agentic-hub/tree/main/plugins/chrome-devtools
 ```
-Or toggle on-demand via the MCP switcher:
+
+Register the MCP server at user scope pointing to `scripts/launch.js` (either in the installed plugin directory or a local repo clone), then toggle it on-demand with `mcp-toggle` to avoid carrying browser tool overhead when idle:
 ```bash
-mcp-toggle chrome-devtools on
+agy mcp add chrome-devtools -- node ~/.gemini/config/plugins/chrome-devtools/scripts/launch.js
+mcp-toggle chrome-devtools on   # or off when done
 ```
 
 ### Claude Code

@@ -587,9 +587,9 @@ A plugin can reach a slash command, a skill and a `UserPromptSubmit` hook. Wheth
 
 ### 9.1 Claude Code (`claude/hooks.json`, new `bin/a2a-state`)
 
-- `bin/a2a-state working|idle`: POSIX `sh` plus `curl`, same shape as `bin/a2a-pending` (key to curl on stdin, URL check, session id regex, silent on every failure, exit 0 always). It posts only `{"session_id", "state"}` to `/sessions/state`. Timeouts are `hook.connect_timeout_s` and `hook.max_time_s`.
-- `UserPromptSubmit`: a new entry `a2a-state working`, next to `a2a-pending` (entries of one group run in parallel in Claude Code **[reported, not verified here]**, so the prompt path gains no serial delay).
-- `Stop`: a new entry `a2a-state idle`, alongside the existing `a2a-listen` entry (entries of one group run in parallel in Claude Code **[reported, not verified here]**).
+- `bin/a2a-state working|idle`: POSIX `sh` plus `curl`, same shape as `bin/a2a-pending` (key to curl on stdin, URL check, session id regex, silent on every failure, exit 0 always). It posts only `{"session_id", "state"}` to `/sessions/state`. Timeouts are `client.hook_connect_timeout_s` and `client.hook_max_time_s`.
+- `UserPromptSubmit`: a new entry `a2a-state working` (`timeout: 12`), before `a2a-pending` and `a2a-listen` (entries of one group run in parallel in Claude Code **[reported, not verified here]**, so the prompt path gains no serial delay).
+- `Stop`: a new entry `a2a-state idle` (`timeout: 12`), before `a2a-listen` in the same group (entries of one group run in parallel in Claude Code **[reported, not verified here]**).
 - `SessionEnd` is unchanged (ends the session; `ended` is derived).
 - A static test pins the hook set and that `a2a-state` carries no prompt, path or transcript.
 
@@ -599,10 +599,10 @@ No state hook (F6). `bin/a2a-agy-pending` and `bin/a2a-agy-session` are unchange
 
 ### 9.3 Configurable listener cap (`bin/a2a-agy-listen`)
 
-- The silent 7 day safety cap (`SAFETY`, test seam `A2A_LISTEN_SAFETY_CAP_S`) becomes the client key `listener.agy_safety_cap_s`, default 604800, bounds 60 to 2592000, read through the WS-C client reader. A value outside the bounds is refused by `config validate` and ignored with a constant log line by the script (the default applies); it never silently lengthens beyond the bound.
-- A cap above 604800 depends on how long agy lets a command run and on its resume rule, both **[unverified]** (the header of the script already says the resume behaviour needs a live check); the default stays 7 days.
-- The loud-expiry setting (today `A2A_LISTEN_MAX_S`) is the client key `listener.agy_max_s`, default 0, bounds 0 or 1 to the safety cap. WS-C moves it. It is **flagged security** (m-3): a positive value lifts the pid-1 refusal below, so it is file-only like the other security keys (section 10) and loses today's per-run environment form; the `a2a-wake` skill text that mentions `A2A_LISTEN_MAX_S` is updated by WS3 to say "the config key".
-- **The refusal stays:** when the listener's owner is pid 1 (a detached or reparented run whose end the owner watch can never see) and `listener.agy_max_s` is not positive, it logs and exits 0 without starting. The safety cap alone does not lift the refusal, as today.
+- The silent 7 day safety cap (`SAFETY`, test seam `A2A_LISTEN_SAFETY_CAP_S`) becomes `harnesses.antigravity.listen_safety_cap_s`, default 604800, bounds 60 to 604800, read through the WS-C client reader. A value outside the bounds is refused by `config validate` and ignored with a constant log line by the script (the default applies); it never silently lengthens beyond the bound.
+- A cap above 604800 depends on how long agy lets a command run and on its resume rule, both **[unverified]** (the header of the script already says the resume behaviour needs a live check); `config_schema` caps `harnesses.antigravity.listen_safety_cap_s` at 604800 and the default stays 7 days.
+- The loud-expiry setting (today `A2A_LISTEN_MAX_S`) is `harnesses.antigravity.listen_max_s`, default 0, bounds 0 or 1 to `harnesses.antigravity.listen_safety_cap_s` (`0..604800`). WS-C moves it. It is **flagged security** (m-3): a positive value lifts the pid-1 refusal below, so it is file-only like the other security keys (section 10) and loses today's per-run environment form; the `a2a-wake` skill text that mentions `A2A_LISTEN_MAX_S` is updated by WS3 to say "the config key".
+- **The refusal stays:** when the listener's owner is pid 1 (a detached or reparented run whose end the owner watch can never see) and `harnesses.antigravity.listen_max_s` is not positive, it logs and exits 0 without starting. The safety cap alone does not lift the refusal, as today.
 - The test seam variable is removed with the hard cut; tests set the key in a temporary config file.
 
 ### 9.4 Rules text
@@ -612,27 +612,27 @@ No state hook (F6). `bin/a2a-agy-pending` and `bin/a2a-agy-session` are unchange
 
 ## 10. Config keys
 
-Every number, duration and limit this design adds. Format and precedence are WS-C's (Z38): file `~/.config/a2a-coord/config.json`, `server{}`, `client{}`, `harnesses.<h>{}`; precedence env (only keys marked "env"), harness, section, default. Key names below are the dotted names inside their section. "Security" marks a key that weakens a guarantee when raised or lowered. Security keys are **file-only on the host** (m-3): never environment-overridable, no MCP tool, no skill and no admin-socket command can write them, and `config validate` lists them as such. `a2a-coord config set` cannot run in the container (the file is mounted read-only, F11), so it is a **host-side** command, terminal-gated, with a typed phrase for a security key; a test pins that no in-container path writes the file. Only `a2a.route` is environment-overridable among the keys of this design (DECIDED by the user 2026-12-08).
+Every number, duration and limit this design adds. Format and precedence are WS-C's (Z38): file `~/.config/a2a-coord/config.json`, `server{}`, `client{}`, `harnesses.<h>{}`; precedence env (only keys marked "env"), harness, section, default. Key names below use the canonical `config_schema` paths (`<section>.<key>`, matching `docs/specs/config.md` section 8.1). "Security" marks a key that weakens a guarantee when raised or lowered. Security keys are **file-only on the host** (m-3): never environment-overridable, no MCP tool, no skill and no admin-socket command can write them, and `config validate` lists them as such. `a2a-coord config set` cannot run in the container (the file is mounted read-only, F11), so it is a **host-side** command, terminal-gated, with a typed phrase for a security key; a test pins that no in-container path writes the file. Only `client.a2a_route` (`A2A_ROUTE`) is environment-overridable among the keys of this design (DECIDED by the user 2026-12-08).
 
 | Key | Section | Default | Bounds | Env | Security | Used by |
 | --- | --- | --- | --- | --- | --- | --- |
-| `approval.ttl_h` | server | 24 | integer 1 to 72; out of range refused loudly | no | yes | approval cap (7.1) |
-| `approval.max_active_per_session` | server | 10 | 1 to 100 | no | yes | `approve` quota (5.3) |
-| `approval.view_ttl_s` | server | 900 | 60 to 3600 | no | yes | validity of a recorded page view and of the view-bound nonce (5.3) |
-| `approval.max_followups` | server | 5 | integer 0 to 50; 0 means no carry-over; out of range refused loudly | no | yes | originator follow-ups covered by one approval, **snapshotted into the approval row at grant** (7.4, R-m5) |
-| `alias.stale_after_s` | server | 900 | 60 to 86400 | no | yes | when a holder counts as stale (4.2) |
-| `alias.max_per_card` | server | 32 | 1 to 256 | no | no | registry quota (4.2) |
-| `state.write_limit_per_min` | server | 30 | 1 to 600 | no | no | `POST /sessions/state` limit (6.1) |
-| `state.working_max_s` | server | 3600 | 60 to 86400 | no | no | age after which `working` is derived as `unknown` on read (4.1; DECIDED by the user 2026-12-08) |
-| `a2a.route` | client, overridable per harness | `shortest` | `shortest` or `a2a-first` | yes | no | skill routing (3.1) |
-| `listener.agy_safety_cap_s` | client | 604800 | 60 to 2592000 | no | yes | silent safety cap (9.3) |
-| `listener.agy_max_s` | client | 0 | 0, or 1 to `listener.agy_safety_cap_s` | no | yes | loud expiry and the pid-1 refusal (9.3) |
-| `picker.max_candidates` | client | 40 | 4 to 200 | no | no | length of the pick list (8.2) |
-| `picker.preview_chars` | client | 400 | 80 to 2000 | no | no | message preview in the dialog (8.2) |
-| `hook.connect_timeout_s` | client | 1 | 1 to 5 | no | no | `a2a-state` curl connect limit (9.1) |
-| `hook.max_time_s` | client | 2 | 1 to 10 | no | no | `a2a-state` curl total limit (9.1) |
+| `server.approval_ttl_h` | server | 24 | integer 1 to 72; out of range refused loudly | no | yes | approval cap (7.1) |
+| `server.approval_max_active_per_session` | server | 10 | 1 to 100 | no | yes | `approve` quota (5.3) |
+| `server.approval_view_ttl_s` | server | 900 | 60 to 3600 | no | yes | validity of a recorded page view and of the view-bound nonce (5.3) |
+| `server.approval_max_followups` | server | 5 | integer 0 to 50; 0 means no carry-over; out of range refused loudly | no | yes | originator follow-ups covered by one approval, **snapshotted into the approval row at grant** (7.4, R-m5) |
+| `server.alias_stale_after_s` | server | 900 | 60 to 86400 | no | yes | when a holder counts as stale (4.2) |
+| `server.alias_max_per_card` | server | 32 | 1 to 256 | no | no | registry quota (4.2) |
+| `server.state_write_limit_per_min` | server | 30 | 1 to 600 | no | no | `POST /sessions/state` limit (6.1) |
+| `server.state_working_max_s` | server | 3600 | 60 to 86400 | no | no | age after which `working` is derived as `unknown` on read (4.1; DECIDED by the user 2026-12-08) |
+| `client.a2a_route` | client, overridable per harness | `shortest` | `shortest` or `a2a-first` | yes (`A2A_ROUTE`) | no | skill routing (3.1) |
+| `harnesses.antigravity.listen_safety_cap_s` | harnesses.\<h\> (antigravity) | 604800 | 60 to 604800 | no | yes | silent safety cap (9.3) |
+| `harnesses.antigravity.listen_max_s` | harnesses.\<h\> (antigravity) | 0 | 0, or 1 to `harnesses.antigravity.listen_safety_cap_s` (`0..604800`) | no | yes | loud expiry and the pid-1 refusal (9.3) |
+| `client.picker_max_candidates` | client | 40 | 4 to 200 | no | no | length of the pick list (8.2) |
+| `client.picker_preview_chars` | client | 400 | 80 to 2000 | no | no | message preview in the dialog (8.2) |
+| `client.hook_connect_timeout_s` | client | 1 | 1 to 5 | no | no | `a2a-state` curl connect limit (9.1) |
+| `client.hook_max_time_s` | client | 2 | 1 to 10 | no | no | `a2a-state` curl total limit (9.1) |
 
-Defaults equal today's behaviour where one exists (`alias.stale_after_s` equals `ACTIVE_WINDOW`, 15 minutes, `src/service/directory.py`; the 7 day cap; the 1 s and 2 s hook limits of `a2a-pending`).
+Defaults equal today's behaviour where one exists (`server.alias_stale_after_s` equals `ACTIVE_WINDOW`, 15 minutes, `src/service/directory.py`; the 7 day cap; the 1 s and 2 s hook limits of `a2a-pending`).
 
 Deliberately not config, because the value is the contract or a harness limit, not a tunable:
 

@@ -81,7 +81,7 @@
       "name": "subagents",
       "displayName": "Specialized Subagents",
       "description": "Specialized engineering, testing, and operations subagents",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "path": "plugins/subagents"
     },
     {

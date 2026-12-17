@@ -1,6 +1,6 @@
 {
   "name": "subagents",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Specialized AI engineering, testing, research, and systems subagents",
   "author": {
     "name": "Aleksandr Korolev"
@@ -11,5 +11,11 @@
     "testing",
     "operations",
     "research"
+  ],
+  "agents": [
+    "./claude/agents/code-engineer.md",
+    "./claude/agents/knowledge-researcher.md",
+    "./claude/agents/qa-engineer.md",
+    "./claude/agents/system-operator.md"
   ]
 }

@@ -24,6 +24,10 @@ from coordination.config import Config
 NOW = datetime(2026, 11, 15, 12, 0, 0, tzinfo=UTC)
 HOST = "127.0.0.1:8120"
 
+# Default lifetime of a test key. `NOW` is a fixed date, but the real-socket tests serve the app on the
+# system clock with keys built here, so a short default expires for real and every request becomes a 401.
+KEY_LIFETIME = timedelta(days=36500)
+
 
 class FixedClock:
     """A `Clock` the test moves by hand."""
@@ -54,7 +58,7 @@ def make_record(
     *,
     env: str = "dev",
     pepper: str | None = None,
-    expires_in: timedelta = timedelta(days=30),
+    expires_in: timedelta = KEY_LIFETIME,
     revoked: bool = False,
     **fields: object,
 ) -> tuple[str, ApiKeyRecord]:

@@ -30,7 +30,8 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any, TextIO
 
 from coordination import __version__, configfile, db_admin
-from coordination.admin.protocol import AdminError, phrase_for
+from coordination.admin.protocol import PHRASE_CHARS, AdminError, alias_release_phrase, phrase_for
+from coordination.approval.scopes import SCOPES as APPROVAL_SCOPES
 from coordination.cli import config_cmd, render
 from coordination.cli.client import (
     AdminClient,
@@ -84,15 +85,19 @@ def build_parser() -> argparse.ArgumentParser:
     revoke.add_argument("key_id")
 
     # -- review -----------------------------------------------------------------------------
-    review = add("review", help="held tasks of remote peers (admin socket; show, release and deny need a terminal)")
+    review = add("review", help="held tasks and local approval review (admin socket; show, release, deny, approve, revoke need a terminal)")
     as_json(review)
     review_sub = review.add_subparsers(dest="review_command")
     review_list = review_sub.add_parser("list", allow_abbrev=False, help="list held tasks")
     as_json(review_list)
+    review_approvals = review_sub.add_parser("approvals", allow_abbrev=False, help="list active task approvals")
+    as_json(review_approvals)
     for name, text in (
-        ("show", "show a held task's body inside the untrusted-data frame"),
+        ("show", "show a held or approvable task's body inside the untrusted-data frame"),
         ("release", "release one held task to SUBMITTED after a typed phrase"),
         ("deny", "reject one held task (reason denied_by_human) after a typed phrase"),
+        ("approve", "approve a local task in INPUT_REQUIRED after viewing and typing phrase + nonce"),
+        ("revoke", "revoke an active task approval after a typed phrase"),
     ):
         review_cmd = review_sub.add_parser(name, allow_abbrev=False, help=text)
         review_cmd.add_argument("task_id")
@@ -101,8 +106,29 @@ def build_parser() -> argparse.ArgumentParser:
                 "--all", action="store_true", help="show the whole history, the messages released earlier marked as such"
             )
             review_cmd.add_argument(
-                "--page", type=int, metavar="N", help="page N of a task too big for one screen (default 1); release needs every page viewed"
+                "--page", type=int, metavar="N", help="page N of a task too big for one screen (default 1); release/approve needs every page viewed"
             )
+        elif name == "approve":
+            review_cmd.add_argument(
+                "--scope", required=True, choices=APPROVAL_SCOPES, help="approval scope (reply, read, verify, edit)"
+            )
+            review_cmd.add_argument(
+                "--to", dest="to", help="expected bound recipient handle or alias (guard against wrong task id)"
+            )
+
+    # -- alias ------------------------------------------------------------------------------
+    alias = add("alias", help="agent aliases (admin socket; set, rebind and release need a terminal)")
+    alias_sub = alias.add_subparsers(dest="alias_command", required=True)
+    alias_set = alias_sub.add_parser("set", allow_abbrev=False, help="bind an alias to a session handle")
+    alias_set.add_argument("alias")
+    alias_set.add_argument("--handle", required=True, help="session handle to bind")
+    alias_list = alias_sub.add_parser("list", allow_abbrev=False, help="list aliases")
+    as_json(alias_list)
+    alias_rebind = alias_sub.add_parser("rebind", allow_abbrev=False, help="rebind an alias to a new handle of the same card")
+    alias_rebind.add_argument("alias")
+    alias_rebind.add_argument("--handle", required=True, help="new session handle")
+    alias_release = alias_sub.add_parser("release", allow_abbrev=False, help="release an alias after a typed phrase")
+    alias_release.add_argument("alias")
 
     # -- status, card check, stubs ----------------------------------------------------------
     as_json(add("status", help="sessions, listeners, pending, wake budgets, stale offers, schema"))
@@ -179,6 +205,8 @@ class _Cli:
             return getattr(self, f"_key_{a.key_command}")(a)
         if a.command == "review":
             return getattr(self, f"_review_{a.review_command or 'list'}")(a)
+        if a.command == "alias":
+            return getattr(self, f"_alias_{a.alias_command}")(a)
         if a.command == "status":
             return self._show("status", {}, render.status, a)
         if a.command == "card":
@@ -277,6 +305,78 @@ class _Cli:
 
     def _review_deny(self, a: argparse.Namespace) -> int:
         return self._decide(a, "deny", "review.deny", "denied (REJECTED, denied_by_human)")
+
+    def _review_approvals(self, a: argparse.Namespace) -> int:
+        return self._show("review.approvals", {}, render.review_approvals, a)
+
+    def _review_approve(self, a: argparse.Namespace) -> int:
+        require_real_terminal(self.terminal, self.environ, "review approve")
+        info = self.client.call("review.show", {"task_id": a.task_id, "peek": True})
+        print(
+            f"task {render.clean(info['task_id'])} from {render.clean(info['peer'])} "
+            f"to {render.clean(info.get('bound_handle') or info.get('to_handle') or '-')}, "
+            f"{info['size_bytes']} bytes",
+            file=self.out,
+        )
+        if info.get("alias"):
+            print(f"  alias:            {render.clean(info['alias'])}", file=self.out)
+        print(f"  rebound_at:       {render.ts(info.get('rebound_at'))}", file=self.out)
+        if info.get("permission_mode_notice"):
+            print(f"  {info['permission_mode_notice']}", file=self.out)
+        if info.get("approve_blocker"):
+            return self.fail(f"cannot approve: {info['approve_blocker']}")
+        blocker = render.approve_blocker(info, a.task_id)
+        if blocker:
+            return self.fail(blocker)
+        prompt = f"Type 'approve {a.task_id[-PHRASE_CHARS:]} {a.scope} <nonce>' to approve this task: "
+        typed = self.terminal.read_confirmation(prompt)
+        if typed is None:
+            raise TtyRefused("no controlling terminal (/dev/tty) to read the confirmation from; nothing was done")
+        args: dict[str, Any] = {"task_id": a.task_id, "scope": a.scope, "phrase": typed.strip()}
+        if a.to is not None:
+            args["to"] = a.to
+        res = self.client.call("review.approve", args)
+        print(
+            f"task {render.clean(res['task_id'])} approved (scope={render.clean(res['scope'])}, "
+            f"bound={render.clean(res['bound_handle'])})",
+            file=self.out,
+        )
+        return 0
+
+    def _review_revoke(self, a: argparse.Namespace) -> int:
+        require_real_terminal(self.terminal, self.environ, "review revoke")
+        phrase = phrase_for("revoke", a.task_id)
+        if not confirm(self.terminal, f"Type '{phrase}' to revoke this approval: ", phrase):
+            return self.fail("the phrase did not match; nothing was revoked")
+        self.client.call("review.revoke", {"task_id": a.task_id, "phrase": phrase})
+        print(f"approval for task {render.clean(a.task_id)} revoked", file=self.out)
+        return 0
+
+    # -- alias ------------------------------------------------------------------------------
+
+    def _alias_set(self, a: argparse.Namespace) -> int:
+        require_real_terminal(self.terminal, self.environ, "alias set")
+        result = self.client.call("alias.set", {"alias": a.alias, "handle": a.handle})
+        render.alias_written(self.out, result, verb="bound")
+        return 0
+
+    def _alias_list(self, a: argparse.Namespace) -> int:
+        return self._show("alias.list", {}, render.alias_list, a)
+
+    def _alias_rebind(self, a: argparse.Namespace) -> int:
+        require_real_terminal(self.terminal, self.environ, "alias rebind")
+        result = self.client.call("alias.rebind", {"alias": a.alias, "handle": a.handle})
+        render.alias_written(self.out, result, verb="rebound")
+        return 0
+
+    def _alias_release(self, a: argparse.Namespace) -> int:
+        require_real_terminal(self.terminal, self.environ, "alias release")
+        phrase = alias_release_phrase(a.alias)
+        if not confirm(self.terminal, f"Type '{render.clean(phrase)}' to release this alias: ", phrase):
+            return self.fail("the phrase did not match; nothing was released")
+        result = self.client.call("alias.release", {"alias": a.alias, "phrase": phrase})
+        render.alias_written(self.out, result, verb="released")
+        return 0
 
     # -- card check -------------------------------------------------------------------------
 

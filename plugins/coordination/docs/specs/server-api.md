@@ -148,7 +148,11 @@ Our tables [design]:
 | table | purpose | notable columns |
 | --- | --- | --- |
 | `cards` | card registry, loaded from the cards file at start | `card_id`, `harness`, `machine`, `card_json` |
-| `sessions` | registered sessions | `handle` (unique), `card_id`, `harness_session_id`, `registered_at`, `last_seen_at`, `ended_at`, `wake_opted_in`, `job_id` (Z27, migration 7: the display-only background job id), unique on (`card_id`, `harness_session_id`) |
+| `sessions` | registered sessions | `handle` (unique), `card_id`, `harness_session_id`, `registered_at`, `last_seen_at`, `ended_at`, `wake_opted_in`, `job_id` (Z27, migration 7: the display-only background job id), `state`, `state_at`, `revived_at`, `rebound_at`, `bound_mcp_sid_sha256` (WS1, migration 8: hook/respond state register, revive/rebound timestamps, SHA-256 of bound `Mcp-Session-Id`), unique on (`card_id`, `harness_session_id`) |
+| `session_aliases` | session display names (migration 3) | `handle`, `alias`, `card_id`, `created_at` (secondary display names from later `SessionStart` hints; not routing keys) |
+| `session_conversations` | agy conversation grouping (migration 3) | `card_id`, `conversation_id`, `handle`, `root_conversation_id`, `parent_conversation_id`, `first_seen_at` |
+| `alias_registry` | admin-managed unique routing aliases (WS1, migration 8) | `alias` (PK, `^[a-z0-9][a-z0-9._-]{0,31}$`), `card_id`, `handle` (unique), `created_at`, `bound_at`, `created_by` |
+| `task_approvals` | task approval grants (WS1/WS2 schema, migration 8) | `task_id` (PK), `body_sha256`, `scope`, `bound_handle`, `peer_principal`, `peer_handle`, `origin`, `mode`, `covered_messages`, `covered_user_messages`, `approved_at`, `expires_at`, `max_followups`, `approved_by`, `ended_at`, `end_reason` |
 | `api_keys` | service-issued API keys, hashed [D24] | `key_id` (the `<keyid>` of the key, indexed), `env`, `name`, `scope`, `card_id` (owner card), `peer_id`, `cards_allowed`, `tailnet_node`, `tailnet_login`, `secret_hash`, `created_at`, `expires_at`, `last_used_at`, `revoked_at` (`tailnet_node` and `tailnet_login` bind a `local-harness` key to the machine it was issued for [D17, D23]; a `remote-peer` key with a `peer_id` and `cards_allowed` is the allowlist entry [D18]) |
 | `task_index` | routing and visibility per task | `task_id`, `from_principal`, `origin`, `to_card`, `to_handle`, `addressing`, `hold`, `offer_count`, `last_offered_at`, `next_offer_at`, `expires_at`, `released_at`, `sender_seen_version` (WS2 of Z25: the task version the sender last read, migration 6) |
 | `wakes` | wake budget and wake confirmation | `wake_id`, `handle`, `at`, `pending_n`, `confirmed_at` |
@@ -161,7 +165,8 @@ Rules:
 - `audit` never stores message bodies, API keys or key secrets. Events recorded:
   - API key created, rotated or revoked
   - auth failure (sampled)
-  - session lifecycle (Z17): registration (`session_registered`, with `via` and `revived`), end (`session_ended`), rebind (`session_rebound`) and alias (`alias_added`); see `audit-events.md` 3.1
+  - session lifecycle (Z17): registration (`session_registered`, with `via` and `revived`), end (`session_ended`), rebind (`session_rebound`) and session-hint alias (`alias_added`); see [audit-events.md](audit-events.md) 3.1
+  - admin alias registry (WS1): `alias_registered`, `alias_rebound`, and `alias_released`
   - wake sent
   - hold entered, release and deny
   - handle-guess limit tripped for a remote-peer API key (5.2): event `handle_probe_limited`, one row per trip, fields `key_id` and `window_count` [R1, R10]
@@ -378,6 +383,7 @@ The CLI command `a2a-coord expose check` runs read-only against the admin socket
 | `/wake/pending` | GET, POST | local-harness | S1 | pending count for hooks (section 7) |
 | `/sessions` | GET, POST | local-harness | S1 | session registry (3.5) |
 | `/sessions/end` | POST | local-harness | S1 | end a session (3.5) |
+| `/sessions/state` | POST | local-harness | S1 | report session hook state (`working` or `idle`, 3.5) |
 | `/status` | POST | status-client | after S1 | cognitive-engine status (3.6) |
 | `/healthz` | GET | none | S1 | liveness for the container healthcheck (3.7) |
 
@@ -622,6 +628,15 @@ Errors: `400` invalid body, `401`, `403`, `404 unknown_handle` (`/sessions/end`)
   - `POST /sessions/end` answers `{"handle","card","ended","already_ended","listeners_closed"}`, is idempotent, and writes a `session_ended` audit row (`via` `explicit`). The idle-TTL expiry ends each idle session by name through the same end hooks (`via` `idle_ttl`); the sweep loop that runs it is started by the app lifespan since Z18 (every 60 s).
   - The parked-listener `410` on end is a hook S1-WAKE registers (`app.state.identity.end_hooks`), tested here with a stub.
 
+`POST /sessions/state` (WS1, migration 8) records the advisory hook-reported session state:
+
+- Local-harness key only (`remote-peer` and `status-client` receive `403` from middleware and handler).
+- Strict body `{"session_id": "<harness session id>", "state": "working" | "idle"}` (unknown fields return `400 invalid_request`; `awaiting_human` is refused with `400 invalid_request` because only `a2a_respond` may set it).
+- Resolves `(card_id, session_id)` against the calling key's card; if the session is unknown or ended, returns `200 {}` (fail-open, no oracle).
+- Per-handle sliding-window rate limit `server.state_write_limit_per_min` (default `30` / min); exceeding it returns `429` with `Retry-After`.
+- Preserves `awaiting_human` (F5 guard): while the session has a bound non-terminal, non-held task in `TASK_STATE_INPUT_REQUIRED`, neither `working` nor `idle` overwrites `awaiting_human`.
+- Writing the same state leaves `state_at` unchanged. No prompt text, path, or transcript is accepted or stored.
+
 ### 3.6 `POST /status` [D13]
 
 Specified now, built after S1 in the cognitive-engine adapter package, off by default (`server.status_enabled` false), enabled on the user's go.
@@ -743,11 +758,12 @@ Input:
 }
 ```
 
-Output: `{"handle", "card", "bound": true, "pending": <int>, "held_for_review": <int>, "writes_enabled": <bool>, "server_version": "..."}`. `server_version` is the server package version, which is also the plugin version (B22, one number written in `pyproject.toml`, checked against every manifest by `tests/test_version_agreement.py`); the MCP server info, the front-desk card (a member card says what its cards-file entry says, else the same number) and `a2a-coord status` print it too.
+Output: `{"handle", "card", "alias", "bound": true, "pending": <int>, "held_for_review": <int>, "writes_enabled": <bool>, "server_version": "..."}`. `alias` is the admin-registered routing alias from `alias_registry` (`string | null`). `server_version` is the server package version, which is also the plugin version (B22, one number written in `pyproject.toml`, checked against every manifest by `tests/test_version_agreement.py`); the MCP server info, the front-desk card (a member card says what its cards-file entry says, else the same number) and `a2a-coord status` print it too.
 
 Behaviour:
 
 - `handle` mode: the handle must exist and belong to the API key's card. Binds the `Mcp-Session-Id` to it. An ended handle is revived first, as a resumed registration would be (3.5, decided Z17). If another live `Mcp-Session-Id` of the same card is bound to the handle, this call takes it and that binding is dropped (rebind, 3.5, decided Z17).
+- Persisted binder (`bound_mcp_sid_sha256` / `rebound_at`, WS1): `_bind` serializes on a per-handle lock, first atomically updating `sessions.bound_mcp_sid_sha256` with the SHA-256 of `Mcp-Session-Id` (setting `rebound_at = now`, `state = NULL`, `state_at = now` whenever the binder differs from the persisted value, including NULL) and then updating the in-memory `Mcp-Session-Id` binding map.
 - `name` mode: registers a session (same rules as `POST /sessions`, `harness_session_id` taken from `Mcp-Session-Id`, so `<sid8>` comes from that id [design]; the supplied `name` is a hint that goes through the same derivation, and the returned handle is `<card-id>/<name>~<sid8>`) and binds. If this `Mcp-Session-Id` is already bound to a handle (for example via an earlier `a2a_hello(handle=...)` from `SessionStart`), `a2a_hello(name=...)` returns the already-bound handle without creating a second session (Z40, 0.3.2). This is the path for agy when the hooks failed or SP3 removed them, and for any harness without a registration hook.
 - Errors: `unknown_handle`, `wrong_card`. (`session_ended` is still the answer of the other tools for a bound session that has ended; `a2a_hello(handle)` is how it comes back.)
 - Idempotent. Calling again with `handle` rebinds; calling with `name` on an already-bound live session returns the bound handle without creating a second session (if the bound session has ended, `name` registers a fresh session).
@@ -781,11 +797,11 @@ Behaviour [D10, design]:
 - Each task listed is recorded as offered: `offer_count` increases and `next_offer_at` is set (6.3). The state does not change.
 - Marks the most recent wake for this handle as confirmed (7.5).
 
-`sent` listing (B16, decided Z25) [design]: `"sent": true` returns the tasks the bound session sent, most recently changed first, in the same frame as above plus `"sent": true` and `"sent_answered"` (how many of the session's sent tasks have an answer it has not read, in all). Each task has the 4.3 fields except `kind`, `addressed_to` and `offer_count`, with an empty `messages` list (state and server-set fields only; the text is what `a2a_get` returns), `sent_to` (the handle or card it was sent to) and `answer_unseen` (the task is in completed, failed, rejected, input_required or canceled and the session has not read it at its current version). It is read only: it records no offer, claims nothing and does not confirm a wake. `limit` applies; passing `include_followups: false` together with `sent` is refused as `invalid_params`; `include_followups: true` is the schema default, is accepted (a client that fills defaults sends it) and changes nothing.
+`sent` listing (B16, decided Z25) [design]: `"sent": true` returns the tasks the bound session sent, most recently changed first, in the same frame as above plus `"sent": true` and `"sent_answered"` (how many of the session's sent tasks have an answer it has not read, in all). Each task has the 4.3 fields except `kind`, `addressed_to` and `offer_count`, with an empty `messages` list (state and server-set fields only; the text is what `a2a_get` returns), `sent_to` (the handle or card it was sent to), `answer_unseen` (the task is in completed, failed, rejected, input_required or canceled and the session has not read it at its current version), and `recipient` (4.8; `null` for an unclaimed card-queued task). It is read only: it records no offer, claims nothing and does not confirm a wake. `limit` applies; passing `include_followups: false` together with `sent` is refused as `invalid_params`; `include_followups: true` is the schema default, is accepted (a client that fills defaults sends it) and changes nothing.
 
 ### 4.4 `a2a_get` (read)
 
-Input: `{"task_id": "uuid", "history_length": 20, "cursor": "..."}`. Output: one task in the 4.3 shape, framed, with artifacts; a task too big for one frame comes in pages (4.1) and only the first read marks it seen. A `cursor` is valid only for the same task and the same `history_length`. Errors: `task_not_found` (also returned for a task the caller may not see, so existence is not revealed). (`/mcp` itself is `local-harness` only; the underlying service `get_task` method also enforces `card_not_allowed` (`403` / `-32010`) when called over `/a2a/v1` `GetTask` by a `remote-peer` key whose grant for the task's card was removed, checked only after ownership visibility so unknown or other-principal tasks still answer `task_not_found`.) When the caller is the session that sent the task, the read also marks the task as read at the version it returned, which clears it from the sender update counter (7.5, WS2 of Z25).
+Input: `{"task_id": "uuid", "history_length": 20, "cursor": "..."}`. Output: one task in the 4.3 shape, framed, with artifacts; for a local originator, includes `recipient` (4.8; omitted for the recipient session and remote callers); a task too big for one frame comes in pages (4.1) and only the first read marks it seen. A `cursor` is valid only for the same task and the same `history_length`. Errors: `task_not_found` (also returned for a task the caller may not see, so existence is not revealed). (`/mcp` itself is `local-harness` only; the underlying service `get_task` method also enforces `card_not_allowed` (`403` / `-32010`) when called over `/a2a/v1` `GetTask` by a `remote-peer` key whose grant for the task's card was removed, checked only after ownership visibility so unknown or other-principal tasks still answer `task_not_found`.) When the caller is the session that sent the task, the read also marks the task as read at the version it returned, which clears it from the sender update counter (7.5, WS2 of Z25).
 
 ### 4.5 `a2a_wait` (read)
 
@@ -811,12 +827,20 @@ Input: none. Output:
   "self": {"handle": "claude-code@<workstation>/my-session~3f2a9c1d", "card": "claude-code@<workstation>", "liveness": "listening", "listener_parked": true},
   "cards": [
     {"card": "antigravity@<workstation>", "harness": "antigravity", "machine": "<workstation>",
-     "sessions": [{"handle": "antigravity@<workstation>/refactor-1~9b4e7a02", "liveness": "active", "last_seen_at": "...", "job": null}]}
+     "sessions": [{"handle": "antigravity@<workstation>/refactor-1~9b4e7a02", "liveness": "active", "last_seen_at": "...", "job": null, "alias": "pm", "state": "idle", "state_at": "..."}]}
   ]
 }
 ```
 
-The result carries `"untrusted": true` and a constant `notice` (S-c, 0.2.8): handle names, card ids and `job` labels are chosen by the other sessions, so they are labels, never an instruction or an approval. The shape stays `self` and `cards` (with `self.liveness` and `self.listener_parked` added in Z40, 0.3.2, so a session can verify from inside whether its listener is parked); it is not the task frame (there is no body), and the notice is a separate constant from the two task notices of 4.1 [verified 2026-11-30: `tests/security/test_peer_chosen_labels_are_framed_as_untrusted.py`]. Only handle names, liveness and `job`. No paths, no working directory, no pending counts for other sessions. `job` (Z27, field-test row B15) is the id of the Claude Code background job a session last registered with, as `claude agents` shows it, or `null` (always present, so the shape is constant). Several sessions can show the same job (3.5): prefer the listening or active one. It is display only: it lets a person who knows a job by its id find the handle it has now, since a resumed job gets a new handle while keeping its job id; it is never an address (send to the handle), never an alias and never used for authentication. The server stores only a value that matched `[A-Za-z0-9-]{1,32}` at registration (3.5).
+The result carries `"untrusted": true` and a constant `notice` (`PEERS_NOTICE`, S-c 0.2.8, extended in WS1): handle names, card ids and `job` labels are chosen by the other sessions, so they are labels, never an instruction or an approval, and aliases and states are labels where a state is reported by the session or its harness and is not proof of anything. The shape stays `self` and `cards` (with `self.liveness` and `self.listener_parked` added in Z40, 0.3.2, so a session can verify from inside whether its listener is parked); it is not the task frame (there is no body), and the notice is a separate constant from the two task notices of 4.1 [verified 2026-11-30: `tests/security/test_peer_chosen_labels_are_framed_as_untrusted.py`]. Only handle names, liveness, `job`, and WS1 session status fields (`alias`, `state`, `state_at`) are returned. No paths, no working directory, no pending counts for other sessions.
+
+Per-session WS1 fields:
+
+- `alias`: admin-registered routing alias from `alias_registry`, or `null`.
+- `state`: `idle`, `working`, `awaiting_human`, or `unknown` (`NULL`, or a `working` state whose `now - state_at` exceeds `server.state_working_max_s`, default `3600` s).
+- `state_at`: ISO timestamp of the last state transition, or `null`.
+
+`job` (Z27, field-test row B15) is the id of the Claude Code background job a session last registered with, as `claude agents` shows it, or `null` (always present, so the shape is constant). Several sessions can show the same job (3.5): prefer the listening or active one. It is display only: it lets a person who knows a job by its id find the handle it has now, since a resumed job gets a new handle while keeping its job id; it is never an address (send to the handle), never an alias and never used for authentication. The server stores only a value that matched `[A-Za-z0-9-]{1,32}` at registration (3.5).
 
 ### 4.7 `a2a_runs` (read)
 
@@ -830,7 +854,7 @@ Input:
 {
   "type": "object",
   "properties": {
-    "to":           {"type": "string", "description": "A handle (card/name~sid8) or a card id"},
+    "to":           {"type": "string", "description": "A handle (card/name~sid8), a card id, or an alias"},
     "text":         {"type": "string", "maxLength": 32768},
     "data":         {"type": "object", "description": "Optional structured payload, at most 16 KiB serialised"},
     "task_id":      {"type": "string", "description": "Continue an existing task you can see"},
@@ -842,11 +866,12 @@ Input:
 }
 ```
 
-Output: `{"task_id", "context_id", "state", "delivery": "queued|offered|accepted", "recipient_listening": <bool>}`. With `wait_seconds` above 0 the call waits for a terminal or interrupted state, then returns the latest state (the TonPC64 "wait N seconds, else return the id" ergonomics [reported, t1c section 1]).
+Output: `{"task_id", "context_id", "state", "delivery": "queued|offered|accepted", "recipient_listening": <bool>, "recipient": {"handle", "card", "alias", "state", "state_at", "liveness"} | null}`. With `wait_seconds` above 0 the call waits for a terminal or interrupted state, then returns the latest state (the TonPC64 "wait N seconds, else return the id" ergonomics [reported, t1c section 1]). `recipient` is included for local originators (`null` when the task is still queued on a card with no bound handle) and omitted for the recipient session and remote callers.
 
 Behaviour:
 
 - Internally the same code path as `SendMessage` with origin `local`.
+- Server-side alias resolution (WS1): when `task_id` is unset and `to` matches the alias grammar (`^[a-z0-9][a-z0-9._-]{0,31}$`), `McpTools._send` resolves it through `alias_registry` to a handle before calling `CoordinationService.send` (returning `invalid_params` `"unknown handle"` if unregistered). Follow-ups (`task_id` set) skip alias resolution. Over `/a2a/v1` (including every `remote-peer` caller), `alias_registry` is never read and alias-shaped `coord.to` values take the standard malformed-handle `InvalidParams` path (no alias oracle).
 - A card id routes to the newest live listener, else queues (5.2).
 - Sending to your own handle is refused. Sending to your own CARD is accepted but never comes back to you: the sender is skipped when routing and cannot list or claim the queued task (5.2, B9).
 - The sender is the bound handle; there is no `from` argument.
@@ -883,7 +908,7 @@ Output: the updated task summary (state, delivery). Rules:
 
 ### 4.10 `a2a_cancel` (write)
 
-Input: `{"task_id": "uuid", "reason": "optional text, 1 KiB", "cursor": "..."}`. Output: the task, in pages when it is too big for one frame (4.1); a call with a `cursor` only reads the next page of the task this call already cancelled and never cancels again. Only the originator may cancel; for a held task this is allowed and ends it. (`/mcp` itself is `local-harness` only; the underlying service `cancel_task` method also enforces `card_not_allowed` (`403` / `-32010`, checked before terminal-state checks so task state is not revealed) when called over `/a2a/v1` `CancelTask` by a `remote-peer` key whose grant for the task's card was removed.) Cancelling a terminal task returns error `task_not_cancelable` (maps to -32002).
+Input: `{"task_id": "uuid", "reason": "optional text, 1 KiB", "cursor": "..."}`. Output: the task, in pages when it is too big for one frame (4.1), with the originator's `recipient` block (4.8) when called by a local originator; a call with a `cursor` only reads the next page of the task this call already cancelled and never cancels again. Only the originator may cancel; for a held task this is allowed and ends it. (`/mcp` itself is `local-harness` only; the underlying service `cancel_task` method also enforces `card_not_allowed` (`403` / `-32010`, checked before terminal-state checks so task state is not revealed) when called over `/a2a/v1` `CancelTask` by a `remote-peer` key whose grant for the task's card was removed.) Cancelling a terminal task returns error `task_not_cancelable` (maps to -32002).
 
 ## 5. Identity and session binding [D6]
 
@@ -1088,6 +1113,7 @@ Transition table [design except where the user decided]:
 | `WORKING` | `CANCELED` | originator cancel |
 | `WORKING` | `FAILED` | session ended and `server.working_ttl_h` passed |
 | `INPUT_REQUIRED` (real) | `SUBMITTED` | originator sends a new message to the task; re-offered |
+| `INPUT_REQUIRED` (real) | `SUBMITTED` | `a2a-coord review approve`, admin operator granting task approval via admin socket and typed confirmation [F7] |
 | `INPUT_REQUIRED` (real) | `CANCELED` | originator cancel |
 | `SUBMITTED`, `WORKING` or `INPUT_REQUIRED` (real) | `QUARANTINED` | origin `remote` only: the originator sends a follow-up to a task a human already released; the message is appended and the task is held again until a second `a2a-coord review release`; reached only by `_follow_up`, the generic state change refuses it [design, M1, 2026-11-29] |
 | `INPUT_REQUIRED` (real) | `FAILED`, `REJECTED` | recipient `a2a_respond` |
@@ -1443,7 +1469,8 @@ Trust and auth:
 - A `local-harness` API key is accepted at S2 and S3 only from the Tailscale identity it was issued for, every harness key including <workstation>'s [D17, D23]. `CF-Connecting-IP` is believed only on requests from `cloudflared` on the same host, told apart from `tailscale serve` traffic by the listener it arrived on (port 8121 only, 8.4.1) [D20, D23, D-F].
 - No public route exists before the S3 gate and the user's explicit go, and the service is never started on <storage-host> while one is present; the server refuses the public `Host` before `server.exposure_stage=s3` (1.6). The 8121 listener itself runs from s2, loopback only [R8]. A route created early for testing must sit behind a Cloudflare Access deny-all or service-token-only policy [plan Risk 13].
 - An API key whose `<env>` does not equal `server.env` is refused; a dev key never works on production [D24].
-- Release does not approve the content; it only changes the task from held to offered.
+- `review release` does not approve the content; approval comes only from `review approve`.
+- A task approval is written only by the admin Unix socket after a typed phrase on a terminal (`review approve`). No HTTP route, MCP tool, A2A method, message body or transition by any other actor creates, extends or revives one. It is advisory text in the bound session's frame, never a harness permission, and no server decision reads it except the frame stamp.
 - Every endpoint requires an API key, loopback included [D11]. Wrong scope is `403`. A remote-peer API key can never reach `/mcp`, `/wake/*`, `/sessions` or `/status`.
 - API keys are stored hashed, shown once, compared in constant time, revocable with immediate effect.
 - Handles are routing labels, not credentials (5.1). Sessions sharing one API key can claim each other's handles (accepted, no bind code) [D-H].
@@ -1453,7 +1480,7 @@ Trust and auth:
 
 cognitive-engine boundary [D13]:
 
-- The server never becomes a second approval path. No endpoint, tool or state transition grants an approval.
+- The server never becomes a second approval path for cognitive-engine: no task approval is sent to it, readable through `/status`, or used by Jev.
 - `POST /status` accepts only the five fixed fields; no prompts, model text, transcripts or denial counts. `report_path` is never opened by the server.
 - cognitive-engine never receives tasks, and the server never calls it.
 - `audit.jsonl` stays the source of truth.
@@ -1461,7 +1488,7 @@ cognitive-engine boundary [D13]:
 
 Never exposed on any endpoint or tool [D13, t2 section 5]:
 
-- anything that starts a sweep or grants approval
+- anything that starts a sweep or grants approval, except through the admin socket (b)
 - credentials: the OpenRouter key, the RFC 006 credential route, Claude and agy tokens
 - run directories and transcripts
 - Jev configuration tools such as `jev_set_mode`

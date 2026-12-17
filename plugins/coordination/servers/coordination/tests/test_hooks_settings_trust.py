@@ -337,6 +337,8 @@ HOOKS = [
     ("bin/a2a-register", ["start"], "SessionStart"),
     ("bin/a2a-register", ["end"], "SessionEnd"),
     ("bin/a2a-pending", [], "UserPromptSubmit"),
+    ("bin/a2a-state", ["working"], "UserPromptSubmit"),
+    ("bin/a2a-state", ["idle"], "Stop"),
     ("bin/a2a-listen", [], "Stop"),
 ]
 
@@ -375,7 +377,7 @@ def test_the_agy_listener_never_sends_the_key_to_a_non_loopback_http_host(tmp_pa
 
 
 @pytest.mark.parametrize("url", ["https://example.com:8120", "http://localhost:8120", "http://[::1]:8120", "http://127.0.0.1:8120"])
-@pytest.mark.parametrize(("name", "args", "event"), HOOKS[:3])
+@pytest.mark.parametrize(("name", "args", "event"), HOOKS[:-1])
 def test_the_claude_hooks_still_reach_curl_for_https_and_loopback_urls(stub, hook_env, tmp_path, name, args, event, url):
     """The controls: the same fake curl is reached when the URL is allowed, so a missing call above can
     only be the refusal."""

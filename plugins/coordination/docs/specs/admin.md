@@ -13,6 +13,7 @@ Server side, `coordination/admin/`:
 - `ops.py`: the command table; every failure becomes a short `AdminError`.
 - `keyadmin.py`, `keystore.py`: `key create|list|rotate|revoke`; the two table operations `ApiKeyStore` lacks (list, rotate).
 - `review.py`: `review list|show|release|deny`.
+- `alias.py`: `alias set|list|rebind|release` (`AliasAdmin`, WS1).
 - `status.py`: `status` and `card check`.
 - `hooks.py`: what a key revocation closes besides the database write.
 - `wiring.py`: `build_admin`, called by `build_server_app`.
@@ -47,9 +48,16 @@ No table and no migration changed. Migration numbers m0003 to m0005 are unused b
 | `key rotate KEY_ID [--grace G] [--expires D]` | yes | issue a replacement, print its secret once; the old key ends after the grace |
 | `key revoke KEY_ID` | no | revoke now and close the key's live connections |
 | `review [list] [--json]` | no | held tasks: id, peer, card, held since (the current hold), size, a `RE-HELD: N new` note; no body |
-| `review show TASK_ID [--all]` | yes | the held body inside the untrusted frame; `--all` adds the messages released earlier, marked |
+| `review show TASK_ID [--all] [--page N]` | yes | the held or approvable body inside the untrusted frame; `--all` adds the messages released earlier, marked; returns a view-bound nonce on the final page of an approvable task |
 | `review release TASK_ID` | yes, plus the typed phrase | `QUARANTINED` to `SUBMITTED` |
 | `review deny TASK_ID` | yes, plus the typed phrase | `QUARANTINED` to `REJECTED`, reason `denied_by_human` |
+| `review approve TASK_ID --scope S [--to TARGET]` | yes, plus typed phrase `approve <last6> <scope> <nonce>` | grant task approval (`INPUT_REQUIRED` to `SUBMITTED`), view-bound nonce, `phrase_locked` attempt limit |
+| `review revoke TASK_ID` | yes, plus typed phrase `revoke <last6>` | revoke an active task approval (never locked) |
+| `review approvals [--json]` | no | list active task approvals (no body) |
+| `alias set ALIAS --handle HANDLE` | yes | bind an admin alias to a live handle (`alias.set`, WS1) |
+| `alias list [--json]` | no | list aliases with card, handle, holder liveness and state, and bound time (`alias.list`, WS1) |
+| `alias rebind ALIAS --handle HANDLE` | yes | move an alias to another handle of the same card when holder is ended or stale (`alias.rebind`, WS1) |
+| `alias release ALIAS` | yes, plus the typed phrase | delete an alias binding after typing `release <alias>` (`alias.release`, WS1) |
 | `status [--json]` | no | section 7 |
 | `card check [--json]` | no | section 8 |
 | `db init-dump-role` | no | host command, unchanged |
@@ -98,6 +106,28 @@ Key generation, hashing and verification are S1-AUTH's (`auth.keys`); this strea
 - A task the sweep has rejected, or one that is not held, answers `invalid_transition`; the CLI says "no held task" first because `review.show` only finds held tasks.
 - `review show` and `list` look at the oldest 200 held tasks; the quota is 20 held per peer (spec 3.3.2).
 
+## 5.1 Aliases (`alias set|list|rebind|release`, WS1)
+
+`AliasAdmin` (`coordination/admin/alias.py`) exposes `alias.set`, `alias.list`, `alias.rebind`, and `alias.release` on the admin socket over the shared `AliasRegistry` (wired with `ListenerView` in `build_server_app` so `rebind` observes live parked listeners):
+
+- `alias set <alias> --handle <handle>` (terminal required): validates strings and delegates to `AliasRegistry.set_alias(..., actor=actor)`.
+- `alias list [--json]` (no terminal required): returns `{"aliases": [...]}` with `ALIAS`, `CARD`, `HANDLE`, `LIVENESS`, `STATE`, `STATE AT`, and `BOUND` columns in plain-text output (or `"no aliases"` if empty), and ISO-8601 timestamps.
+- `alias rebind <alias> --handle <handle>` (terminal required): moves an existing alias to a new live handle of the same card; refused with `holder_live` unless the current holder is ended or stale (`not listening` and `now - last_seen_at > server.alias_stale_after_s`). Returns `previous_handle` alongside the new binding.
+- `alias release <alias>` (terminal required, typed phrase `release <alias>` read from `/dev/tty` and re-checked server-side via `alias_release_phrase`): deletes the binding even if the current holder is live (`AdminError("refused", ...)` if the phrase does not match).
+- All peer- and session-chosen strings returned by `AliasAdmin` and rendered by `cli/render.py` (`alias_list`, `alias_written`) pass through `sanitize_preview` / `clean`.
+- Error codes:
+  - `invalid_request` (missing or non-string argument)
+  - `refused` (mismatched or missing typed release phrase)
+  - `invalid_alias`
+  - `exists`
+  - `unknown_handle`
+  - `ended_handle`
+  - `wrong_card`
+  - `has_alias`
+  - `quota`
+  - `holder_live`
+  - `not_found`
+
 ## 6. Revoke hooks (the WAKE hand-over)
 
 `admin/hooks.py` is a registry: `server.hooks.register(name, fn)` where `fn(key_id)` returns the number of things it closed. `build_admin` registers `mcp` (S1-MCP's `McpSessions.drop_key`), so revoking a key drops its `Mcp-Session-Id` entries at once (verified, with a second key's session left alone).
@@ -133,7 +163,7 @@ Output: `problems` (each makes the exit code 1) and `notes` (a card in the table
 
 ## 9. Terminal rules (spec 8.3, D10, D11, D19)
 
-`key create`, `key rotate`, `review show`, `review release` and `review deny` refuse unless both standard input and standard output are a terminal (over `docker compose exec` that means `-it`) and no agent-session marker is set. The check runs before the socket is opened, so a refused command never reaches the server. The typed confirmation is read from `/dev/tty`, not stdin; with no controlling terminal the command refuses and does nothing.
+`key create`, `key rotate`, `review show`, `review release`, `review deny`, `alias set`, `alias rebind` and `alias release` refuse unless both standard input and standard output are a terminal (over `docker compose exec` that means `-it`) and no agent-session marker is set. The check runs before the socket is opened, so a refused command never reaches the server. The typed confirmation (`review release`, `review deny`, `alias release`) is read from `/dev/tty`, not stdin; with no controlling terminal the command refuses and does nothing.
 
 - Marker: any environment variable whose name starts with `CLAUDE`, `ANTIGRAVITY` or `AGY_`, or is exactly `CI`, whatever its value (`CLAUDE_CODE_SESSION_ATTENDED=0` counts). The message names the variable, never a value. The Antigravity names are a guess that errs towards refusing **[unverified]**.
 - `docker compose exec` does not pass the host environment into the container unless asked (`-e VAR`), so the marker check sees the container's environment. It is friction, not proof, as spec 8.3 says; the invariants of server-api section 9 do not rely on it.

@@ -45,7 +45,7 @@ versioned store uses the first two the same way.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -65,7 +65,7 @@ from a2a.utils.task import decode_list_tasks_cursor, encode_list_tasks_cursor
 from coordination.audit.events import AuditRow
 from coordination.audit.sql import insert_audit
 from coordination.clock import Clock, SystemClock
-from coordination.store.tables import sessions, task_index
+from coordination.store.tables import sessions, task_approvals, task_index
 
 #: The one `owner` value of every task row. Visibility is in `task_index`, not in `owner`.
 OWNER = "coord"
@@ -464,6 +464,8 @@ class CoordTaskStore:
         audit: AuditBuilder | None = None,
         held_cap: HeldCap | None = None,
         stamp: bool = True,
+        tx_pre: Callable[[AsyncSession, pb.Task], Awaitable[None]] | None = None,
+        tx_post: Callable[[AsyncSession, pb.Task, pb.Task], Awaitable[Sequence[AuditRow]]] | None = None,
     ) -> TransitionResult:
         """Move a task on, by compare-and-swap. The only way a stored task changes.
 
@@ -517,7 +519,15 @@ class CoordTaskStore:
                 self._check_index_columns(index_values)
             try:
                 version = await self._write_transition(
-                    task, stored.version, index_values, index_expect, rows, held_cap
+                    task,
+                    stored.version,
+                    index_values,
+                    index_expect,
+                    rows,
+                    held_cap,
+                    before=before,
+                    tx_pre=tx_pre,
+                    tx_post=tx_post,
                 )
             except ConcurrentTaskModificationError:
                 lost += 1
@@ -539,12 +549,18 @@ class CoordTaskStore:
         index_expect: Mapping[str, Any] | None,
         audit_rows: Sequence[AuditRow],
         held_cap: HeldCap | None = None,
+        *,
+        before: pb.Task | None = None,
+        tx_pre: Callable[[AsyncSession, pb.Task], Awaitable[None]] | None = None,
+        tx_post: Callable[[AsyncSession, pb.Task, pb.Task], Awaitable[Sequence[AuditRow]]] | None = None,
     ) -> TaskVersion:
         """The one transaction of a transition. Raises `ConcurrentTaskModificationError` when the
         version moved since it was read, `IndexConflict` when `index_expect` is not met,
         `HeldCapReached` when `held_cap` is."""
         async with self._maker.begin() as session:
             await self._enforce_held_cap(session, held_cap)
+            if tx_pre is not None and before is not None:
+                await tx_pre(session, before)
             # The version row is locked before the task row, as in the SDK's own save, so two
             # writers of one task cannot deadlock.
             if prev_version.is_missing:
@@ -567,7 +583,8 @@ class CoordTaskStore:
             if index_update:
                 if not await self._apply_index(session, task.id, index_update, index_expect):
                     raise IndexConflict(task.id)
-            for row in audit_rows:
+            extra = await tx_post(session, before, task) if (tx_post is not None and before is not None) else ()
+            for row in (*audit_rows, *extra):
                 await insert_audit(session, row)
         return TaskVersion(new_version)
 
@@ -1024,6 +1041,7 @@ class CoordTaskStore:
         async with self._maker.begin() as session:
             for model in (PushNotificationConfigModel, TaskEventModel, TaskVersionModel):
                 await session.execute(sa.delete(model).where(model.task_id.in_(ids)))
+            await session.execute(sa.delete(task_approvals).where(task_approvals.c.task_id.in_(ids)))
             await session.execute(sa.delete(task_index).where(task_index.c.task_id.in_(ids)))
             result = await session.execute(sa.delete(self._tm).where(self._tm.id.in_(ids)))
         return result.rowcount

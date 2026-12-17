@@ -10,7 +10,7 @@
       "name": "jev",
       "displayName": "TypeSafe Jev Decision Engine",
       "description": "System 1 pre-flight routing, free-tier offloading, thinking effort governance, and quality gates.",
-      "version": "2.3.21",
+      "version": "2.3.22",
       "path": "plugins/jev",
       "skills": [
         "plugins/jev/skills/jev",
@@ -34,7 +34,7 @@
       "name": "chrome-devtools",
       "displayName": "Chrome DevTools Browser Automation",
       "description": "DevTools MCP browser automation, Lighthouse audits, and a11y/performance debugging.",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "path": "plugins/chrome-devtools",
       "skills": [
         "plugins/chrome-devtools/skills/chrome-devtools"
@@ -89,7 +89,7 @@
       "name": "coordination",
       "displayName": "A2A Coordination",
       "description": "A2A coordination for side-by-side Claude Code and Antigravity sessions: session registration, idle wake and pending counts.",
-      "version": "0.3.3",
+      "version": "0.3.6",
       "path": "plugins/coordination"
     },
     {

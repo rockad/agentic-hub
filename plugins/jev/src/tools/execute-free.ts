@@ -17,7 +17,7 @@ export const agentFreeInputSchema = strictObject({
   model: z
     .string()
     .optional()
-    .describe('Free model to use (defaults to "openrouter/free" [200k ctx, official router], also supports "google/gemma-4-31b-it:free", "cohere/north-mini-code:free", "nvidia/nemotron-3.5-lightning:free")'),
+    .describe('Free model to use (defaults to "openrouter/free" [200k ctx, official OpenRouter free auto-router])'),
   timeoutMs: z.number().optional().describe('Optional execution timeout in milliseconds (defaults to 120000ms)')
 });
 

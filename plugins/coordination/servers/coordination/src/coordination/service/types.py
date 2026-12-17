@@ -6,8 +6,10 @@ import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Any
 
 from a2a.types import a2a_pb2 as pb
+
 from coordination.config import Config
 from coordination.store.task_store import Viewer
 
@@ -159,6 +161,8 @@ class SentItem:
     sent_to: str | None
     #: The task is in an answered state the sender has not read yet (`a2a_get` or `a2a_wait` clears it).
     answer_unseen: bool
+    #: Precomputed `(include_recipient, recipient_dict_or_none)` when fetched in batch by `sent_tasks`.
+    recipient: tuple[bool, dict[str, Any] | None] | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -196,17 +200,26 @@ class WakeSnapshot:
 
 
 @dataclass(frozen=True)
+class ApproveGate:
+    history_len: int
+    total_pages: int
+    bound_mcp_sid_sha256: str
+    revived_at: datetime | None
+
+
+@dataclass(frozen=True)
 class SweepResult:
     sessions_ended: int = 0
     submitted_expired: int = 0
     quarantine_expired: int = 0
     working_failed: int = 0
     requeued: int = 0
+    approvals_ended: int = 0
 
     @property
     def total(self) -> int:
         return (
-            self.sessions_ended + self.submitted_expired + self.quarantine_expired + self.working_failed + self.requeued
+            self.sessions_ended + self.submitted_expired + self.quarantine_expired + self.working_failed + self.requeued + self.approvals_ended
         )
 
 

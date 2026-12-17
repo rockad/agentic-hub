@@ -1,6 +1,6 @@
 {
   "name": "coordination",
-  "version": "0.3.3",
+  "version": "0.3.6",
   "description": "A2A 1.0.1 coordination server for side-by-side Claude Code and Antigravity sessions",
   "author": {
     "name": "Aleksandr Korolev"
@@ -11,6 +11,10 @@
     "mcp",
     "claude-code",
     "antigravity"
+  ],
+  "skills": [
+    "./skills/a2a-wake",
+    "./skills/to"
   ],
   "hooks": "./claude/hooks.json",
   "mcpServers": "./claude/mcp.json"

@@ -6,7 +6,8 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Protocol, runtime_checkable
 
 from a2a.types import a2a_pb2 as pb
-from coordination.service.types import Caller, InboxResult, ReleaseGate, SentCounter, SentResult, SweepResult, WakeSnapshot
+from coordination.approval.store import ApprovalRow
+from coordination.service.types import ApproveGate, Caller, InboxResult, ReleaseGate, SentCounter, SentResult, SweepResult, WakeSnapshot
 
 
 @runtime_checkable
@@ -62,6 +63,24 @@ class TaskService(Protocol):
     async def held_count(self, card_id: str) -> int: ...
 
     async def release_hold(self, task_id: str, *, actor: str, gate: ReleaseGate) -> pb.Task: ...
+
+    async def approve(
+        self, task_id: str, *, scope: str, to_handle: str | None = None, actor: str, gate: ApproveGate
+    ) -> tuple[pb.Task, ApprovalRow]: ...
+
+    async def revoke_approval(self, task_id: str, *, actor: str) -> ApprovalRow: ...
+
+    async def list_approvals(self) -> list[dict[str, Any]]: ...
+
+    async def approval_stamp(
+        self,
+        task: pb.Task,
+        index: Any | None = None,
+        *,
+        viewer_handle: str,
+        is_bound_session: bool,
+        record_followup_audit: bool = False,
+    ) -> tuple[dict[str, Any] | None, int | None]: ...
 
     async def record_review_page(self, task_id: str, *, history_len: int, page: int, total_pages: int) -> None: ...
 

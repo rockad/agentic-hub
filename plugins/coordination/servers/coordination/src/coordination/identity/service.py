@@ -90,6 +90,10 @@ class IdentityService:
         self._pending = pending
         self.end_hooks = end_hooks if end_hooks is not None else SessionEndHooks()
 
+    @property
+    def clock(self) -> Clock:
+        return self._clock
+
     # -- registering ---------------------------------------------------------------------
 
     async def register(

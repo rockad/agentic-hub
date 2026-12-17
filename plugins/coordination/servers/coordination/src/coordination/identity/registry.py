@@ -15,18 +15,29 @@ Rules held here:
 
 from __future__ import annotations
 
+import asyncio
+import weakref
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 import sqlalchemy as sa
+from a2a.server.models import TaskModel
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from coordination.clock import Clock
 from coordination.identity.errors import HandleCollision
 from coordination.identity.liveness import liveness_state
+from coordination.identity.state import AWAITING_HUMAN, HOOK_STATES
 from coordination.service.directory import Session
-from coordination.store.tables import cards, session_aliases, session_conversations, sessions
+from coordination.store.tables import (
+    alias_registry,
+    cards,
+    session_aliases,
+    session_conversations,
+    sessions,
+    task_index,
+)
 
 #: A session's `last_seen_at` is written at most this often per handle by `touch` [design], so a
 #: chatty client does not turn every tool call into a database write. Far below the 15 minute
@@ -53,6 +64,9 @@ class PeerSession:
     last_seen_at: datetime
     #: Z27 (B15): the background job id the hook sent, display only; None when there is none.
     job_id: str | None = None
+    state: str | None = None
+    state_at: datetime | None = None
+    alias: str | None = None
 
     def liveness(self, now: datetime, listening: bool) -> str:
         """`listening`, `active` or `registered` (spec 5.5); ended sessions are not listed."""
@@ -89,6 +103,11 @@ class SessionRegistry:
         self._engine = engine
         self._clock = clock
         self._touched: dict[str, datetime] = {}
+        self._bind_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+
+    @property
+    def engine(self) -> AsyncEngine:
+        return self._engine
 
     # -- reads ---------------------------------------------------------------------------
 
@@ -113,13 +132,25 @@ class SessionRegistry:
     async def live_sessions(self) -> list[PeerSession]:
         """Every session that has not ended, newest first (spec 4.6: handle names and liveness)."""
         stmt = (
-            sa.select(sessions.c.handle, sessions.c.card_id, sessions.c.last_seen_at, sessions.c.job_id)
+            sa.select(
+                sessions.c.handle,
+                sessions.c.card_id,
+                sessions.c.last_seen_at,
+                sessions.c.job_id,
+                sessions.c.state,
+                sessions.c.state_at,
+                alias_registry.c.alias,
+            )
+            .select_from(sessions.outerjoin(alias_registry, sessions.c.handle == alias_registry.c.handle))
             .where(sessions.c.ended_at.is_(None))
             .order_by(sessions.c.last_seen_at.desc(), sessions.c.handle)
         )
         async with self._engine.connect() as conn:
             rows = (await conn.execute(stmt)).all()
-        return [PeerSession(r.handle, r.card_id, r.last_seen_at, r.job_id) for r in rows]
+        return [
+            PeerSession(r.handle, r.card_id, r.last_seen_at, r.job_id, r.state, r.state_at, r.alias)
+            for r in rows
+        ]
 
     async def list_sessions(
         self,
@@ -329,11 +360,73 @@ class SessionRegistry:
         stmt = (
             sa.update(sessions)
             .where(sessions.c.handle == handle, sessions.c.ended_at.is_not(None))
-            .values(ended_at=None, last_seen_at=now)
+            .values(ended_at=None, last_seen_at=now, state=None, state_at=now, revived_at=now)
         )
         async with self._engine.begin() as conn:
             result = await conn.execute(stmt)
-        self._touched[handle] = now
+        if result.rowcount:
+            self._touched[handle] = now
+        return bool(result.rowcount)
+
+    def bind_lock(self, handle: str) -> asyncio.Lock:
+        """Per-handle lock serializing `bind_mcp_session` and in-memory handle binding."""
+        lock = self._bind_locks.get(handle)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._bind_locks[handle] = lock
+        return lock
+
+    async def bind_mcp_session(self, handle: str, sid_sha256: str) -> bool:
+        """Atomically persist the `Mcp-Session-Id` SHA-256 binder; return True if it changed."""
+        now = self._clock.now()
+        prev = (
+            sa.select(sessions.c.handle, sessions.c.bound_mcp_sid_sha256.label("old_sid"))
+            .where(sessions.c.handle == handle)
+            .with_for_update()
+            .cte("prev")
+        )
+        diff = prev.c.old_sid.is_distinct_from(sid_sha256)
+        stmt = (
+            sa.update(sessions)
+            .where(sessions.c.handle == handle, sessions.c.handle == prev.c.handle)
+            .values(
+                bound_mcp_sid_sha256=sid_sha256,
+                rebound_at=sa.case((diff, now), else_=sessions.c.rebound_at),
+                state=sa.case((diff, None), else_=sessions.c.state),
+                state_at=sa.case((diff, now), else_=sessions.c.state_at),
+            )
+            .returning(diff)
+        )
+        async with self._engine.begin() as conn:
+            changed = (await conn.execute(stmt)).scalar_one_or_none()
+        return bool(changed)
+
+    async def set_reported_state(self, handle: str, new_state: str) -> bool:
+        """Apply a hook-reported state (`working` or `idle`) with the F5 `awaiting_human` guard."""
+        if new_state not in HOOK_STATES:
+            raise ValueError(f"unsupported hook state {new_state!r}")
+        now = self._clock.now()
+        has_input_required = sa.exists(
+            sa.select(sa.literal(1))
+            .select_from(task_index.join(TaskModel.__table__, TaskModel.id == task_index.c.task_id))
+            .where(
+                task_index.c.to_handle == handle,
+                task_index.c.hold.is_(None),
+                TaskModel.status["state"].as_string() == "TASK_STATE_INPUT_REQUIRED",
+            )
+        )
+        stmt = (
+            sa.update(sessions)
+            .where(
+                sessions.c.handle == handle,
+                sessions.c.ended_at.is_(None),
+                sessions.c.state.is_distinct_from(new_state),
+                sa.or_(sessions.c.state.is_distinct_from(AWAITING_HUMAN), sa.not_(has_input_required)),
+            )
+            .values(state=new_state, state_at=now)
+        )
+        async with self._engine.begin() as conn:
+            result = await conn.execute(stmt)
         return bool(result.rowcount)
 
     async def add_alias(self, card_id: str, handle: str, alias: str) -> bool:
@@ -394,4 +487,7 @@ def _session(row: sa.Row) -> Session:
         last_seen_at=row.last_seen_at,
         ended_at=row.ended_at,
         wake_opted_in=row.wake_opted_in,
+        revived_at=getattr(row, "revived_at", None),
+        rebound_at=getattr(row, "rebound_at", None),
+        bound_mcp_sid_sha256=getattr(row, "bound_mcp_sid_sha256", None),
     )

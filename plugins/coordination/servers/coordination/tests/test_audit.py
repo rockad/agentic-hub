@@ -59,9 +59,10 @@ def test_in_memory_store_satisfies_the_protocol(store):
 def test_every_event_type_in_the_plan_exists():
     assert {e.value for e in AuditEvent} == {
         "key_created", "key_rotated", "key_revoked", "auth_failure_sampled", "session_registered",
-        "session_ended", "session_rebound", "alias_added",
-        "wake_sent", "hold_entered", "hold_released", "hold_denied", "state_transition",
-        "budget_exhausted", "handle_probe_limited",
+        "session_ended", "session_rebound", "alias_added", "alias_registered", "alias_rebound",
+        "alias_released", "approval_granted", "approval_ended", "approval_followup", "wake_sent",
+        "hold_entered", "hold_released", "hold_denied", "state_transition", "budget_exhausted",
+        "handle_probe_limited",
     }  # fmt: skip
     # the one name the spec fixes, with its two fields (spec 1.3)
     assert AuditEvent.HANDLE_PROBE_LIMITED == "handle_probe_limited"
@@ -81,6 +82,16 @@ def test_each_writer_method_writes_one_valid_row(log, store):
             actor="k1", handle="claude-code@box/x~3f2a9c1d", from_binding="3f2a9c1d", to_binding="9b4e7a02"
         )
         await log.alias_added(actor="k1", handle="claude-code@box/x~3f2a9c1d", alias="x2")
+        await log.alias_registered(
+            actor="admin:uid1000", alias="reviewer", card_id="claude-code@box", handle="claude-code@box/x~3f2a9c1d"
+        )
+        await log.alias_rebound(
+            actor="admin:uid1000",
+            alias="reviewer",
+            from_handle="claude-code@box/x~3f2a9c1d",
+            to_handle="claude-code@box/y~9b4e7a02",
+        )
+        await log.alias_released(actor="admin:uid1000", alias="reviewer", handle="claude-code@box/y~9b4e7a02")
         await log.wake_sent(actor=SYSTEM_ACTOR, handle="claude-code@box/x~3f2a9c1d", pending_n=2)
         await log.budget_exhausted(actor=SYSTEM_ACTOR, handle="claude-code@box/x~3f2a9c1d", budget_per_h=20)
         await log.hold_entered(actor="k9", task_id="t1", origin="remote")
@@ -95,7 +106,8 @@ def test_each_writer_method_writes_one_valid_row(log, store):
     assert [r.event for r in store.rows] == [
         AuditEvent.KEY_CREATED, AuditEvent.KEY_ROTATED, AuditEvent.KEY_REVOKED,
         AuditEvent.SESSION_REGISTERED, AuditEvent.SESSION_ENDED, AuditEvent.SESSION_REBOUND,
-        AuditEvent.ALIAS_ADDED, AuditEvent.WAKE_SENT, AuditEvent.BUDGET_EXHAUSTED,
+        AuditEvent.ALIAS_ADDED, AuditEvent.ALIAS_REGISTERED, AuditEvent.ALIAS_REBOUND,
+        AuditEvent.ALIAS_RELEASED, AuditEvent.WAKE_SENT, AuditEvent.BUDGET_EXHAUSTED,
         AuditEvent.HOLD_ENTERED, AuditEvent.HOLD_RELEASED, AuditEvent.HOLD_DENIED,
         AuditEvent.STATE_TRANSITION, AuditEvent.HANDLE_PROBE_LIMITED,
     ]  # fmt: skip

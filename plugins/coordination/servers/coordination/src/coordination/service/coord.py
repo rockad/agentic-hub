@@ -15,10 +15,11 @@ Stored in the task (`Task.metadata.coord`):
 - `createdAt`: ISO 8601 in UTC with a `Z` suffix (`iso_z`)
 - `unread`: unread follow-up messages for the recipient (spec 6.4)
 - `reviewed`: how many messages the last human release covered (set by `release_hold`)
-- `reviewView`: while a task is held, which pages of its unreviewed content a reviewer was shown (#144):
-  `{"historyLen", "totalPages", "pages": [...]}`. Written only by `record_review_page`, wiped by a release and by a
-  RE-HELD follow-up, never shown to a caller (`CoordinationService._view`). A `Struct` round trip turns its
-  integers into floats, so it is read back only through `review_view_pages`, which validates every number.
+- `reviewView`: while a task is held or awaiting local approval, which pages of its review/approval scope a
+  reviewer was shown (#144, Z36): `{"historyLen", "totalPages", "pages": [...]}`. Written only by
+  `record_review_page`, wiped by `release_hold`, `approve`, and a RE-HELD follow-up, never shown to a caller
+  (`CoordinationService._view`). A `Struct` round trip turns its integers into floats, so it is read back only
+  through `review_view_pages`, which validates every number.
 
 Computed when a task is shown (`CoordinationService` views): `delivery`, `recipientListening`,
 `expiresAt`, `orphaned`. Keys are camelCase like the A2A protocol fields (decision Z16). They are never stored, so they cannot go stale.
@@ -79,12 +80,29 @@ def coord_unread(task: pb.Task) -> int:
     return int(coord_get(task).get("unread", 0) or 0)
 
 
-def sanitize_message_metadata(message: pb.Message, to: str | None) -> None:
-    """Drop every `coord.*` a client put on a message, then keep only `coord.to` (spec 3.3)."""
+def sanitize_message_metadata(
+    message: pb.Message, to: str | None, *, from_handle: str | None = None
+) -> None:
+    """Drop every `coord.*` a client put on a message, then keep only server-set `coord` fields."""
     if KEY in message.metadata:
         del message.metadata[KEY]
+    coord_block: dict[str, Any] = {}
     if to is not None:
-        message.metadata.update({KEY: {"to": to}})
+        coord_block["to"] = to
+    if from_handle is not None:
+        coord_block["fromHandle"] = from_handle
+    if coord_block:
+        message.metadata.update({KEY: coord_block})
+
+
+def message_from_handle(message: pb.Message) -> str | None:
+    """Server-stamped sender handle on a stored message (`coord.fromHandle`), if present."""
+    if KEY not in message.metadata:
+        return None
+    value = json_format.MessageToDict(message.metadata).get(KEY)
+    if isinstance(value, dict) and isinstance(value.get("fromHandle"), str):
+        return value["fromHandle"]
+    return None
 
 
 def client_coord_to(*metadata_sources: Mapping[str, Any] | None) -> str | None:

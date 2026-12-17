@@ -48,6 +48,7 @@ def test_the_table_has_exactly_the_rows_of_spec_6_2():
         (State.WORKING, State.REJECTED, Actor.RECIPIENT),
         (State.WORKING, State.CANCELED, Actor.ORIGINATOR),
         (State.WORKING, State.FAILED, Actor.SYSTEM),
+        (State.INPUT_REQUIRED, State.SUBMITTED, Actor.ADMIN),
         (State.INPUT_REQUIRED, State.SUBMITTED, Actor.ORIGINATOR),
         (State.INPUT_REQUIRED, State.CANCELED, Actor.ORIGINATOR),
         (State.INPUT_REQUIRED, State.FAILED, Actor.RECIPIENT),
@@ -65,7 +66,7 @@ def test_only_the_admin_moves_a_held_task_to_submitted():
     assert [(f, a) for (f, t, a) in TRANSITIONS if t is State.SUBMITTED and f is State.QUARANTINED] == [
         (State.QUARANTINED, Actor.ADMIN)
     ]
-    assert sources(State.SUBMITTED, Actor.ADMIN) == {State.QUARANTINED}
+    assert sources(State.SUBMITTED, Actor.ADMIN) == {State.QUARANTINED, State.INPUT_REQUIRED}
 
 
 def test_quarantined_is_stored_as_input_required_plus_the_hold_marker():
@@ -103,7 +104,7 @@ def test_every_from_to_actor_triple_against_the_real_state_machine(config):
                 await env.store.create(task, entry)
                 before = await env.store.get(task.id)
                 try:
-                    await env.service._transition(task.id, to=to, actor=actor, who="t", mutate=lambda _t, _w: None)
+                    await env.service._transition(task.id, to=to, actor=actor, expect_from={frm}, who="t", mutate=lambda _t, _w: None)
                     ok = True
                 except InvalidTransition:
                     ok = False
@@ -132,7 +133,7 @@ def test_every_from_to_actor_triple_against_the_real_state_machine(config):
         (State.WORKING, State.QUARANTINED, Actor.ORIGINATOR),
         (State.INPUT_REQUIRED, State.QUARANTINED, Actor.ORIGINATOR),
     }
-    assert allowed == len(TRANSITIONS) - len(follow_up_only) == 21 and invalid == 256 - 21
+    assert allowed == len(TRANSITIONS) - len(follow_up_only) == 22 and invalid == 256 - 22
 
 
 @pytest.mark.parametrize("terminal", sorted(TERMINAL, key=lambda s: s.value))
@@ -144,7 +145,7 @@ def test_no_transition_leaves_a_terminal_state(config, terminal):
             results = []
             for to, actor in itertools.product(State, Actor):
                 try:
-                    await env.service._transition(task.id, to=to, actor=actor, who="t", mutate=lambda _t, _w: None)
+                    await env.service._transition(task.id, to=to, actor=actor, expect_from={terminal}, who="t", mutate=lambda _t, _w: None)
                     results.append(True)
                 except InvalidTransition:
                     results.append(False)

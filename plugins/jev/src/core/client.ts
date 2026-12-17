@@ -43,10 +43,7 @@ export const FALLBACK_MODEL = process.env.JEV_FALLBACK_MODEL || JEV_ROUTER_MODEL
 export const FREE_MODEL = process.env.JEV_FREE_MODEL || 'openrouter/free';
 
 export const FREE_MODELS_POOL = [
-  'openrouter/free',
-  'google/gemma-4-31b-it:free',
-  'cohere/north-mini-code:free',
-  'nvidia/nemotron-3.5-lightning:free'
+  'openrouter/free'
 ];
 
 export const JEV_TIMEOUT_MS = Number(process.env.JEV_TIMEOUT_MS || 3500);
@@ -527,14 +524,9 @@ export async function callOpenRouterFree(
   const timeouts = getJevTimeouts();
   const pool = getFreeModelsPool();
 
-  const keysToTry = Array.from(new Set([
-    process.env.OPENROUTER_API_KEY,
-    process.env.JEV_OPENROUTER_API_KEY,
-    getOpenRouterApiKey()
-  ])).filter((k): k is string => Boolean(k && k.trim() !== ''));
-
-  if (keysToTry.length === 0) {
-    throw new Error('Neither OPENROUTER_API_KEY nor JEV_OPENROUTER_API_KEY is set');
+  const apiKey = process.env.OPENROUTER_API_KEY?.trim();
+  if (!apiKey) {
+    throw new Error('OPENROUTER_API_KEY is not set (required for free-tier execution; JEV_OPENROUTER_API_KEY is reserved for Jev routing)');
   }
 
   const messages: Array<{ role: string; content: string }> = [];
@@ -554,8 +546,7 @@ export async function callOpenRouterFree(
   const extraDirs = cwd ? [cwd] : [];
   let lastError: any = null;
 
-  for (const apiKey of keysToTry) {
-    for (const m of modelsToTry) {
+  for (const m of modelsToTry) {
       try {
         const res = await fetchWithTimeout(OPENROUTER_CHAT_URL, {
           method: 'POST',
@@ -602,7 +593,6 @@ export async function callOpenRouterFree(
         lastError = err;
         continue;
       }
-    }
   }
 
   throw lastError || new Error('All free model candidates failed');

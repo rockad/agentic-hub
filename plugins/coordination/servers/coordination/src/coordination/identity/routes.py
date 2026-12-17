@@ -27,12 +27,21 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import BaseRoute, Route
 
+from coordination import tunables
 from coordination.auth.middleware import principal_from_scope
 from coordination.auth.records import LOCAL_HARNESS
 from coordination.identity.errors import IdentityError, InvalidRequest, WrongCard
-from coordination.identity.handles import CARD_RE, HANDLE_RE, JOB_ID_RE, SESSION_ID_RE
+from coordination.identity.handles import (
+    CARD_RE,
+    HANDLE_RE,
+    JOB_ID_RE,
+    SESSION_ID_RE,
+    valid_session_id,
+)
 from coordination.identity.registry import MAX_LIST
 from coordination.identity.service import IdentityService
+from coordination.identity.state import HOOK_STATES
+from coordination.service.quotas import SlidingWindowLimiter
 from coordination.text_sanitize import sanitize_preview
 
 _TITLES = {
@@ -41,10 +50,12 @@ _TITLES = {
     403: "Forbidden",
     404: "Not Found",
     409: "Conflict",
+    429: "Too Many Requests",
 }
 
 _REGISTER_FIELDS = frozenset({"card", "harness_session_id", "name_hint", "harness_version", "job_id"})
 _END_FIELDS = frozenset({"handle", "card", "harness_session_id"})
+_STATE_FIELDS = frozenset({"session_id", "state"})
 MAX_HARNESS_VERSION = 64
 DEFAULT_LIST = 100
 
@@ -65,15 +76,20 @@ def _json(body: Any, status: int = 200) -> JSONResponse:
 
 
 class SessionsEndpoint:
-    """The three routes of spec 3.5 over one `IdentityService`."""
+    """The `/sessions` routes over one `IdentityService`."""
 
     def __init__(self, identity: IdentityService) -> None:
         self._identity = identity
+        self._state_limit = tunables.get().state_write_limit_per_min
+        self._state_limiter = SlidingWindowLimiter(
+            identity.clock, limit=self._state_limit, window_s=60.0
+        )
 
     def routes(self) -> list[BaseRoute]:
         return [
             Route("/sessions", self._collection, methods=["GET", "POST"]),
             Route("/sessions/end", self._end, methods=["POST"]),
+            Route("/sessions/state", self._state, methods=["POST"]),
         ]
 
     # -- shared --------------------------------------------------------------------------
@@ -229,3 +245,39 @@ class SessionsEndpoint:
                 "listeners_closed": result.report.total_closed,
             }
         )
+
+    # -- POST /sessions/state ------------------------------------------------------------
+
+    async def _state(self, request: Request) -> Response:
+        who = self._card(request)
+        if isinstance(who, Response):
+            return who
+        _key_id, card_id = who
+        try:
+            body = await self._body(request, _STATE_FIELDS)
+            session_id = self._text(body, "session_id", required=True)
+            state = self._text(body, "state", required=True)
+            if not valid_session_id(session_id):
+                raise InvalidRequest("session_id is not a valid session id.")
+            if state not in HOOK_STATES:
+                raise InvalidRequest("state must be working or idle.")
+        except IdentityError as exc:
+            return self._fail(exc)
+
+        assert session_id is not None and state is not None
+        limit = tunables.get().state_write_limit_per_min
+        if limit != self._state_limit:
+            self._state_limit = limit
+            self._state_limiter = SlidingWindowLimiter(
+                self._identity.clock, limit=limit, window_s=60.0
+            )
+        wait = self._state_limiter.hit(f"{card_id}:{session_id}")
+        if wait is not None:
+            return _problem(429, "rate_limited", "Too many requests.", {"Retry-After": str(wait)})
+
+        session = await self._identity.registry.by_harness_session(card_id, session_id)
+        if session is None or session.ended:
+            return _json({})
+
+        await self._identity.registry.set_reported_state(session.handle, state)
+        return _json({})

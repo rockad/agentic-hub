@@ -14,6 +14,7 @@ from typing import Any
 
 from sqlalchemy.exc import SQLAlchemyError
 
+from coordination.admin.alias import AliasAdmin
 from coordination.admin.keyadmin import KeyAdmin
 from coordination.admin.protocol import COMMANDS, AdminError
 from coordination.admin.review import ReviewAdmin
@@ -27,7 +28,7 @@ Handler = Callable[[Mapping[str, Any], str], Awaitable[dict[str, Any]]]
 
 
 class AdminOps:
-    def __init__(self, keys: KeyAdmin, review: ReviewAdmin, status: StatusAdmin) -> None:
+    def __init__(self, keys: KeyAdmin, review: ReviewAdmin, status: StatusAdmin, aliases: AliasAdmin) -> None:
         async def key_list(_args: Mapping[str, Any], _actor: str) -> dict[str, Any]:
             return await keys.list_keys()
 
@@ -46,6 +47,15 @@ class AdminOps:
         async def expose_check(_args: Mapping[str, Any], _actor: str) -> dict[str, Any]:
             return await status.expose_check()
 
+        async def review_approvals(_args: Mapping[str, Any], _actor: str) -> dict[str, Any]:
+            return await review.list_approvals()
+
+        async def review_approve(args: Mapping[str, Any], actor: str) -> dict[str, Any]:
+            return await review.approve(args, actor)
+
+        async def review_revoke(args: Mapping[str, Any], actor: str) -> dict[str, Any]:
+            return await review.revoke(args, actor)
+
         self._handlers: dict[str, Handler] = {
             "key.create": keys.create,
             "key.list": key_list,
@@ -55,6 +65,13 @@ class AdminOps:
             "review.show": review_show,
             "review.release": review.release,
             "review.deny": review.deny,
+            "review.approve": review_approve,
+            "review.revoke": review_revoke,
+            "review.approvals": review_approvals,
+            "alias.set": aliases.set_alias,
+            "alias.list": aliases.list_aliases,
+            "alias.rebind": aliases.rebind_alias,
+            "alias.release": aliases.release_alias,
             "status": status_,
             "card.check": card_check,
             "expose.check": expose_check,

@@ -21,7 +21,13 @@ from __future__ import annotations
 from datetime import datetime
 
 from coordination import tunables
-from coordination.audit.events import ENDED_VIA, REGISTERED_VIA, AuditEvent, AuditRow, make_row
+from coordination.audit.events import (
+    ENDED_VIA,
+    REGISTERED_VIA,
+    AuditEvent,
+    AuditRow,
+    make_row,
+)
 from coordination.audit.protocol import AuditStore
 from coordination.clock import Clock
 
@@ -116,6 +122,30 @@ class AuditLog:
     async def alias_added(self, *, actor: str, handle: str, alias: str) -> AuditRow:
         return await self._write(AuditEvent.ALIAS_ADDED, actor, handle, alias=alias)
 
+    async def alias_registered(
+        self, *, actor: str, alias: str, card_id: str, handle: str
+    ) -> AuditRow:
+        return await self._write(
+            AuditEvent.ALIAS_REGISTERED, actor, alias, alias=alias, card_id=card_id, handle=handle
+        )
+
+    async def alias_rebound(
+        self, *, actor: str, alias: str, from_handle: str, to_handle: str
+    ) -> AuditRow:
+        return await self._write(
+            AuditEvent.ALIAS_REBOUND,
+            actor,
+            alias,
+            alias=alias,
+            from_handle=from_handle,
+            to_handle=to_handle,
+        )
+
+    async def alias_released(self, *, actor: str, alias: str, handle: str) -> AuditRow:
+        return await self._write(
+            AuditEvent.ALIAS_RELEASED, actor, alias, alias=alias, handle=handle
+        )
+
     async def wake_sent(self, *, actor: str, handle: str, pending_n: int) -> AuditRow:
         return await self._write(AuditEvent.WAKE_SENT, actor, handle, pending_n=pending_n)
 
@@ -175,6 +205,83 @@ class AuditLog:
 
     def hold_denied_row(self, *, actor: str, task_id: str) -> AuditRow:
         return make_row(self._clock.now(), AuditEvent.HOLD_DENIED, actor, task_id)
+
+    def approval_granted_row(
+        self,
+        *,
+        actor: str,
+        task_id: str,
+        scope: str,
+        mode: str,
+        bound_handle: str,
+        origin: str,
+        expires_at: datetime | str,
+    ) -> AuditRow:
+        return make_row(
+            self._clock.now(),
+            AuditEvent.APPROVAL_GRANTED,
+            actor,
+            task_id,
+            task_id=task_id,
+            scope=scope,
+            mode=mode,
+            bound_handle=bound_handle,
+            origin=origin,
+            expires_at=expires_at,
+        )
+
+    def approval_ended_row(self, *, actor: str, task_id: str, end_reason: str) -> AuditRow:
+        return make_row(
+            self._clock.now(),
+            AuditEvent.APPROVAL_ENDED,
+            actor,
+            task_id,
+            task_id=task_id,
+            end_reason=end_reason,
+        )
+
+    def approval_followup_row(self, *, actor: str, task_id: str, after_approval_n: int) -> AuditRow:
+        return make_row(
+            self._clock.now(),
+            AuditEvent.APPROVAL_FOLLOWUP,
+            actor,
+            task_id,
+            task_id=task_id,
+            after_approval_n=after_approval_n,
+        )
+
+    async def approval_granted(
+        self,
+        *,
+        actor: str,
+        task_id: str,
+        scope: str,
+        mode: str,
+        bound_handle: str,
+        origin: str,
+        expires_at: datetime | str,
+    ) -> AuditRow:
+        row = self.approval_granted_row(
+            actor=actor,
+            task_id=task_id,
+            scope=scope,
+            mode=mode,
+            bound_handle=bound_handle,
+            origin=origin,
+            expires_at=expires_at,
+        )
+        await self._store.append_audit(row)
+        return row
+
+    async def approval_ended(self, *, actor: str, task_id: str, end_reason: str) -> AuditRow:
+        row = self.approval_ended_row(actor=actor, task_id=task_id, end_reason=end_reason)
+        await self._store.append_audit(row)
+        return row
+
+    async def approval_followup(self, *, actor: str, task_id: str, after_approval_n: int) -> AuditRow:
+        row = self.approval_followup_row(actor=actor, task_id=task_id, after_approval_n=after_approval_n)
+        await self._store.append_audit(row)
+        return row
 
     async def handle_probe_limited(
         self, *, actor: str, key_id: str, window_count: int

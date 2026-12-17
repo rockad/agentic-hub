@@ -38,6 +38,9 @@ class AuditEvent(StrEnum):
     SESSION_ENDED = "session_ended"
     SESSION_REBOUND = "session_rebound"
     ALIAS_ADDED = "alias_added"
+    ALIAS_REGISTERED = "alias_registered"
+    ALIAS_REBOUND = "alias_rebound"
+    ALIAS_RELEASED = "alias_released"
     WAKE_SENT = "wake_sent"
     HOLD_ENTERED = "hold_entered"
     HOLD_RELEASED = "hold_released"
@@ -45,6 +48,9 @@ class AuditEvent(StrEnum):
     STATE_TRANSITION = "state_transition"
     BUDGET_EXHAUSTED = "budget_exhausted"
     HANDLE_PROBE_LIMITED = "handle_probe_limited"  # guess counter trip, spec 1.3 and 5.2
+    APPROVAL_GRANTED = "approval_granted"
+    APPROVAL_ENDED = "approval_ended"
+    APPROVAL_FOLLOWUP = "approval_followup"
 
 
 #: Detail fields an event must carry. `handle_probe_limited` is from the spec (`key_id`,
@@ -57,6 +63,12 @@ REQUIRED_DETAIL: dict[AuditEvent, frozenset[str]] = {
     AuditEvent.SESSION_ENDED: frozenset({"via"}),
     AuditEvent.SESSION_REBOUND: frozenset({"from_binding", "to_binding"}),
     AuditEvent.ALIAS_ADDED: frozenset({"alias"}),
+    AuditEvent.ALIAS_REGISTERED: frozenset({"alias", "card_id", "handle"}),
+    AuditEvent.ALIAS_REBOUND: frozenset({"alias", "from_handle", "to_handle"}),
+    AuditEvent.ALIAS_RELEASED: frozenset({"alias", "handle"}),
+    AuditEvent.APPROVAL_GRANTED: frozenset({"task_id", "scope", "mode", "bound_handle", "origin", "expires_at"}),
+    AuditEvent.APPROVAL_ENDED: frozenset({"task_id", "end_reason"}),
+    AuditEvent.APPROVAL_FOLLOWUP: frozenset({"task_id", "after_approval_n"}),
 }
 
 #: Allowed `via` values (S1-ID, Z17). `session_registered`: who registered the session.
@@ -109,6 +121,8 @@ def validate(
             raise AuditError(f"audit detail key {key!r} names content; the audit log holds none")
         if value is not None and not isinstance(value, (str, int, float, bool)):
             raise AuditError(f"audit detail {key!r} must be a string, number, bool or None")
+        if isinstance(value, datetime):
+            value = value.isoformat()
         if isinstance(value, str):
             _check_text(f"detail {key!r}", value)
         clean[key] = value

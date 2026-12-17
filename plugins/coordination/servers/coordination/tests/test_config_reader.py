@@ -69,8 +69,9 @@ NAMES = [
     *("SERVER_URL", "LISTEN_ROUND_S", "LISTEN_POLL_S", "LISTEN_BACKOFF_MAX_S", "LISTEN_BACKOFF_RESET_S", "LISTEN_RETRY_410_S"),
     *("LISTEN_CONNECT_TIMEOUT_S", "LISTEN_ROUND_GRACE_S", "PENDING_CONNECT_TIMEOUT_S", "PENDING_MAX_TIME_S"),
     *("REGISTER_CONNECT_TIMEOUT_S", "REGISTER_MAX_TIME_S", "END_CONNECT_TIMEOUT_S", "END_MAX_TIME_S", "CLI_CONNECT_TIMEOUT_S"),
-    *("CLI_REPLY_TIMEOUT_S", "CARD", "KEY_FILE", "LISTEN_MAX_S", "LISTEN_SAFETY_CAP_S", "SESSION_CONNECT_TIMEOUT_S"),
-    *("H_PENDING_CONNECT_TIMEOUT_S", "MAX_TIME_S"),
+    *("CLI_REPLY_TIMEOUT_S", "A2A_ROUTE", "PICKER_MAX_CANDIDATES", "PICKER_PREVIEW_CHARS", "HOOK_CONNECT_TIMEOUT_S"),
+    *("HOOK_MAX_TIME_S", "CARD", "KEY_FILE", "LISTEN_MAX_S", "LISTEN_SAFETY_CAP_S"),
+    *("SESSION_CONNECT_TIMEOUT_S", "H_PENDING_CONNECT_TIMEOUT_S", "MAX_TIME_S"),
 ]
 
 # The driver: source the lib, call the function, print the status, the note, the log line and one line per name.
@@ -314,10 +315,34 @@ def test_a_float_timeout_is_printed_the_way_curl_reads_it(tmp_path, raw, expecte
     assert out.status == 0 and out.values["PENDING_MAX_TIME_S"] == expected
 
 
-def test_a_reserved_key_is_accepted_by_the_file_and_assigns_nothing(tmp_path):
-    """client.a2a_route and the picker keys have no consumer yet: valid in the file, no A2A_C_ name, no case branch."""
-    out = run_lib(tmp_path, {"client": {"a2a_route": "shortest", "picker_max_candidates": 50, "hook_max_time_s": 3}})
-    assert out.status == 0 and out.values == defaults("claude-code")
+def test_the_to_skill_keys_are_assigned_and_a_reserved_key_is_not_emitted(tmp_path):
+    """WS4 unreserved client.a2a_route and picker_* keys: assigned from config.json; a reserved schema key is omitted."""
+    out = run_lib(
+        tmp_path,
+        {"client": {"a2a_route": "a2a-first", "picker_max_candidates": 50, "picker_preview_chars": 600}},
+    )
+    assert out.status == 0
+    assert out.values["A2A_ROUTE"] == "a2a-first"
+    assert out.values["PICKER_MAX_CANDIDATES"] == "50"
+    assert out.values["PICKER_PREVIEW_CHARS"] == "600"
+
+    # Synthetic schema with a reserved client key: valid in config.json, omitted by a2a_jq_config load.
+    synth_schema = json.loads(SCHEMA.read_text())
+    synth_schema["keys"].append(
+        {"key": "client.future_reserved", "type": "int", "min": 1, "max": 10, "default": 5, "reserved": "future"}
+    )
+    s_path = tmp_path / "synth_schema.json"
+    s_path.write_text(json.dumps(synth_schema))
+    c_path = tmp_path / "synth_cfg.json"
+    c_path.write_text('{"client": {"future_reserved": 7}}\n')
+    jq_res = subprocess.run(
+        ["sh", "-c", f'. "{LIB}"; a2a_jq_config load claude-code "{c_path}" "{s_path}"'],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    names = {line.split("\t", 1)[0] for line in jq_res.stdout.splitlines()}
+    assert "FUTURE_RESERVED" not in names
 
 
 # ---- the environment is not a source ---------------------------------------------------------------
@@ -974,19 +999,32 @@ def test_the_claude_scripts_take_url_key_file_and_card_from_the_file(tmp_path):
 def test_a_script_runs_silently_and_exits_0_when_the_lib_is_missing(tmp_path):
     """A copy of a script with no lib beside it still exits 0 and prints nothing (a2a-agy-pending prints the `{}` that agy
     wants from every hook): `.` of a missing file would end a POSIX shell with status 2, so the script tests with -r first."""
-    for name in ("a2a-agy-pending", "a2a-agy-session", "a2a-pending", "a2a-register", "a2a-listen", "a2a-agy-listen"):
+    for name in ("a2a-agy-pending", "a2a-agy-session", "a2a-pending", "a2a-register", "a2a-listen", "a2a-agy-listen", "a2a-state"):
         src = BIN / name
         lone = tmp_path / name
         lone.mkdir()
         shutil.copy(src, lone / name)
         env = {**_bare_env(tmp_path), "CLAUDE_CODE_SESSION_ATTENDED": "1"}
-        proc = subprocess.run([DASH, str(lone / name), "start"], input="{}", capture_output=True, text=True, env=env, cwd=tmp_path, timeout=30, check=False)
+        args = ["working"] if name == "a2a-state" else ["start"]
+        proc = subprocess.run([DASH, str(lone / name), *args], input="{}", capture_output=True, text=True, env=env, cwd=tmp_path, timeout=30, check=False)
         assert (proc.returncode, proc.stdout, proc.stderr) == (0, "{}\n" if name == "a2a-agy-pending" else "", ""), name
 
 
 # ---- a server URL that could become a curl option ---------------------------------------------------
 
-EVENT = {"bin/a2a-register": "SessionStart", "bin/a2a-pending": "UserPromptSubmit", "bin/a2a-listen": "Stop"}
+EVENT = {
+    "bin/a2a-register": "SessionStart",
+    "bin/a2a-pending": "UserPromptSubmit",
+    "bin/a2a-state": "UserPromptSubmit",
+    "bin/a2a-listen": "Stop",
+}
+CLAUDE_URL_CASES = [
+    ("bin/a2a-register", ["start"], "SessionStart"),
+    ("bin/a2a-pending", [], "UserPromptSubmit"),
+    ("bin/a2a-state", ["working"], "UserPromptSubmit"),
+    ("bin/a2a-state", ["idle"], "Stop"),
+    ("bin/a2a-listen", [], "Stop"),
+]
 
 
 def raw_env(hook_env, url: str, **extra: str) -> dict[str, str]:
@@ -1002,47 +1040,49 @@ BAD_URLS = ["--config=/tmp/x", "ftp://127.0.0.1:1", "http://127.0.0.1:1/ x", "ht
 
 
 @pytest.mark.parametrize("url", BAD_URLS)
-@pytest.mark.parametrize("name", ["bin/a2a-register", "bin/a2a-pending", "bin/a2a-listen"])
-def test_the_claude_scripts_refuse_a_server_url_that_could_become_a_curl_option(stub, hook_env, name, url):
+@pytest.mark.parametrize(("name", "args", "event"), CLAUDE_URL_CASES)
+def test_the_claude_scripts_refuse_a_server_url_that_could_become_a_curl_option(stub, hook_env, name, args, event, url):
     """The file can set client.server_url: a value such as `--config=/tmp/x` would reach curl as
     `--config=/tmp/x/wake/pending`. The schema refuses the whole file, so the hook prints the constant line (or nothing,
     where it prints no line), exits 0 and sends nothing."""
     script = hh.plugin_file(name)
-    args = ["start"] if name == "bin/a2a-register" else []
-    r = hh.run_script(script, args, stdin=hh.hook_json(EVENT[name]), env=raw_env(hook_env, url), timeout=30)
+    r = hh.run_script(script, args, stdin=hh.hook_json(event), env=raw_env(hook_env, url), timeout=30)
     assert (r.returncode, r.stderr) == (0, ""), (r.returncode, r.stdout, r.stderr)
-    assert (CONSTANT_LINE in r.stdout) == (name != "bin/a2a-listen"), r.stdout
+    assert (CONSTANT_LINE in r.stdout) == (name not in ("bin/a2a-listen", "bin/a2a-state")), r.stdout
     assert stub.requests() == []
 
 
-@pytest.mark.parametrize("name", ["bin/a2a-register", "bin/a2a-pending"])
-def test_a_server_url_that_is_a_curl_option_is_not_followed_even_when_it_would_reach_the_stub(stub, hook_env, tmp_path, name):
-    """The bad-URL cases above all miss the stub whether or not the guard exists, so they prove little for these two
+@pytest.mark.parametrize(("name", "args", "event"), [c for c in CLAUDE_URL_CASES if c[0] != "bin/a2a-listen"])
+def test_a_server_url_that_is_a_curl_option_is_not_followed_even_when_it_would_reach_the_stub(stub, hook_env, tmp_path, name, args, event):
+    """The bad-URL cases above all miss the stub whether or not the guard exists, so they prove little for these
     scripts. This one would have been followed: `-K<dir>/wake/pending` is the option `-K` (read a curl config file) with
     the file `<dir>/wake/pending`, and that file sends the request to the stub. Without the check the stub sees a
     request; with it, none."""
     cfg_dir = tmp_path / "optdir"
-    (cfg_dir / "wake").mkdir(parents=True)
-    (cfg_dir / "wake" / "pending").write_text(f'url = "{stub.url}/wake/pending"\n')  # for a2a-pending
-    (cfg_dir / "sessions").write_text(f'url = "{stub.url}/sessions"\n')  # for a2a-register
+    if name == "bin/a2a-state":
+        (cfg_dir / "sessions").mkdir(parents=True)
+        (cfg_dir / "sessions" / "state").write_text(f'url = "{stub.url}/sessions/state"\n')
+    else:
+        (cfg_dir / "wake").mkdir(parents=True)
+        (cfg_dir / "wake" / "pending").write_text(f'url = "{stub.url}/wake/pending"\n')  # for a2a-pending
+        (cfg_dir / "sessions").write_text(f'url = "{stub.url}/sessions"\n')  # for a2a-register
     script = hh.plugin_file(name)
-    args = ["start"] if name == "bin/a2a-register" else []
-    r = hh.run_script(script, args, stdin=hh.hook_json(EVENT[name]), env=raw_env(hook_env, f"-K{cfg_dir}"), timeout=30)
-    assert (r.returncode, r.stderr) == (0, "") and CONSTANT_LINE in r.stdout
+    r = hh.run_script(script, args, stdin=hh.hook_json(event), env=raw_env(hook_env, f"-K{cfg_dir}"), timeout=30)
+    assert (r.returncode, r.stderr) == (0, "")
+    assert (CONSTANT_LINE in r.stdout) == (name != "bin/a2a-state"), r.stdout
     assert stub.requests() == []
 
 
-@pytest.mark.parametrize("name", ["bin/a2a-register", "bin/a2a-pending", "bin/a2a-listen"])
-def test_an_ipv6_literal_server_url_other_than_loopback_is_refused_by_the_claude_scripts(stub, hook_env, tmp_path, name):
+@pytest.mark.parametrize(("name", "args", "event"), CLAUDE_URL_CASES)
+def test_an_ipv6_literal_server_url_other_than_loopback_is_refused_by_the_claude_scripts(stub, hook_env, tmp_path, name, args, event):
     """`http://[::2]:8120` is a valid URL for the schema, so the file is accepted and `a2a_url_check` of the script is
     what refuses it. The URL points at port 8120, not at the stub, so the stub could never see a request whether or not
     the guard exists. A fake `curl` first on PATH leaves a marker when it is called at all: refused means curl never
     runs."""
     marker = tmp_path / "curl-called"
     fake = hh.fake_tool(tmp_path / "fakebin", "curl", f"echo called > '{marker}'\nexit 0\n")
-    args = ["start"] if name == "bin/a2a-register" else []
     env = hook_env(stub.url, client={"server_url": "http://[::2]:8120"}, PATH=hh.path_with(fake.parent))
-    r = hh.run_script(hh.plugin_file(name), args, stdin=hh.hook_json(EVENT[name]), env=env, timeout=30)
+    r = hh.run_script(hh.plugin_file(name), args, stdin=hh.hook_json(event), env=env, timeout=30)
     assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
     assert not marker.exists(), "curl was called for a URL the guard should have refused"
 

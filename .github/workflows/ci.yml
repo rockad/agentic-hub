@@ -32,6 +32,9 @@ jobs:
       - name: Test Subagents Generator
         run: bun test ./scripts/build-agents.test.ts
 
+      - name: Test Manifest Validator
+        run: bun test scripts/validate-manifests.test.ts
+
       - name: Check Standalone Skills Are In Claude Marketplace
         run: bash scripts/check-skills-marketplace.sh
 

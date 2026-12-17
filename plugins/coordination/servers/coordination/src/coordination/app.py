@@ -281,6 +281,7 @@ def build_server_app(
     mcp = build_endpoint(
         config, service, engine, clock, audit=audit, listeners=table, identity=identity, confirm=wake.confirm
     )
+    service.bind_is_connected(mcp.sessions.has_bound_session)
     cards = load_cards_or_empty(config.cards_file)
     a2a = build_a2a(config, service, task_store, directory, engine, clock, registry=cards, listeners=table)
     keys = SqlKeyAdminStore(engine)  # the S1-AUTH store, plus list and rotate for the admin commands
@@ -295,6 +296,7 @@ def build_server_app(
         config, clock, engine, service, task_store, audit, directory, cards,
         keys=keys, mcp=mcp, listener_count=table.count,
         rate_limiter=rate_limiter, guess_counter=guess_counter, public_listener_bind=public_listener_bind,
+        listeners=table,
     )  # fmt: skip
     # The two hand-overs to S1-WAKE (admin.md section 6, identity.md section 6): a revoked key's
     # parked listeners are answered `403`, an ended session's `410`.

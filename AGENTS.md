@@ -21,7 +21,7 @@ agentic-hub/
 │   ├── local-transcribe/ # Local Russian/English speech transcription and call recording
 │   ├── memory/           # Unified session memory umbrella wrapping Recall (:8110) & Lookup (:8100)
 │   │   ├── servers/lookup/ # Relocated FTS5 search engine & extractors
-│   │   ├── skills/       # memory, lookup, recall
+│   │   ├── skills/       # memory, lookup, recall, session-handoff
 │   │   └── docker-compose.yml # Resident daemon compose stack
 │   ├── subagents/        # Specialised engineering, QA, research and operations subagents (edit src/, then run scripts/build-agents.ts)
 │   └── todo/             # Shortcut to the harness's built-in todo (Claude Code and Antigravity)
@@ -75,9 +75,9 @@ Standalone skills live in `skills/<name>/` and must stay there (do not move or r
 - **MCP Server (`jev-mcp`)**: Exposes decision tools (`jev_route`, `jev_judge`, `jev_score`, `jev_dispatch`, `jev_batch_dispatch`, `jev_agent_free`, `jev_execute_free`, `jev_execute_free_guarded`, `jev_set_mode`, `jev_get_mode`, `jev_quota`, `jev_select_model`).
 - **Router & Free Models**:
   - Router/Judge: OpenRouter Decisions API (`~typesafe/jev-latest`).
-  - Free Execution: `openrouter/free` pool (`google/gemma-4-31b-it:free`, `cohere/north-mini-code:free`, `nvidia/nemotron-3.5-lightning:free`).
+  - Free Execution: `openrouter/free` auto-router.
 - **Quality Gate Scripts**:
-  - `commit.ts` (`commit.sh`): Semantic commit generator using free models and `jev_judge` validation. Enforces strict quality gate blocking (`noul >= 0.35` required, exits code 1 if rejected unless overridden with `--force` or `--no-verify`).
+  - `plugins/jev/scripts/commit.ts` (`commit.sh`): Semantic commit generator using `openrouter/free` and `jev_judge` validation. Enforces strict quality gate blocking (`noul >= 0.35` required, exits code 1 if rejected unless overridden with `--force` or `--no-verify`; falls back non-blockingly if the decision API is unreachable).
 
 ## `plugins/memory` — Unified Session Memory Umbrella
 
@@ -91,9 +91,10 @@ Standalone skills live in `skills/<name>/` and must stay there (do not move or r
   - `memory`: Cross-harness session goal and milestone coordination.
   - `lookup`: Full-text document and transcript archive search.
   - `recall`: Durable note creation, semantic search, and project entities.
+  - `session-handoff`: Cross-harness session handoff and context retrieval.
 - **CLI (`scripts/memory.sh`)**:
   - `memory.sh status` / `get` / `set` / `mark-done` / `search` / `up` / `down`.
 - **Daemon Stack (`docker-compose.yml`)**:
-  - Brings up `recall` (`basic-memory:0.23.2`) and builds `lookup` (`servers/lookup/Dockerfile`).
+  - Brings up `recall` (`basic-memory:0.24.1`) and `lookup` (`ghcr.io/rockad/lookup`, with local build override in `docker-compose.build.yml` / `servers/lookup/Dockerfile`).
 
 

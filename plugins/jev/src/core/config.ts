@@ -159,10 +159,7 @@ export const DEFAULT_JEV_CONFIG: JevConfig = {
         deep: 'pro'
       },
       freePool: [
-        'openrouter/free',
-        'google/gemma-4-31b-it:free',
-        'cohere/north-mini-code:free',
-        'nvidia/nemotron-3.5-lightning:free'
+        'openrouter/free'
       ]
     },
     'claude-code': {

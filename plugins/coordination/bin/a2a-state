@@ -1,0 +1,69 @@
+#!/bin/sh
+# a2a-state: Claude Code session state reporting hook (Z36, WS3; spec: addressing-and-peer-trust.md 6.1,
+# 9.1 and docs/specs/claude-hooks.md). POSIX sh plus curl and jq, nothing else.
+#
+#   a2a-state working   UserPromptSubmit hook: POST /sessions/state with {"session_id", "state": "working"}
+#   a2a-state idle      Stop hook: POST /sessions/state with {"session_id", "state": "idle"}
+#
+# Only top-level `.session_id` is read from stdin hook JSON via jq: `prompt`, `cwd`, `transcript_path` and
+# all other fields never leave the machine. Uses client.hook_connect_timeout_s (default 1) and
+# client.hook_max_time_s (default 2). Silent on every failure (prints nothing to stdout or stderr) and
+# exits 0 always so a turn or prompt is never held up.
+#
+# When config.json (or jq) cannot be used (missing, invalid, not trusted, jq absent) the hook logs ONE
+# line (reason, file path, fix) to $A2A_STATE_DIR/hooks.log, prints nothing, and exits 0.
+#
+# Configuration: config.json (bin/a2a-lib.sh a2a_load_config claude-code; docs/specs/config.md), keys
+# client.server_url, client.hook_connect_timeout_s, client.hook_max_time_s and
+# harnesses.claude-code.key_file (default ~/.config/a2a-coord/keys/claude-code.key, falling back to
+# ~/.config/a2a-coord/api-key). The only environment variables read: A2A_CONFIG_FILE and A2A_STATE_DIR;
+# any other A2A_* variable is ignored. The key goes to curl on stdin (`curl -K -`),
+# never in argv; A2A_API_KEY is never read, and is unset so curl does not inherit it.
+
+unset A2A_API_KEY
+umask 077
+exec 2>/dev/null # no shell error may reach the model; this script exits 0 silently always
+LC_ALL=C # a plain assignment (children only see it if the caller already exported LC_ALL): byte-length checks in the lib
+# The library: silent, never fails; the -r test because `.` of a missing file would end a POSIX shell
+# with status 2. A missing lib leaves every function undefined, and the hook exits 0 at the config step.
+# shellcheck source=/dev/null
+if [ -r "${0%/*}/a2a-lib.sh" ]; then . "${0%/*}/a2a-lib.sh"; fi
+
+mode=${1:-}
+case $mode in working|idle) ;; *) exit 0 ;; esac
+
+input=''
+if [ ! -t 0 ]; then input=$(head -c 1048576 2>/dev/null); fi
+[ -n "$input" ] || exit 0
+
+command -v a2a_load_config >/dev/null 2>&1 || exit 0
+if ! a2a_load_config claude-code; then
+  a2a_hook_log a2a-state "$A2A_CFG_LOG"
+  exit 0
+fi
+
+# Top-level `.session_id` (JSON object string) only; validated against ^[A-Za-z0-9_-]{1,128}$.
+# Nested objects, prompt, cwd, transcript_path and all other fields are ignored and never sent.
+sid=$(printf '%s' "$input" | jq -r 'objects | .session_id // empty | strings' 2>/dev/null)
+case $sid in
+  ''|*[!A-Za-z0-9_-]*) exit 0 ;;
+esac
+[ "${#sid}" -le 128 ] || exit 0
+URL=${A2A_C_SERVER_URL%/}
+a2a_url_check "$URL" || exit 0
+KEYFILE=""
+a2a_resolve_keyfile claude-code && KEYFILE="$A2A_RESOLVED_KEYFILE"
+unset A2A_RESOLVED_KEYFILE
+
+KEY=''
+if [ -f "$KEYFILE" ] && [ -r "$KEYFILE" ]; then IFS= read -r KEY < "$KEYFILE" || :; fi
+case $KEY in
+  ''|*[!A-Za-z0-9._~+/=-]*) exit 0 ;; # empty, or a character that could break out of the curl config line
+esac
+
+curl -q -sS --proto '=http,https' --noproxy '*' --connect-timeout "$A2A_C_HOOK_CONNECT_TIMEOUT_S" --max-time "$A2A_C_HOOK_MAX_TIME_S" -K - -X POST \
+  -H 'Content-Type: application/json' -H 'Accept: application/json' -o /dev/null \
+  --data "{\"session_id\":\"$sid\",\"state\":\"$mode\"}" "$URL/sessions/state" >/dev/null 2>&1 <<EOF
+header = "Authorization: Bearer $KEY"
+EOF
+exit 0

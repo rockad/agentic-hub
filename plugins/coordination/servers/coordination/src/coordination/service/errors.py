@@ -117,3 +117,14 @@ class SessionNotLive(ServiceError):
 
     code = "session_ended"
     http_status = 409
+
+
+class ApprovalRefused(ServiceError):
+    """An admin `review approve` or `review revoke` precondition failed (spec 5.3, 5.4)."""
+
+    http_status = 409
+
+    def __init__(self, code: str, message: str, *, http_status: int = 409) -> None:
+        super().__init__(message)
+        self.code = code
+        self.http_status = http_status

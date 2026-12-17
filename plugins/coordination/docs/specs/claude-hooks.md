@@ -7,13 +7,14 @@ Labels: **spec** is written in `server-api.md`. **[design]** is a choice made wh
 ## 1. What is in the code
 
 - `bin/a2a-register`: `start` (SessionStart hook) and `end` (SessionEnd hook).
+- `bin/a2a-state`: `working` (UserPromptSubmit hook) and `idle` (Stop hook), reporting session state to `POST /sessions/state`.
 - `bin/a2a-listen`: the `asyncRewake` listener (SessionStart, Stop, UserPromptSubmit).
 - `bin/a2a-pending`: the UserPromptSubmit command hook (BP5).
 - `claude/hooks.json`: the Claude Code plugin hooks file; every command goes through `${CLAUDE_PLUGIN_ROOT}`. `.claude-plugin/plugin.json` names it in its `hooks` field (`./claude/hooks.json`), as Jev does: a file at the auto-load path `hooks/hooks.json` would be seen by agy's validator and warned about, and an explicit `hooks` pointer to that auto-load path is a known duplicate-hooks error. Verified 2026-11-24 with a headless `claude -p --plugin-dir`: the plugin adds exactly its two `SessionStart` hooks.
-- `bin/a2a-lib.sh`: the config.json reader (section 2), sourced by the three scripts and by the two agy scripts; never run.
+- `bin/a2a-lib.sh`: the config.json reader (section 2), sourced by the four scripts and by the two agy scripts; never run.
 - `.claude-plugin/plugin.json`, `claude/mcp.json` (named by its `mcpServers` field; the `a2a-coord` MCP entry, loaded in that headless run as `plugin:coordination:a2a-coord`: `type: http`, `http://127.0.0.1:8120/mcp`, `"headersHelper": "\"${CLAUDE_PLUGIN_ROOT}/bin/a2a-mcp-headers\""`; the first build used `Authorization: Bearer ${A2A_API_KEY}`, SP2 C9, replaced by Z22; [verified, `tests/test_mcp_headers.py` and `tests/test_plugin_layout.py`]), and the entry `coordination` in `.claude-plugin/marketplace.json`: the plugin installs with `claude plugin marketplace add rockad/agentic-hub` and `claude plugin install coordination@agentic-hub` (decisions Z20 and Z21; README, Install). The shapes are [verified] by `tests/test_plugin_layout.py`; that `claude plugin validate .` and `claude plugin validate plugins/coordination` accept them was run by hand on 2026-11-24, not by a test. That Claude Code loads the plugin from the marketplace and expands `${CLAUDE_PLUGIN_ROOT}` in it is **[unverified]** (live check L1).
 
-All three scripts are POSIX `sh` plus `curl` and `jq` (a hard dependency since WS-C: the config.json reader; no Python). Since WS1 each also sources the one shared `a2a-lib.sh` from its own folder, so the folder is copied whole, never one file at a time (decisions Z20 and Z21; D28's installer copy is gone). [verified] `shellcheck` 0.11 is clean, `dash -n` parses them, they run under `dash`, they are mode 755, and a test scans their code for bashisms and for any other runtime (`tests/test_hooks_static.py`).
+All four scripts are POSIX `sh` plus `curl` and `jq` (a hard dependency since WS-C: the config.json reader; no Python). Since WS1 each also sources the one shared `a2a-lib.sh` from its own folder, so the folder is copied whole, never one file at a time (decisions Z20 and Z21; D28's installer copy is gone). [verified] `shellcheck` 0.11 is clean, `dash -n` parses them, they run under `dash`, they are mode 755, and a test scans their code for bashisms and for any other runtime (`tests/test_hooks_static.py`).
 
 ## 2. Configuration
 
@@ -36,6 +37,7 @@ Keys (precedence per key: `harnesses.claude-code.<name>`, then the `client` sect
 | `client.register_connect_timeout_s`, `client.register_max_time_s` | `2`, `5` | `a2a-register start` |
 | `client.end_connect_timeout_s`, `client.end_max_time_s` | `1`, `1` | the end post of `a2a-register end` and of the listener |
 | `client.pending_connect_timeout_s`, `client.pending_max_time_s` | `1`, `2` | `a2a-pending` |
+| `client.hook_connect_timeout_s`, `client.hook_max_time_s` | `1`, `2` | `a2a-state` (`1..5` and `1..10` s) |
 
 Environment variables that remain (bootstrap, per job, tests; none of them a tunable):
 
@@ -55,6 +57,7 @@ Environment variables that remain (bootstrap, per job, tests; none of them a tun
   | `a2a-register start` | log line to `$A2A_STATE_DIR/hooks.log`; prints the SessionStart `additionalContext` with the constant line; exit 0 |
   | `a2a-register end` | log line; prints nothing; exit 0 |
   | `a2a-pending` | log line; prints the UserPromptSubmit `additionalContext` with the constant line; exit 0 |
+  | `a2a-state` | log line to `$A2A_STATE_DIR/hooks.log`; prints nothing; exit 0 |
   | `a2a-listen` | log line to `listen.log`; prints nothing (an exit 2 would wake the model for a failure of its own); exit 0 |
   | `a2a-mcp-headers` | log line to `hooks.log`; prints nothing; exit 1 |
 - The key is read **only from the key file**, first line. `A2A_API_KEY` is never read, and since Z22 it is not the MCP header's variable either: the header comes from the `headersHelper`, which reads the same file [verified: with the file missing and `A2A_API_KEY` set, no request is made]. Every script runs `unset A2A_API_KEY` first so curl does not inherit it.
@@ -175,19 +178,29 @@ The UserPromptSubmit command hook, timeout 5 in `hooks.json`, curl `--connect-ti
 - It runs with `exec 2>/dev/null` at the top, like `a2a-register`, so no shell error can reach the model; it exits 0 always [verified: corrupt and binary input and a closed stdout (a `printf` error before the fix) give exit 0 and empty stderr]. Nothing is printed for `{}`, any other status, a stall (gives up at 2 s) or a down server; exit 0 always.
 - Against the real server [verified]: nothing pending prints nothing; two pending print `[a2a] 2 pending...` once; a second prompt with the same count prints nothing (the server's announce dedupe); a changed count prints again; an unregistered session and a bad key print nothing.
 
+## 6a. `a2a-state` (Z36, WS3)
+
+The state-reporting command hook (`addressing-and-peer-trust.md` sections 6.1 and 9.1): `a2a-state working` on `UserPromptSubmit` and `a2a-state idle` on `Stop`, both with `timeout: 12` (giving 2 s headroom above the 10 s cap) in `claude/hooks.json`, curl `--connect-timeout` `client.hook_connect_timeout_s` (default `1`, bounds `1..5`) and `--max-time` `client.hook_max_time_s` (default `2`, bounds `1..10`).
+
+- Checks `$1` (`working` or `idle`, else silent exit 0), reads stdin up to 1 MiB, loads `config.json` via `a2a_load_config claude-code` (on failure logs one line to `$A2A_STATE_DIR/hooks.log`, prints nothing, exits 0), then extracts only the top-level string `.session_id` via `jq` (`^[A-Za-z0-9_-]{1,128}$`); nested objects, `prompt`, `cwd`, `transcript_path` and all other fields are ignored and never sent.
+- Checks `client.server_url` with `a2a_url_check`, reads the key via `a2a_resolve_keyfile claude-code`, and hands the bearer header to curl on stdin (`curl -K -`, `--proto =http,https`, `--noproxy '*'`).
+- Posts `{"session_id":"<sid>","state":"working"|"idle"}` to `POST /sessions/state`, discards the response body (`-o /dev/null`), prints nothing to stdout or stderr, and always exits 0.
+
 ## 7. `claude/hooks.json`
 
 Differences from the api 11.1 sketch, all deliberate:
 
-- Commands are `"${CLAUDE_PLUGIN_ROOT}/bin/<script>" ...`, not `~/.local/share/a2a-coord/current/bin/...` (decision D28's installer copy is dropped for Claude and agy by Z20 and Z21: the plugin is installed by the harness and run from its own folder). [verified, `tests/test_plugin_layout.py`: every command names an existing executable script in `bin/`, and the set of scripts is the three Claude scripts; the agy-only scripts are not in this file.] `${CLAUDE_PLUGIN_ROOT}` expansion in a plugin command hook is **[unverified]** here (live check L1).
-- `UserPromptSubmit` has two entries: the `a2a-pending` command hook first (synchronous, timeout 5), then the `a2a-listen` re-arm with `asyncRewake` (BP2, BP3, D39), in place of the HTTP hook.
+- Commands are `"${CLAUDE_PLUGIN_ROOT}/bin/<script>" ...`, not `~/.local/share/a2a-coord/current/bin/...` (decision D28's installer copy is dropped for Claude and agy by Z20 and Z21: the plugin is installed by the harness and run from its own folder). [verified, `tests/test_plugin_layout.py`: every command names an existing executable script in `bin/`, and the set of scripts is the four Claude scripts; the agy-only scripts are not in this file.] `${CLAUDE_PLUGIN_ROOT}` expansion in a plugin command hook is **[unverified]** here (live check L1).
+- `UserPromptSubmit` has three entries in one matcher group (hooks in one group run in parallel): `a2a-state working` (synchronous, timeout 12), `a2a-pending` (synchronous, timeout 5), and `a2a-listen` (`asyncRewake`, BP2, BP3, D39), in place of the HTTP hook. `Stop` has two entries in one matcher group (also running in parallel): `a2a-state idle` (synchronous, timeout 12) alongside `a2a-listen` (`asyncRewake`).
 - The top-level `description` field is used as in the plugin hooks format **[unverified]** against the loader; the shape is `{"hooks": {Event: [{"matcher"?, "hooks": [...]}]}}`, the same as `plugins/jev/claude/hooks.json`.
 
 | event | matcher | script | timeout | notes |
 | --- | --- | --- | --- | --- |
 | SessionStart | `startup\|resume\|clear\|compact` | `a2a-register start` | 10 | |
 | SessionStart | `startup\|resume\|clear` | `a2a-listen` | 604800 | `asyncRewake` |
+| Stop | | `a2a-state idle` | 12 | sync, alongside `a2a-listen` |
 | Stop | | `a2a-listen` | 604800 | `asyncRewake` |
+| UserPromptSubmit | | `a2a-state working` | 12 | sync, alongside `a2a-pending` and `a2a-listen` |
 | UserPromptSubmit | | `a2a-pending` | 5 | sync |
 | UserPromptSubmit | | `a2a-listen` | 604800 | `asyncRewake`, the re-arm after Esc |
 | SessionEnd | | `a2a-register end` | 2 | |

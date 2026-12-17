@@ -10,7 +10,7 @@
       "name": "jev",
       "source": "./plugins/jev",
       "description": "System 1 pre-flight routing, free-tier offloading, model ceiling guard and quality gates via TypeSafe Jev",
-      "version": "2.3.21"
+      "version": "2.3.22"
     },
     {
       "name": "local-transcribe",
@@ -22,7 +22,7 @@
       "name": "chrome-devtools",
       "source": "./plugins/chrome-devtools",
       "description": "Chrome browser automation and DevTools Protocol bridge",
-      "version": "1.0.0"
+      "version": "1.1.0"
     },
     {
       "name": "memory",
@@ -52,7 +52,7 @@
       "name": "coordination",
       "source": "./plugins/coordination",
       "description": "A2A coordination for side-by-side Claude Code and Antigravity sessions: session registration, idle wake and pending counts",
-      "version": "0.3.3"
+      "version": "0.3.6"
     },
     {
       "name": "clarify",

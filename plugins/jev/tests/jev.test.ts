@@ -138,7 +138,7 @@ describe('Jev Plugin Unit & Integration Tests', () => {
 
     it('assertFreeModel throws on paid models and passes free models', () => {
       expect(assertFreeModel('openrouter/free')).toBe('openrouter/free');
-      expect(assertFreeModel('cohere/north-mini-code:free')).toBe('cohere/north-mini-code:free');
+      expect(assertFreeModel('nvidia/nemotron-3-ultra-550b-a55b:free')).toBe('nvidia/nemotron-3-ultra-550b-a55b:free');
 
       expect(() => assertFreeModel('anthropic/claude-3.7-sonnet')).toThrow(/not a free model/);
       expect(() => assertFreeModel('google/gemini-2.5-pro')).toThrow(/not a free model/);
@@ -148,6 +148,23 @@ describe('Jev Plugin Unit & Integration Tests', () => {
       await expect(
         callOpenRouterFree('Test prompt', undefined, 'anthropic/claude-3.7-sonnet')
       ).rejects.toThrow(/not a free model/);
+    });
+
+    it('callOpenRouterFree fails loudly when OPENROUTER_API_KEY is missing, even if JEV_OPENROUTER_API_KEY is set', async () => {
+      const originalApiKey = process.env.OPENROUTER_API_KEY;
+      const originalJevKey = process.env.JEV_OPENROUTER_API_KEY;
+
+      delete process.env.OPENROUTER_API_KEY;
+      process.env.JEV_OPENROUTER_API_KEY = 'sk-or-jev-only-key';
+
+      try {
+        await expect(callOpenRouterFree('Test prompt')).rejects.toThrow(/OPENROUTER_API_KEY is not set/);
+      } finally {
+        if (originalApiKey) process.env.OPENROUTER_API_KEY = originalApiKey;
+        else delete process.env.OPENROUTER_API_KEY;
+        if (originalJevKey) process.env.JEV_OPENROUTER_API_KEY = originalJevKey;
+        else delete process.env.JEV_OPENROUTER_API_KEY;
+      }
     });
 
     it('callOpenRouterFree strictly throws when all free candidates fail, and never calls paid models', async () => {

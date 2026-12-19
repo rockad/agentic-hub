@@ -65,6 +65,10 @@ class Caller:
     key_id: str
     card_id: str | None = None
     handle: str | None = None
+    # True only when `handle` was proved by a binding (MCP `Mcp-Session-Id`, or the agy conversation id),
+    # not merely named by the client (`handle` argument, `X-Coord-Handle`). An approval carries a
+    # follow-up only from a bound peer handle (issue #170 point 1).
+    handle_bound: bool = False
     peer_id: str | None = None
     cards_allowed: frozenset[str] = field(default_factory=frozenset)
 

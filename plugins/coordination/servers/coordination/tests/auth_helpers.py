@@ -54,7 +54,7 @@ def make_record(
     *,
     env: str = "dev",
     pepper: str | None = None,
-    expires_in: timedelta = timedelta(days=30),
+    expires_in: timedelta = timedelta(days=3650),  # not 30: real-clock e2e tests (real server process) saw keys expire on 2026-12-15
     revoked: bool = False,
     **fields: object,
 ) -> tuple[str, ApiKeyRecord]:

@@ -6,7 +6,7 @@ import hmac
 import re
 import statistics
 import time
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from auth_helpers import NOW, make_record
@@ -129,6 +129,13 @@ def test_malformed_and_absent_tokens_are_refused():
     assert verify("nonsense", None) is Verdict.MALFORMED
     assert verify(None, None) is Verdict.MALFORMED
     assert verify("nonsense", record) is Verdict.MALFORMED
+
+
+def test_a_default_test_key_is_valid_on_the_system_clock():
+    """The real-socket tests use the same builder with the system clock, not with `NOW`."""
+    token, record = make_record("local-harness")
+    in_a_year = datetime.now(UTC) + timedelta(days=365)
+    assert verify_key(token, record, env="dev", pepper=None, now=in_a_year) is Verdict.OK
 
 
 def test_an_expired_key_is_refused():

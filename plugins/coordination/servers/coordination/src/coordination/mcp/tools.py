@@ -631,11 +631,21 @@ class McpTools:
 
     # -- identity ------------------------------------------------------------------------
 
-    def _caller(self, ctx: CallContext, handle: str | None) -> Caller:
+    async def _caller_for(self, ctx: CallContext, handle: str) -> Caller:
+        """The caller for a tool call that resolved `handle`, with `handle_bound` set only when the call proved
+        it holds the handle: an `Mcp-Session-Id` binding, or an agy conversation id. A handle the client merely
+        named (the `handle` argument fallback) is not bound (issue #170 point 1)."""
+        if self._conversation(ctx)[0] is not None:
+            bound = True
+        else:
+            bound = await self._is_bound_caller(ctx, handle)
+        return self._caller(ctx, handle, bound=bound)
+
+    def _caller(self, ctx: CallContext, handle: str | None, *, bound: bool = False) -> Caller:
         card = ctx.principal.card_id
         if ctx.principal.scope != LOCAL_HARNESS or not card:
             raise ToolError("forbidden", "This key cannot use these tools.")
-        return Caller(LOCAL_HARNESS, ctx.principal.key_id, card_id=card, handle=handle)
+        return Caller(LOCAL_HARNESS, ctx.principal.key_id, card_id=card, handle=handle, handle_bound=bound)
 
     async def _checked_handle(self, card_id: str, handle: Any) -> str:
         """A handle named by the client, accepted only if it is a live session of `card_id`."""
@@ -1149,7 +1159,7 @@ class McpTools:
 
     async def _send(self, ctx: CallContext, args: dict[str, Any]) -> dict[str, Any]:
         handle = await self._handle(ctx, args)
-        caller = self._caller(ctx, handle)
+        caller = await self._caller_for(ctx, handle)
         to = args["to"]
         task_id = args.get("task_id", "")
         if HANDLE_RE.match(to):
@@ -1216,7 +1226,7 @@ class McpTools:
 
     async def _respond(self, ctx: CallContext, args: dict[str, Any]) -> dict[str, Any]:
         handle = await self._handle(ctx, args)
-        caller = self._caller(ctx, handle)
+        caller = await self._caller_for(ctx, handle)
         text = args.get("text")
         if text is not None:
             self._size_check("text", text)
@@ -1236,7 +1246,7 @@ class McpTools:
 
     async def _cancel(self, ctx: CallContext, args: dict[str, Any]) -> dict[str, Any]:
         handle = await self._handle(ctx, args)
-        caller = self._caller(ctx, handle)
+        caller = await self._caller_for(ctx, handle)
         task_id = args["task_id"]
         state = {"task_id": task_id}
         if args.get("cursor") is not None:

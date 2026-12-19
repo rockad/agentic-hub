@@ -168,8 +168,10 @@ class McpEnv:
         return run(self.service.send_message(sender, tenant, message, metadata=meta))
 
 
-def local_caller(card: str = CARD_CLAUDE, handle: str | None = None, key_id: str = "feedfeed") -> Caller:
-    return Caller(LOCAL_HARNESS, key_id, card_id=card, handle=handle)
+def local_caller(card: str = CARD_CLAUDE, handle: str | None = None, key_id: str = "feedfeed", *, bound: bool = True) -> Caller:
+    """A local-harness caller. `bound` simulates a session that proved its handle by a binding; pass
+    `bound=False` for one that only named it (the `handle` argument, `X-Coord-Handle`)."""
+    return Caller(LOCAL_HARNESS, key_id, card_id=card, handle=handle, handle_bound=bound and handle is not None)
 
 
 def peer_caller(allowed: tuple[str, ...] = (CARD_CLAUDE,), peer: str = "peer1") -> Caller:

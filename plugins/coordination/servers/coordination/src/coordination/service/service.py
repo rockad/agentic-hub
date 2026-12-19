@@ -561,7 +561,12 @@ class CoordinationService:
             )
             if end_reason is None:
                 sender_handle = caller.handle
-                if row.peer_handle is None or sender_handle != row.peer_handle or sender_handle == row.bound_handle:
+                if (
+                    row.peer_handle is None
+                    or sender_handle != row.peer_handle
+                    or sender_handle == row.bound_handle
+                    or not caller.handle_bound
+                ):
                     end_reason = "foreign_followup"
                 else:
                     sender_sess = await self._dir.session(sender_handle)

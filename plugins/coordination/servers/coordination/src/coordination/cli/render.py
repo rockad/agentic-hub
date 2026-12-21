@@ -17,8 +17,8 @@ _CLI_CLEAN_MAX_LEN = 4096
 # Shown by `review show` and `review approve` when the question was written by a session that only named
 # its handle, not one that proved it by a binding (#170 point 1).
 UNBOUND_QUESTION_NOTICE = (
-    "  WARNING: the question below was written by a session that only named this handle; it did not prove it "
-    "holds it. Check that the question is really from your session before you approve."
+    "  WARNING: text in this task was written by a session that only named this handle; it did not prove it "
+    "holds it (see the messages marked [UNBOUND WRITER]). Check that it is really from your session before you approve."
 )
 
 
@@ -311,6 +311,8 @@ def review_show(out: TextIO, result: dict[str, Any]) -> None:
             # cleaning strips would look equal, and a peer could make a NEW message look released.
             is_released = bool(message.get("released_earlier")) if "released_earlier" in message else number < released
             marker = " [released earlier]" if show_all and is_released else ""
+            if message.get("written_by_unbound_session"):
+                marker += " [UNBOUND WRITER]"
             print("", file=out)
             print(f"--- message {clean(message.get('message_id', ''))} ({clean(message.get('role', ''))}){marker} ---", file=out)
             for part in message.get("parts", []):

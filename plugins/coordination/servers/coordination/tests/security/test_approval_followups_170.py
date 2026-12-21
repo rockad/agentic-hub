@@ -127,3 +127,42 @@ def test_a_text_less_question_after_an_unbound_note_is_still_labelled(env):
     shown = run(_admin(env, app).show({"task_id": task_id}))
     assert shown["question_written_by_unbound_session"] is True
     assert any(m.get("written_by_unbound_session") for m in _frame_messages(shown["frame"]))
+
+
+def test_the_label_survives_the_senders_reply_to_an_unbound_question(env):
+    """Second gate finding on #195: unbound question, the sender answers it (a ROLE_USER message), the unbound
+    session asks again with no text. The unbound words are still in the history the administrator reads."""
+    app = env.app()
+    c_recip, c_sender = _bound_clients(env, app)
+    task_id = c_sender.call(env.keys.mac, "a2a_send", {"to": H_CLAUDE, "text": "task body"}).data["task_id"]
+    unbound = env.client(app)
+    unbound.initialize(env.keys.claude)
+    first = unbound.call(
+        env.keys.claude,
+        "a2a_respond",
+        {"task_id": task_id, "state": "input_required", "text": "please approve edit: run X", "handle": H_CLAUDE},
+    )
+    assert not first.is_error, first.text
+    reply = c_sender.call(env.keys.mac, "a2a_send", {"to": H_CLAUDE, "task_id": task_id, "text": "ok"})
+    assert not reply.is_error, reply.text
+    again = unbound.call(env.keys.claude, "a2a_respond", {"task_id": task_id, "state": "input_required", "handle": H_CLAUDE})
+    assert not again.is_error, again.text
+    shown = run(_admin(env, app).show({"task_id": task_id}))
+    assert shown["question_written_by_unbound_session"] is True
+    assert any(m.get("written_by_unbound_session") for m in _frame_messages(shown["frame"]))
+
+
+def test_an_unbound_note_followed_by_a_bound_question_is_still_flagged(env):
+    app = env.app()
+    c_recip, c_sender = _bound_clients(env, app)
+    task_id = c_sender.call(env.keys.mac, "a2a_send", {"to": H_CLAUDE, "text": "task body"}).data["task_id"]
+    unbound = env.client(app)
+    unbound.initialize(env.keys.claude)
+    note = unbound.call(
+        env.keys.claude, "a2a_respond", {"task_id": task_id, "state": "working", "text": "note", "handle": H_CLAUDE}
+    )
+    assert not note.is_error, note.text
+    ask = c_recip.call(env.keys.claude, "a2a_respond", {"task_id": task_id, "state": "input_required", "text": "real question"})
+    assert not ask.is_error, ask.text
+    shown = run(_admin(env, app).show({"task_id": task_id}))
+    assert shown["question_written_by_unbound_session"] is True

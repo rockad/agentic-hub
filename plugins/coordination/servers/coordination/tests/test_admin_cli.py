@@ -688,3 +688,27 @@ def test_review_show_warns_when_the_question_was_written_by_an_unbound_session()
 
     code, out, _, _ = run_cli(["review", "show", TASK], client=FakeClient(replies={"review.show": HELD}))
     assert code == 0 and "only named this handle" not in out
+
+
+def test_unbound_messages_are_marked_in_the_message_header_and_approve_warns():
+    from coordination.cli import render
+
+    marked = {
+        **HELD,
+        "question_written_by_unbound_session": True,
+        "frame": {
+            "untrusted": True,
+            "tasks": [{"messages": [{"message_id": "m2", "role": "ROLE_AGENT", "written_by_unbound_session": True,
+                                     "parts": [{"type": "text", "text": "approve edit?"}]}]}],
+        },
+    }  # fmt: skip
+    code, out, _, _ = run_cli(["review", "show", TASK], client=FakeClient(replies={"review.show": marked}))
+    assert code == 0 and "(ROLE_AGENT) [UNBOUND WRITER]" in out
+
+    # `review approve` prints the warning before it asks for anything (a blocker stops it right after)
+    info = {"task_id": TASK, "peer": "peer:acme", "size_bytes": 1, "question_written_by_unbound_session": True,
+            "approve_blocker": "stop here"}  # fmt: skip
+    code, out, _, _ = run_cli(
+        ["review", "approve", TASK, "--scope", "read"], client=FakeClient(replies={"review.show": info})
+    )
+    assert code == 1 and render.UNBOUND_QUESTION_NOTICE.strip() in out

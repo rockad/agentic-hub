@@ -677,3 +677,14 @@ def test_a_peer_cannot_forge_the_text_piece_label_or_hide_a_line_break_in_a_unic
     lines = out.splitlines()
     assert [ln for ln in lines if "text piece" in ln and not ln.startswith("| ")] == ["-- text piece 1 of 2 --"]
     assert [ln for ln in lines if ln.startswith("--- end of untrusted data")] == ["--- end of untrusted data ---"]
+
+
+def test_review_show_warns_when_the_question_was_written_by_an_unbound_session():
+    from coordination.cli import render
+
+    unbound = {**HELD, "question_written_by_unbound_session": True}
+    code, out, _, _ = run_cli(["review", "show", TASK], client=FakeClient(replies={"review.show": unbound}))
+    assert code == 0 and render.UNBOUND_QUESTION_NOTICE.strip() in out
+
+    code, out, _, _ = run_cli(["review", "show", TASK], client=FakeClient(replies={"review.show": HELD}))
+    assert code == 0 and "only named this handle" not in out

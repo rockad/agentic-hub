@@ -88,6 +88,17 @@ def _digest_match(phrase: Any, expected: str) -> bool:
         return False
 
 
+def _unbound_since_last_user_message(task: pb.Task) -> bool:
+    """True when any agent message after the sender's latest message was written by a session that only named
+    its handle (#170 point 1). Not just the last message: a text-less `input_required` can follow an unbound note."""
+    for message in reversed(task.history):
+        if message.role == pb.Role.ROLE_USER:
+            return False
+        if message.role == pb.Role.ROLE_AGENT and C.message_from_unbound(message):
+            return True
+    return False
+
+
 def _coord(task: pb.Task) -> tuple[dict[str, Any], bool]:
     """The `coord` block and whether it could not be read: a NaN or infinite number in it does not serialise,
     and one such task must not break `review list` for every other task."""
@@ -489,9 +500,7 @@ class ReviewAdmin:
             "approvable": True,
             "approve_blocker": blocker,
             "permission_mode_notice": PERMISSION_MODE_NOTICE,
-            "question_written_by_unbound_session": any(
-                m.role == pb.Role.ROLE_AGENT and C.message_from_unbound(m) for m in task.history[-1:]
-            ),
+            "question_written_by_unbound_session": _unbound_since_last_user_message(task),
             "has_nonce": bool(view is not None and view.nonce is not None),
             "all": bool(every),
             "page": paged.page,

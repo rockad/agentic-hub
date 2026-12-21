@@ -964,8 +964,9 @@ class CoordinationService:
             raise Forbidden("the task is bound to another session")
 
         message = _agent_message(task_id, stored.task.context_id, text) if text else None
-        if message is not None and to_state is State.INPUT_REQUIRED and not caller.handle_bound:
-            # A question written by a session that only named its handle: the administrator is told (#170 point 1).
+        if message is not None and not caller.handle_bound:
+            # Anything written by a session that only named its handle is stamped, whatever the state, so the
+            # administrator is told even when a text-less input_required follows an unbound note (#170 point 1).
             message.metadata.update({C.KEY: {"fromUnbound": True}})
         art = [_artifact(a) for a in artifacts]
         current = logical_state(stored.task)

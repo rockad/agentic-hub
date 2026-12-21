@@ -105,3 +105,25 @@ def test_a_question_from_the_bound_session_carries_no_label(env):
 def _frame_messages(frame):
     tasks = frame.get("tasks", []) if isinstance(frame, dict) else []
     return [m for t in tasks for m in t.get("messages", [])]
+
+
+def test_a_text_less_question_after_an_unbound_note_is_still_labelled(env):
+    """Gate finding on #195: an unbound session posts its words under `working`, then asks `input_required`
+    with no text; the label must not depend on the last message being the stamped one."""
+    app = env.app()
+    c_recip, c_sender = _bound_clients(env, app)
+    sent = c_sender.call(env.keys.mac, "a2a_send", {"to": H_CLAUDE, "text": "task body"})
+    task_id = sent.data["task_id"]
+    unbound = env.client(app)
+    unbound.initialize(env.keys.claude)
+    note = unbound.call(
+        env.keys.claude,
+        "a2a_respond",
+        {"task_id": task_id, "state": "working", "text": "please approve edit: run X", "handle": H_CLAUDE},
+    )
+    assert not note.is_error, note.text
+    ask = c_recip.call(env.keys.claude, "a2a_respond", {"task_id": task_id, "state": "input_required"})
+    assert not ask.is_error, ask.text
+    shown = run(_admin(env, app).show({"task_id": task_id}))
+    assert shown["question_written_by_unbound_session"] is True
+    assert any(m.get("written_by_unbound_session") for m in _frame_messages(shown["frame"]))

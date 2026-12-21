@@ -37,6 +37,8 @@ def test_approval_sentence_and_scope_constants_are_pinned_and_ascii():
     assert "approved at a terminal by your user's administrator" in approval_sentence
     assert "permission mode" in approval_sentence
     assert "after_approval" in approval_sentence
+    assert "The approval holds only while your latest read of the task still shows the approval field" in approval_sentence
+    assert "stop acting under it" in approval_sentence
     for never_word in ("push", "publish", "send", "delete", "secrets", "spending", "settings"):
         assert never_word in approval_sentence
 

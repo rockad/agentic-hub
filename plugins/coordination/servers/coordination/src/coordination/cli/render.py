@@ -14,6 +14,13 @@ from coordination.text_sanitize import sanitize_preview
 #: Upper bound for single-line CLI cell sanitization so URLs and diagnostic messages are not truncated.
 _CLI_CLEAN_MAX_LEN = 4096
 
+# Shown by `review show` and `review approve` when the question was written by a session that only named
+# its handle, not one that proved it by a binding (#170 point 1).
+UNBOUND_QUESTION_NOTICE = (
+    "  WARNING: text in this task was written by a session that only named this handle; it did not prove it "
+    "holds it (see the messages marked [UNBOUND WRITER]). Check that it is really from your session before you approve."
+)
+
 
 def clean(value: object) -> str:
     """`value` as single-line text with escape sequences, controls, and bidi overrides removed."""
@@ -267,6 +274,8 @@ def review_show(out: TextIO, result: dict[str, Any]) -> None:
         file=out,
     )
     print(f"  size:     {result['size_bytes']} bytes", file=out)
+    if result.get("question_written_by_unbound_session"):
+        print(UNBOUND_QUESTION_NOTICE, file=out)
     if result.get("permission_mode_notice"):
         print(f"  notice:   {result['permission_mode_notice']}", file=out)
     if result.get("approve_blocker"):
@@ -302,6 +311,8 @@ def review_show(out: TextIO, result: dict[str, Any]) -> None:
             # cleaning strips would look equal, and a peer could make a NEW message look released.
             is_released = bool(message.get("released_earlier")) if "released_earlier" in message else number < released
             marker = " [released earlier]" if show_all and is_released else ""
+            if message.get("written_by_unbound_session"):
+                marker += " [UNBOUND WRITER]"
             print("", file=out)
             print(f"--- message {clean(message.get('message_id', ''))} ({clean(message.get('role', ''))}){marker} ---", file=out)
             for part in message.get("parts", []):

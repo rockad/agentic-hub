@@ -964,6 +964,9 @@ class CoordinationService:
             raise Forbidden("the task is bound to another session")
 
         message = _agent_message(task_id, stored.task.context_id, text) if text else None
+        if message is not None and to_state is State.INPUT_REQUIRED and not caller.handle_bound:
+            # A question written by a session that only named its handle: the administrator is told (#170 point 1).
+            message.metadata.update({C.KEY: {"fromUnbound": True}})
         art = [_artifact(a) for a in artifacts]
         current = logical_state(stored.task)
         if to_state is State.WORKING and current is State.WORKING:
@@ -1383,7 +1386,13 @@ class CoordinationService:
             index_update=lambda _b, _a: {
                 "offer_count": 0,
                 "last_offered_at": None,
-                "next_offer_at": now,
+                # Offered afresh: a window to list it, as a follow-up gets (#170 point 3). `now` made the task due
+                # for requeue at once, so a session that did not list within one sweep lost it to a sibling.
+                "next_offer_at": (
+                    now + timedelta(seconds=self._s.reoffer_after_s)
+                    if index.addressing == "card" and index.to_handle is not None
+                    else None
+                ),
                 "expires_at": now + timedelta(hours=self._s.submitted_ttl_h),
             },
             tx_pre=tx_pre,

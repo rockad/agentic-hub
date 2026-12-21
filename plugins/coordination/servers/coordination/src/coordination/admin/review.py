@@ -489,6 +489,9 @@ class ReviewAdmin:
             "approvable": True,
             "approve_blocker": blocker,
             "permission_mode_notice": PERMISSION_MODE_NOTICE,
+            "question_written_by_unbound_session": any(
+                m.role == pb.Role.ROLE_AGENT and C.message_from_unbound(m) for m in task.history[-1:]
+            ),
             "has_nonce": bool(view is not None and view.nonce is not None),
             "all": bool(every),
             "page": paged.page,

@@ -321,6 +321,8 @@ class _Cli:
         if info.get("alias"):
             print(f"  alias:            {render.clean(info['alias'])}", file=self.out)
         print(f"  rebound_at:       {render.ts(info.get('rebound_at'))}", file=self.out)
+        if info.get("question_written_by_unbound_session"):
+            print(render.UNBOUND_QUESTION_NOTICE, file=self.out)
         if info.get("permission_mode_notice"):
             print(f"  {info['permission_mode_notice']}", file=self.out)
         if info.get("approve_blocker"):
@@ -349,7 +351,11 @@ class _Cli:
         if not confirm(self.terminal, f"Type '{phrase}' to revoke this approval: ", phrase):
             return self.fail("the phrase did not match; nothing was revoked")
         self.client.call("review.revoke", {"task_id": a.task_id, "phrase": phrase})
-        print(f"approval for task {render.clean(a.task_id)} revoked", file=self.out)
+        print(
+            f"approval for task {render.clean(a.task_id)} revoked; a turn the session is already running is not "
+            "interrupted, and the session sees the change at its next read of the task",
+            file=self.out,
+        )
         return 0
 
     # -- alias ------------------------------------------------------------------------------

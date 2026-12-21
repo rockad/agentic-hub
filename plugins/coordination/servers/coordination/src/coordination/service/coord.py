@@ -148,3 +148,12 @@ def review_view_pages(task: pb.Task, history_len: int, total_pages: int) -> froz
     if any(p is None or not 1 <= p <= total_pages for p in pages):
         return frozenset()
     return frozenset(p for p in pages if p is not None)
+
+
+def message_from_unbound(message: pb.Message) -> bool:
+    """True when the server stamped this message as written by a session that only named its handle
+    (the `handle` argument fallback), not one that proved it by a binding (`coord.fromUnbound`, #170 point 1)."""
+    if KEY not in message.metadata:
+        return False
+    value = json_format.MessageToDict(message.metadata).get(KEY)
+    return isinstance(value, dict) and value.get("fromUnbound") is True

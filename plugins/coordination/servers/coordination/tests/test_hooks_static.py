@@ -71,9 +71,13 @@ def test_session_start_registers_first_on_four_sources_and_arms_the_listener_on_
 
 
 def test_stop_and_user_prompt_submit_arm_the_listener_and_the_prompt_hook_reports_the_count_first(hooks):
-    (stop_state, stop) = entries(hooks, "Stop")
+    (stop_state, stop_ensure, stop) = entries(hooks, "Stop")
     assert stop_state["command"].endswith('/bin/a2a-state" idle') and not stop_state.get("asyncRewake") and stop_state["timeout"] == 12
     assert stop["command"].endswith('/bin/a2a-listen"') and stop["asyncRewake"] is True and stop["timeout"] == TIMEOUT_WEEK
+    # `ensure` on Stop: synchronous, silent (Stop stdout never reaches the model), before the async listener, in the
+    # same single matcher group as `a2a-state idle` so the three run in parallel
+    assert stop_ensure["command"].endswith('/bin/a2a-register" ensure') and not stop_ensure.get("asyncRewake") and stop_ensure["timeout"] == 10
+    assert len(hooks["hooks"]["Stop"]) == 1
     prompt_hooks = entries(hooks, "UserPromptSubmit")
     assert len(prompt_hooks) == 4
     # the commands of the other three are unchanged; `ensure` is the fourth (parallel in one matcher group)

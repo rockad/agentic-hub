@@ -336,6 +336,7 @@ def test_a2a_url_check_refuses_http_to_a_host_that_is_not_loopback_with_2(url):
 HOOKS = [
     ("bin/a2a-register", ["start"], "SessionStart"),
     ("bin/a2a-register", ["ensure"], "UserPromptSubmit"),
+    ("bin/a2a-register", ["ensure"], "Stop"),
     ("bin/a2a-register", ["end"], "SessionEnd"),
     ("bin/a2a-pending", [], "UserPromptSubmit"),
     ("bin/a2a-state", ["working"], "UserPromptSubmit"),

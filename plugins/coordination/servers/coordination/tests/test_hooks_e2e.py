@@ -159,18 +159,33 @@ def test_ensure_registers_a_session_that_never_saw_session_start_and_a_second_ca
     later `ensure` makes no request (an ended session shows it: the second call must not revive it)."""
     assert sessions(real) == []
     r = run_script(scripts["a2a-register"], ["ensure"], stdin=hook_json("UserPromptSubmit", sid=SID2, prompt="hi"), env=real())
-    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+    assert (r.returncode, r.stderr) == (0, "")
     (row,) = sessions(real)
-    assert row["handle"] == f"{CARD_CLAUDE}/{SID2[:8]}~{SID2[:8]}" and row["liveness"] in ("registered", "active")
+    new_handle = f"{CARD_CLAUDE}/{SID2[:8]}~{SID2[:8]}"
+    assert row["handle"] == new_handle and row["liveness"] in ("registered", "active")
+    out = json.loads(r.stdout)["hookSpecificOutput"]
+    assert out["hookEventName"] == "UserPromptSubmit" and f"NEW handle: {new_handle}." in out["additionalContext"]
     assert (real.state / f"registered-{SID2}").is_file()
     # end it on the server, then a second ensure: the marker means no request, so it stays ended
     run_script(scripts["a2a-register"], ["end"], stdin=hook_json("SessionEnd", sid=SID2), env=real())
     assert sessions(real) == []
-    r = run_script(scripts["a2a-register"], ["ensure"], stdin=hook_json("UserPromptSubmit", sid=SID2, prompt="again"), env=real())
-    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+    for event in ("UserPromptSubmit", "Stop"):
+        r = run_script(scripts["a2a-register"], ["ensure"], stdin=hook_json(event, sid=SID2, prompt="again"), env=real())
+        assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
     assert sessions(real) == [], "ensure must not revive an ended session"
     (row,) = sessions(real, include_ended="1")
     assert row["liveness"] == "ended"
+
+
+def test_ensure_from_stop_registers_silently_and_the_next_prompt_announces_the_handle_once(scripts, real):
+    r = run_script(scripts["a2a-register"], ["ensure"], stdin=hook_json("Stop", sid=SID2), env=real())
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+    (row,) = sessions(real)
+    handle = row["handle"]
+    r = run_script(scripts["a2a-register"], ["ensure"], stdin=hook_json("UserPromptSubmit", sid=SID2, prompt="hi"), env=real())
+    assert f"NEW handle: {handle}." in json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
+    r = run_script(scripts["a2a-register"], ["ensure"], stdin=hook_json("UserPromptSubmit", sid=SID2, prompt="hi"), env=real())
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
 
 
 def test_a_key_of_another_card_cannot_register_a_claude_session(scripts, real):

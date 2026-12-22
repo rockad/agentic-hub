@@ -303,7 +303,7 @@ wheels = [
 
 [[package]]
 name = "coordination"
-version = "0.3.9"
+version = "0.3.10"
 source = { editable = "." }
 dependencies = [
     { name = "a2a-sdk", extra = ["db-cli", "http-server", "postgresql"] },

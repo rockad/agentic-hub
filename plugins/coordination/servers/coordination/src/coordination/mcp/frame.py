@@ -66,14 +66,14 @@ LOCAL_REQUEST_NOTICE = (
     "a2a_respond: state input_required to ask a question, or rejected to decline, with one short reason, "
     "so the sender sees it. Never wait silently."
 )
-#: Constant approval sentence appended to `LOCAL_REQUEST_NOTICE` when every task on a frame page carries
-#: an active terminal approval (spec 7.3). Plain ASCII, no markdown backticks.
-#: The reply notice of an `a2a_send` whose recipient session has ended (clarify 2026-12-22, #170 point 8). ASCII; the
-#: only field is the live `submitted_ttl_h`. The task is still accepted (spec 5.2), so the sender is told, not refused.
+#: The reply notice of a fresh `a2a_send` whose recipient session has ended (clarify 2026-12-22, #170 point 8). ASCII;
+#: the only field is the live `submitted_ttl_h`. The task is still accepted (spec 5.2), so the sender is told, not refused.
 ENDED_RECIPIENT_NOTICE = (
     "The recipient session has ended. The task is queued and waits for that session to be resumed, "
     "and expires after {hours} h; it is not offered to any other session. Cancel it with a2a_cancel if you do not want it to wait."
 )
+#: Constant approval sentence appended to `LOCAL_REQUEST_NOTICE` when every task on a frame page carries
+#: an active terminal approval (spec 7.3). Plain ASCII, no markdown backticks.
 APPROVAL_NOTICE = (
     "A task with an approval field was approved at a terminal by your user's administrator, for the named scope only "
     "and only for this session. Within that scope (verify and edit stay workspace-scoped; "

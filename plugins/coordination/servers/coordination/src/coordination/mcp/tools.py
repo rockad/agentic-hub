@@ -1196,8 +1196,10 @@ class McpTools:
             task = await self._settle(caller, task, wait)
         inc, rec = await self._recipient_for(caller, task)
         summary = self._send_summary(task, recipient=rec, include_recipient=inc)
-        if inc and rec is not None and rec.get("liveness") == "ended":
+        fresh = not args.get("task_id") and task.status.state == pb.TaskState.TASK_STATE_SUBMITTED
+        if fresh and inc and rec is not None and rec.get("liveness") == "ended":
             # Accepted and orphaned on purpose (spec 5.2, a resumed session can still pick it up), so say it in words.
+            # Only a fresh, still-SUBMITTED send: a follow-up or a task that moved on has other lifetimes and wording.
             summary["notice"] = ENDED_RECIPIENT_NOTICE.format(hours=tunables.get().submitted_ttl_h)
         return ok(summary)
 

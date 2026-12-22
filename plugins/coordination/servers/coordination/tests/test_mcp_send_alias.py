@@ -161,3 +161,20 @@ def test_a_send_to_a_live_session_carries_no_notice(env):
     res = sender.call(env.keys.claude, "a2a_send", {"to": H_CLAUDE2, "text": "hello"})
     assert not res.is_error, res.text
     assert "notice" not in res.data
+
+
+def test_a_follow_up_to_a_working_task_of_an_ended_session_carries_no_notice(env):
+    """Gate finding on #197: the notice says "queued"; a follow-up on a WORKING task has another lifetime."""
+    app = env.app()
+    env.add_session(H_CLAUDE)
+    env.add_session(H_CLAUDE2)
+    sender = _bound(env, env.keys.claude, H_CLAUDE, app)
+    recipient = _bound(env, env.keys.claude, H_CLAUDE2, app)
+    task_id = sender.call(env.keys.claude, "a2a_send", {"to": H_CLAUDE2, "text": "start"}).data["task_id"]
+    working = recipient.call(env.keys.claude, "a2a_respond", {"task_id": task_id, "state": "working", "text": "on it"})
+    assert not working.is_error, working.text
+    env.end_session(H_CLAUDE2)
+    res = sender.call(env.keys.claude, "a2a_send", {"to": H_CLAUDE2, "task_id": task_id, "text": "more"})
+    assert not res.is_error, res.text
+    assert res.data["state"] == "TASK_STATE_WORKING" and res.data["recipient"]["liveness"] == "ended"
+    assert "notice" not in res.data

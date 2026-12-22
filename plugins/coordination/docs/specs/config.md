@@ -223,7 +223,7 @@ Class: `file only` keys are set in the file; an `env override` key can also be s
 | `A2A_COMPOSE_FILE` | bootstrap | `<plugin>/docker-compose.yml` | Compose file the host commands use. |
 | `A2A_COMPOSE_PROJECT` | bootstrap | `coordination` | Compose project name the host commands use. |
 | `A2A_STATE_DIR` | bootstrap | `${XDG_STATE_HOME:-~/.local/state}/a2a-coord` | Hooks: where markers and the logs live. |
-| `A2A_PROC_DIR` | bootstrap | `/proc` | Hooks: where the owner's /proc/<pid>/status is read (a test seam). |
+| `A2A_PROC_DIR` | bootstrap | `/proc` | Hooks: where the owner's /proc/<pid>/status (and, for the agy `/clear` cleanup, the ancestors' status and comm) is read (a test seam). |
 | `A2A_OWNER_PID` | per job | unset | Pid whose death ends a listener; default CLAUDE_PID, else the parent pid. |
 | `A2A_LOG_LEVEL` | env override | key `server.log_level` | Wins over the file for one run. |
 | `A2A_ROUTE` | env override | key `client.a2a_route` | Wins over the file for one run. |

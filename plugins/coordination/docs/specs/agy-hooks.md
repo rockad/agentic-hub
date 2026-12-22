@@ -19,14 +19,27 @@ No server code was changed.
 
 ## 2. Hook input and output shapes
 
-Input (hook JSON on stdin, camelCase). Only two keys are read.
+Input (hook JSON on stdin, camelCase). Only three keys are read (`rootConversationId`, `SessionStart` only, see below).
 
 | Key | Where recorded | Used for |
 | --- | --- | --- |
 | `conversationId` | SP2 A2 (`SessionStart` stdin), SP3 P2 (`PreInvocation` stdin keys) [verified by the spike] | the harness session id: `POST /sessions` body and `/wake/pending?session=` |
 | `workspacePaths` (a list) | SP2 A2, SP3 P2 and P8 [verified by the spike] | the opt-out marker, first entry only **[design]** |
+| `rootConversationId` (`SessionStart` only) | live probe on agy 1.6.1, 2026-12-22 [verified] | root versus subagent event, for the `/clear` cleanup; compared with `conversationId`, never sent anywhere |
 
-The full key list of the `PreInvocation` input is recorded (SP3 P2: `artifactDirectoryPath`, `conversationId`, `cwd`, `hookEventName`, `initialNumSteps`, `invocationNum`, `lastUserInput`, `modelName`, `transcriptPath`, `workspacePaths`). The full key list of the `SessionStart` input is **[design, open]**: SP2 logged it (`stdin_keys`) but the results file records only `conversationId` and `workspacePaths`. Nothing else is read, so the scripts do not depend on it. SP3 P8 saw the hook's own working directory is the directory of `hooks.json`, not the workspace, which is why the marker is looked for under `workspacePaths[0]`, not `cwd`.
+The full key list of the `PreInvocation` input is recorded (SP3 P2: `artifactDirectoryPath`, `conversationId`, `cwd`, `hookEventName`, `initialNumSteps`, `invocationNum`, `lastUserInput`, `modelName`, `transcriptPath`, `workspacePaths`). The full key list of the `SessionStart` input is **[verified]** by a live probe on agy 1.6.1 (2026-12-22, a scratch workspace hook that logged the stdin of every event): `artifactDirectoryPath`, `conversationId`, `cwd`, `hookEventName`, `lastUserInput`, `modelName`, `rootConversationId`, `transcriptPath`, `workspacePaths`. There is **no** `source` key and no other `/clear` marker. What the three events looked like:
+
+| Event | `conversationId` | `rootConversationId` | `lastUserInput` |
+| --- | --- | --- | --- |
+| startup (fires on the first prompt, not at launch) | `c1` | `c1` (its own) | the prompt |
+| after `/clear`, on the next prompt | `c2` (new) | `c2` (its own) | the prompt |
+| `invoke_subagent` child | `c3` | `c2` (the parent's) | empty |
+
+- **Root versus subagent [verified]:** a root conversation (startup or after `/clear`) has `rootConversationId == conversationId`; a subagent has `rootConversationId != conversationId` and an empty `lastUserInput`. The hook reads `rootConversationId` and treats only a present, non-empty value equal to `conversationId` as a root event. An absent or empty one is **unknown** and fails closed: the `/clear` cleanup does nothing (the registration is the ordinary one).
+- **`/clear` is not identifiable from stdin [verified]:** it is a new root conversation, indistinguishable from a startup, and the old conversation gets no end event.
+- **`$PPID` is no pairing key [verified]:** it is a short-lived `sh` and differed between the three events. The ancestor chain of the hook script (and of an agy tool shell) does contain one long-lived process whose `/proc/<pid>/comm` is `agy`, the same pid for the startup, the `/clear` and the subagent events (chain: the hook script, `sh`, `agy`, then the terminal multiplexer). That pid is the pairing key of the `/clear` cleanup below.
+
+Only `conversationId`, `rootConversationId` and `workspacePaths` are read. SP3 P8 saw the hook's own working directory is the directory of `hooks.json`, not the workspace, which is why the marker is looked for under `workspacePaths[0]`, not `cwd`.
 
 Output.
 
@@ -196,3 +209,31 @@ What is in the code:
 Tests: `tests/test_agy_listen.py` (the listener against a stub, modelled on `test_hooks_listen.py`), `tests/test_agy_wake_e2e.py` (the listener and both hooks against the real server and Postgres), `tests/test_agy_hooks.py` (re-arm line, advert clause), `tests/test_wake_opt_in.py`, `tests/test_plugin_layout.py` and `tests/test_doctor.py`. All hook tests run under `pytest -m hooks`.
 
 Not covered: whether `agy remote-control` or the daemon unloads an idle conversation (the spike did not cover it); a sandboxed agy that refuses the background command (C4 saw no refusal); the shared loop for listen and pending in `a2a-lib.sh` (AW5, a later phase, plan only).
+
+## 12. /clear cleanup
+
+Problem: in agy, `/clear` starts a new root conversation (a new `conversationId`, a fresh `SessionStart`), and agy has no `SessionEnd` hook, so nothing ends the old conversation. Its session stays registered `active`, and an armed `a2a-agy-listen` of the old conversation keeps parking on the server (it pollutes `newest_listening` and the card queue) until the idle sweep. `/clear` cannot be recognised on stdin (section 2), so `a2a-agy-session` pairs the old and the new conversation through the `agy` process they share.
+
+What `bin/a2a-agy-session` does, before its normal registration (so a failure there cannot touch it) and with every failure silent, stdout byte-identical to a run without the cleanup, exit 0:
+
+1. Reads `rootConversationId` like `conversationId`. **Root event**: it is present, non-empty and equal to `conversationId`. **Subagent event**: non-empty and different. **Unknown**: absent or empty (an older agy, a changed payload). Only a root event runs the cleanup; a subagent or unknown event runs today's behaviour unchanged and touches no pairing state (fail closed: a missing key must not be taken for a root, or a subagent of an agy without the key could end its parent).
+2. Finds `AGY_PID`: it walks the ancestors from its own parent (`/proc/<pid>/status` `PPid:`, at most 32 steps, `A2A_PROC_DIR` is the test seam, default `/proc`) and takes the nearest whose `/proc/<pid>/comm` is exactly `agy`. None found (no `/proc`, no such ancestor): the whole cleanup is skipped, nothing is written.
+3. State, under `$A2A_STATE_DIR` (the directory the hooks already use for `hooks.log`, checked and made 0700 by `a2a_state_dir`): `agy-conv/<AGY_PID>` holds one line `<conversationId> <card>` (mode 0600, written by rename); `agy-listen/<conversationId>` holds the pid of that conversation's armed listener, written by `a2a-agy-listen` on start (`$$`) and removed on every exit path (only while it still holds its own pid, so a superseded listener does not delete its successor's record).
+4. On a root event with an `AGY_PID`: if `agy-conv/<AGY_PID>` names a different conversation, that one was abandoned by `/clear`. The hook (a) reads `agy-listen/<old>` and, only if the pid is a plain number of at most 9 digits, alive, and `/proc/<pid>/cmdline` ends with the arguments `a2a-agy-listen <old>` (the script name followed by exactly the old conversation id, NULs read as blanks), sends it SIGTERM (a pid reused by another program, by `less bin/a2a-agy-listen`, or by the listener of another conversation is never signalled), and removes the record; a symlinked `agy-conv` or `agy-listen` directory, or a symlinked `agy-conv/<pid>` or record file, is never read or written through; (b) posts `/sessions/end` with `{"card":"<card>","harness_session_id":"<old>"}`, same curl pattern, key on stdin and base URL as the registration, result ignored, but with a fixed small budget: total limit `min(max_time_s, 1.5 s)` and connect timeout `min(session_connect_timeout_s, 1 s)`. The hook timeout is 10 s and `max_time_s` may be 4 s, so the extra sequential call must not be allowed the same limit as the registration calls (a stalled `/sessions/end` costs at most about 1.5 s) [verified: `test_a_stalled_end_call_does_not_hold_the_hook_beyond_its_cap`]; (c) overwrites `agy-conv/<AGY_PID>` with `<conversationId> <card>`. The same id again (a re-fire) ends nothing. A root event always rewrites the file after the cleanup.
+5. Both values read back from `agy-conv` are validated before they go into a request body: the conversation id against the shape the server accepts (`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`), the card as `antigravity@<machine>` (machine `[a-z0-9-]`, 1 to 32), exactly two fields. A file that fails the check ends nothing and is overwritten.
+
+The SessionStart line gets no notice about any of this: it stays byte-constant (section 2).
+
+Limits:
+
+- Only conversations that are **replaced inside one live `agy` process** are cleaned. Ctrl-C or killing agy still leaves the registration (and a listener that outlives its owner ends by its owner watch) to the idle sweep.
+- **One conversation per CLI process is assumed.** Two root conversations alive in one `agy` process at once would end each other's registration; the probe saw `/clear` replace, not add.
+- A stale `agy-conv` file whose agy process died stays until another agy process gets the **same pid**. The first root event under that pid then ends the recorded conversation. That is usually harmless (its process is gone), but not always: a conversation that was resumed in another agy process in the meantime would be ended too. Dropping files whose recorded pid is no longer a live `agy` (`/proc/<pid>/comm`) in the same hook run would narrow this; it is **not done** (known limit, kept small on purpose). The listener check (pid, then exact argv) keeps a reused listener pid safe.
+- SIGKILL (of agy or of a listener) cannot be trapped and leaves its pid record behind. That is harmless: the hook checks that the pid is alive and that its command line is that conversation's listener before it signals anything, and the next listener of the conversation overwrites the record.
+- **[unverified]** What agy does when the SIGTERMed background `a2a-agy-listen` of the abandoned conversation exits: it may report a finished background command into the new conversation (the wake mechanism resumes an idle session when such a command ends, section 11). The listener prints nothing on SIGTERM and exits 0, so any such report is empty of a2a text; it was not observed either way.
+- The pairing needs `/proc`: on a host without it (macOS) no `agy` ancestor is found and the cleanup does nothing there **[design, open]** (a `ps` walk would need the same cmdline check for the listener).
+- A failed `/sessions/end` (server down, 4xx or 5xx) is not retried; the pairing still moves on to the new conversation and the idle sweep ends the old one.
+
+The listener writes its pid record only after its TERM, INT, HUP and EXIT traps are installed, so no exit path can leave it behind.
+
+Tests: `tests/test_agy_clear_cleanup.py` (the rotation, subagent and missing/empty `rootConversationId` non-interference, no `agy` ancestor, same id twice, another `agy` pid, a failing or timing-out `/sessions/end` and its time cap, a tampered pairing file or listener record, a non-listener pid, another conversation's listener, a `less`-style command line, symlinked state paths, 0600/0700 modes), `tests/test_agy_listen.py` (the pid record is written and removed, also on SIGTERM), `tests/test_agy_hooks_e2e.py` (real server: the old handle shows `ended`, the new one `active`), `tests/test_agy_wake_e2e.py` (real server and a real parked listener: the hook stops it, ends the old session and stays quick) [verified]. Against a live agy the pairing rests on the 2026-12-22 probe only **[unverified]** end to end.

@@ -22,6 +22,8 @@ Needs Docker like the rest of the Postgres suite. No agy is run.
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 
 import httpx
 import pytest
@@ -33,6 +35,7 @@ from agy_hook_helpers import (
     hook_input,
     pending_line,
     run_hook,
+    script,
     write_key_file,
 )
 from auth_helpers import bearer
@@ -208,3 +211,47 @@ def test_the_printed_handle_is_the_one_a_tool_call_bound_by_conversation_id_reso
     assert r.status_code == 200, r.text
     assert HANDLE_A in r.text
     assert len(listed(served, HANDLE_A)) == 1  # registered once: the hook's registration was found, not duplicated
+
+
+def test_a_clear_ends_the_old_conversation_on_the_real_server(served, agy_env, tmp_path):  # noqa: F811
+    """/clear: a new root conversation under the same (fake) agy process. The real server shows the old
+    handle ended and the new one active, and the hook's stdout is the ordinary registration line."""
+    state = tmp_path / "state"
+    state.mkdir()
+    state.chmod(0o700)
+    procdir = tmp_path / "proc"
+    procdir.mkdir()
+    env = {**agy_env, "A2A_STATE_DIR": str(state), "A2A_PROC_DIR": str(procdir)}
+    conv_new = "0a1b2c3d-0000-4000-8000-0000000000c3"
+    handle_new = f"{CARD_AGY}/0a1b2c3d~0a1b2c3d"
+
+    def fire(conv: str, n: int):
+        go = tmp_path / f"go{n}"
+        runner = shutil.which("dash")
+        parent = subprocess.Popen(
+            ["sh", "-c", 'while [ ! -e "$0" ]; do sleep 0.02; done; "$1" "$2"; :', str(go), runner, str(script(SESSION))],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+        )  # fmt: skip
+        for pid, comm, ppid in ((parent.pid, "sh", 900001), (900001, "agy", 0)):
+            (procdir / str(pid)).mkdir(exist_ok=True)
+            (procdir / str(pid) / "comm").write_text(comm + "\n")
+            (procdir / str(pid) / "status").write_text(f"Name:\t{comm}\nPPid:\t{ppid}\n")
+        go.write_text("")
+        out, err = parent.communicate(hook_input(conv, event="SessionStart", root=conv), timeout=30)
+        assert (parent.returncode, err) == (0, "")
+        return out
+
+    assert HANDLE_A in fire(CONV_A, 0)
+    assert [r["liveness"] for r in listed_with_ended(served, HANDLE_A)] == ["active"]
+
+    assert handle_new in fire(conv_new, 1)
+    assert [r["liveness"] for r in listed_with_ended(served, HANDLE_A)] == ["ended"]
+    assert [r["liveness"] for r in listed_with_ended(served, handle_new)] == ["active"]
+
+
+def listed_with_ended(served, handle: str) -> list[dict]:  # noqa: F811
+    r = httpx.get(
+        f"{served.url}/sessions", params={"handle": handle, "include_ended": "1"}, headers=bearer(served.env.keys.agy), timeout=30
+    )
+    assert r.status_code == 200, r.text
+    return r.json()["sessions"]

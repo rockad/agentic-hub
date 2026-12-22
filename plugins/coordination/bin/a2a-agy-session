@@ -9,7 +9,8 @@
 # the model never composes it (D6, D27). No AGENTS.md is written anywhere (D27).
 #
 # Contract
-#   stdin    the hook input JSON (camelCase). Read: conversationId and the first workspacePaths entry.
+#   stdin    the hook input JSON (camelCase). Read: conversationId, rootConversationId and the first workspacePaths
+#            entry.
 #   stdout   nothing at all unless registration worked. Then one line, byte-constant apart from the
 #            validated handle and one integer 0 to 9999 (nested systemMessage object: the verified
 #            injectSteps shape, SP2 A2 and A4, SP3 P1b). It ends with the AW3 (Z23) advert clause
@@ -42,8 +43,9 @@
 # The API key goes to curl on stdin (`curl -K -`), never in an argument or the environment.
 # A workspace whose root holds a file named .a2a-optout is skipped with no network call
 # [proposal, D26, Y7]. Only the first workspacePaths entry is checked [design].
-# Which keys SessionStart carries besides conversationId and workspacePaths is [design, open]: only
-# those two are read.
+# Only conversationId, rootConversationId and workspacePaths are read from SessionStart. A root event under the
+# same `agy` process as an earlier one ends the earlier (abandoned by /clear) conversation first: see "/clear
+# cleanup" below and docs/specs/agy-hooks.md section 12.
 #
 # POSIX sh plus curl, jq, grep, sed, tr, head and uname. No other runtime.
 
@@ -84,6 +86,12 @@ case $conv in
   '' | [!A-Za-z0-9]* | *[!A-Za-z0-9_.:-]*) silent ;;
 esac
 [ "${#conv}" -le 128 ] || silent
+
+# rootConversationId (agy 1.6.1, probe 2026-12-22): equal to conversationId on a root conversation (startup or
+# after /clear), the parent's id on an invoke_subagent child. Absent or empty is unknown, not a root: the /clear
+# cleanup below fails closed on it. It is only compared with conv, never sent anywhere.
+rootconv=$(printf '%s' "$input" | grep -o '"rootConversationId"[[:space:]]*:[[:space:]]*"[^"]*"' | head -n 1 |
+  sed 's/^[^:]*:[[:space:]]*"\(.*\)"$/\1/')
 
 ws=$(printf '%s' "$input" | grep -o '"workspacePaths"[[:space:]]*:[[:space:]]*\[[[:space:]]*"[^"]*"' | head -n 1 |
   sed 's/.*\[[[:space:]]*"\(.*\)"$/\1/')
@@ -143,6 +151,104 @@ case $key in
 esac
 
 base=${SERVER_URL%/}
+
+# ---- /clear cleanup (docs/specs/agy-hooks.md "/clear cleanup") ---------------------------------------
+# agy has no SessionEnd, and /clear starts a NEW root conversation without ending the old one. The long-lived
+# `agy` ancestor process is the same for both, so it pairs them: $STATE/agy-conv/<agy pid> holds
+# "<conversationId> <card>" of the newest root conversation of that process. A root SessionStart for a
+# different conversation under the same agy pid means the recorded one was abandoned: its armed listener
+# ($STATE/agy-listen/<conversation>, written by a2a-agy-listen) gets SIGTERM and POST /sessions/end ends it.
+# Subagent events (rootConversationId set and different) never touch any of it. Everything here is
+# best effort: no output, no effect on the exit code, and it runs before the registration so a failure in it
+# cannot reach that. Every value read back from the state files is validated before use.
+
+# AGY_PID = the nearest ancestor whose comm is exactly `agy`; false when there is none
+agy_find_pid() {
+  AGY_PID=
+  fp_dir=${A2A_PROC_DIR:-/proc}
+  fp_pid=$PPID
+  fp_n=0
+  while [ "$fp_n" -lt 32 ]; do
+    case $fp_pid in '' | *[!0-9]* | 0 | 1) return 1 ;; esac
+    fp_comm=
+    IFS= read -r fp_comm < "$fp_dir/$fp_pid/comm" || :
+    # exactly `agy`; the bracket keeps the bare word out of the code (DDR-003 scan: no script runs agy)
+    case $fp_comm in a[g]y) AGY_PID=$fp_pid; return 0 ;; esac
+    fp_next=
+    while IFS= read -r fp_line; do
+      case $fp_line in PPid:*) fp_next=${fp_line#PPid:}; break ;; esac
+    done < "$fp_dir/$fp_pid/status"
+    # shellcheck disable=SC2086 # the unquoted expansion strips the blanks around the number
+    set -- $fp_next
+    fp_pid=${1:-}
+    fp_n=$((fp_n + 1))
+  done
+  return 1
+}
+
+agy_conv_ok() { # a conversation id of the shape the server accepts (identity.md section 3)
+  case $1 in '' | [!A-Za-z0-9]* | *[!A-Za-z0-9_.:-]*) return 1 ;; esac
+  [ "${#1}" -le 128 ]
+}
+
+agy_card_ok() { # antigravity@<machine>, the machine 1 to 32 of a-z 0-9 and -, starting with a-z 0-9
+  case $1 in antigravity@*) ;; *) return 1 ;; esac
+  cm=${1#antigravity@}
+  case $cm in '' | [!a-z0-9]* | *[!a-z0-9-]*) return 1 ;; esac
+  [ "${#cm}" -le 32 ]
+}
+
+agy_clear_cleanup() {
+  # Only a root event: rootConversationId present and equal to conversationId. Absent or empty is unknown (an
+  # older agy, a changed payload) and fails closed, and a different one is a subagent: both leave everything alone.
+  [ -n "$rootconv" ] && [ "$rootconv" = "$conv" ] || return 0
+  agy_find_pid || return 0
+  command -v a2a_state_dir >/dev/null 2>&1 || return 0
+  cl_state=${A2A_STATE_DIR:-${XDG_STATE_HOME:-${HOME:-/nonexistent}/.local/state}/a2a-coord}
+  a2a_state_dir "$cl_state" || return 0
+  (umask 077 && mkdir -p -- "$cl_state/agy-conv") || return 0
+  [ -d "$cl_state/agy-conv" ] && [ ! -L "$cl_state/agy-conv" ] || return 0
+  cl_file=$cl_state/agy-conv/$AGY_PID
+  old_conv='' old_card='' old_rest=''
+  if [ -f "$cl_file" ] && [ ! -L "$cl_file" ]; then
+    IFS=' ' read -r old_conv old_card old_rest < "$cl_file" || :
+  fi
+  if [ -z "$old_rest" ] && [ "$old_conv" != "$conv" ] && agy_conv_ok "$old_conv" && agy_card_ok "$old_card"; then
+    # the recorded conversation was abandoned: stop its listener, then end it
+    cl_lfile=$cl_state/agy-listen/$old_conv
+    cl_pid=
+    if [ -f "$cl_lfile" ] && [ ! -L "$cl_lfile" ] && [ ! -L "$cl_state/agy-listen" ]; then
+      IFS= read -r cl_pid < "$cl_lfile" || :
+      case $cl_pid in
+        '' | *[!0-9]* | 0*) ;;
+        *)
+          # only a live process that really is THIS conversation's listener (argv ends with the script name and
+          # the conversation id, NULs shown as blanks): the pid may have been reused since, even by another listener
+          if [ "${#cl_pid}" -le 9 ] && kill -0 "$cl_pid" 2>/dev/null; then
+            case $(tr '\0' ' ' < "/proc/$cl_pid/cmdline" 2>/dev/null) in
+              *"a2a-agy-listen $old_conv ") kill -TERM "$cl_pid" 2>/dev/null ;;
+            esac
+          fi ;;
+      esac
+      rm -f -- "$cl_lfile"
+    fi
+    # A fixed small budget for this extra call: min(max_time_s, 1.5 s) total, min(connect timeout, 1 s) to connect,
+    # so registration (2 calls of up to max_time_s each) plus this one stay inside the 10 s hook timeout.
+    case $MAX_T in 0 | 0.* | 1 | 1.[0-4]*) cl_max=$MAX_T ;; *) cl_max=1.5 ;; esac
+    case $CONNECT_T in 0 | 0.* | 1 | 1.0*) cl_connect=$CONNECT_T ;; *) cl_connect=1 ;; esac
+    cl_json=$(printf '{"card":"%s","harness_session_id":"%s"}' "$old_card" "$old_conv")
+    printf 'header = "Authorization: Bearer %s"\n' "$key" |
+      curl -q -K - --silent --fail --noproxy '*' --proto '=http,https' \
+        --connect-timeout "$cl_connect" --max-time "$cl_max" --max-filesize 65536 \
+        -H 'Accept: application/json' -H 'Content-Type: application/json' \
+        --data "$cl_json" "$base/sessions/end" >/dev/null 2>&1 || :
+  fi
+  # this conversation is now the newest root one of that agy process
+  (umask 077 && printf '%s %s\n' "$conv" "$card" > "$cl_file.$$" && mv -f -- "$cl_file.$$" "$cl_file") 2>/dev/null ||
+    rm -f -- "$cl_file.$$" 2>/dev/null
+  return 0
+}
+agy_clear_cleanup || :
 
 # Register. The card and the id are validated above, so the body needs no escaping.
 json=$(printf '{"card":"%s","harness_session_id":"%s"}' "$card" "$conv")

@@ -601,3 +601,55 @@ def test_a_sigterm_ends_the_listener_with_exit_0_and_no_output(listen, stub, hoo
     finally:
         kill_quietly(proc)
     assert proc.returncode == 0 and out == "" and err == ""
+
+
+# ---- the pid record the /clear cleanup of a2a-agy-session reads ----------------------------------
+
+
+def listen_record(hook_env) -> Path:
+    return hook_env.tmp / "state" / "agy-listen" / CONV
+
+
+def test_the_listener_records_its_pid_while_it_runs_and_removes_it_on_sigterm(listen, stub, hook_env):
+    """`$A2A_STATE_DIR/agy-listen/<conversation-id>` holds the listener's own pid: the SessionStart hook of
+    the next conversation of the same agy process uses it to stop this one after a `/clear`."""
+    stub.script("/wake/listen", Reply(408, delay=20))
+    proc = start_script(listen, [CONV], env=env_for(hook_env, stub.url, client={"listen_round_s": 60}))
+    try:
+        wait_for(lambda: listen_record(hook_env).exists(), 10, "the pid record")
+        assert listen_record(hook_env).read_text().strip() == str(proc.pid)
+        assert oct(listen_record(hook_env).stat().st_mode & 0o777) == "0o600"
+        proc.send_signal(signal.SIGTERM)
+        out, err = proc.communicate(timeout=10)
+    finally:
+        kill_quietly(proc)
+    assert (proc.returncode, out, err) == (0, "", "")
+    assert not listen_record(hook_env).exists()
+
+
+@pytest.mark.parametrize("status", [409, 401, 410])
+def test_the_pid_record_is_removed_on_every_ordinary_exit(listen, stub, hook_env, status):
+    stub.script("/wake/listen", listen_reply(status))
+    r = quiet(run_script(listen, [CONV], env=env_for(hook_env, stub.url, client={"listen_retry_410_s": 1})))
+    assert r.stdout == ""
+    assert not listen_record(hook_env).exists()
+
+
+def test_the_pid_record_is_removed_after_a_wake(listen, stub, hook_env):
+    stub.script("/wake/listen", listen_reply(200, "2", **{"Content-Type": "text/plain"}))
+    assert quiet(run_script(listen, [CONV], env=env_for(hook_env, stub.url))).stdout == wake_text(2)
+    assert not listen_record(hook_env).exists()
+
+
+def test_an_exiting_listener_leaves_the_record_of_a_newer_listener_alone(listen, stub, hook_env):
+    """A superseded listener (409) must not delete the record its successor wrote for the same conversation."""
+    stub.script("/wake/listen", Reply(408, delay=20))
+    old = start_script(listen, [CONV], env=env_for(hook_env, stub.url, client={"listen_round_s": 60}))
+    try:
+        wait_for(lambda: listen_record(hook_env).exists(), 10, "the pid record")
+        listen_record(hook_env).write_text("4242\n")  # the successor's pid, as it would have written it
+        old.send_signal(signal.SIGTERM)
+        old.communicate(timeout=10)
+    finally:
+        kill_quietly(old)
+    assert listen_record(hook_env).read_text().strip() == "4242"

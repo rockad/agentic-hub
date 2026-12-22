@@ -142,7 +142,7 @@
     {"env": "A2A_COMPOSE_FILE", "default": "<plugin>/docker-compose.yml", "purpose": "Compose file the host commands use."},
     {"env": "A2A_COMPOSE_PROJECT", "default": "coordination", "purpose": "Compose project name the host commands use."},
     {"env": "A2A_STATE_DIR", "default": "${XDG_STATE_HOME:-~/.local/state}/a2a-coord", "purpose": "Hooks: where markers and the logs live."},
-    {"env": "A2A_PROC_DIR", "default": "/proc", "purpose": "Hooks: where the owner's /proc/<pid>/status is read (a test seam)."}
+    {"env": "A2A_PROC_DIR", "default": "/proc", "purpose": "Hooks: where the owner's /proc/<pid>/status (and, for the agy `/clear` cleanup, the ancestors' status and comm) is read (a test seam)."}
   ],
   "per_job_env": [
     {"env": "A2A_OWNER_PID", "purpose": "Pid whose death ends a listener; default CLAUDE_PID, else the parent pid."}

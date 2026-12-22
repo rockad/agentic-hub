@@ -73,6 +73,7 @@ def hook_input(
     workspace: str | None = None,
     last_user_input: str = "hello",
     pretty: bool = False,
+    root: str | None = None,
 ) -> str:
     """The recorded shape: camelCase keys, `workspacePaths` a list (SP3 P2 for PreInvocation; SP2 A2
     and SP3 P8 for the two keys SessionStart is read for)."""
@@ -89,6 +90,8 @@ def hook_input(
     }
     if conv is not None:
         data["conversationId"] = conv
+    if root is not None:  # agy 1.6.1 sends it on SessionStart: = conversationId for a root, the parent for a subagent
+        data["rootConversationId"] = root
     return json.dumps(dict(sorted(data.items())), indent=2 if pretty else None)
 
 
@@ -243,9 +246,12 @@ class Stub:
     url: str
     sessions: Reply = field(default_factory=lambda: Reply(201, json.dumps(session_reply(HANDLE))))
     pending: Reply = field(default_factory=lambda: Reply(200, '{"pending": 0, "announce": false, "held_for_review": 0}'))
+    end: Reply = field(default_factory=lambda: Reply(200, '{"ended": true}'))
     seen: list[Seen] = field(default_factory=list)
 
     def reply_for(self, method: str, path: str) -> Reply:
+        if method == "POST" and path == "/sessions/end":
+            return self.end
         if method == "POST" and path.startswith("/sessions"):
             return self.sessions
         if method == "GET" and path.startswith("/wake/pending"):

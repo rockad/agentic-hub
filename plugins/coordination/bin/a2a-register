@@ -142,6 +142,7 @@ printf '%s' "$CARD" | grep -Eq '^[a-z0-9][a-z0-9-]{0,31}@[a-z0-9][a-z0-9-]{0,31}
 # The handle grammar of api 5.1 (card, `/`, name, `~`, 8 hex), and it must be this machine's card. The one check
 # for every handle this script prints or stores: the answer of the server, and the content of announce-<sid>.
 handle_ok() {
+  case $1 in *"$nl"*) return 1 ;; esac # a multi-line value: grep -E would match any one line of it
   printf '%s' "$1" | grep -Eq '^[a-z0-9][a-z0-9-]{0,31}@[a-z0-9][a-z0-9-]{0,31}/[a-z0-9][a-z0-9._-]{0,38}~[0-9a-f]{8}$' || return 1
   case $1 in "$CARD"/*) return 0 ;; esac
   return 1
@@ -158,11 +159,16 @@ ensure_line() {
 }
 
 if [ -n "$announce_only" ]; then
-  # A pending announce on a prompt: no request. Read the one line, remove the file first (so a parallel prompt cannot
-  # print it twice), print only a handle that passes handle_ok.
+  # A pending announce on a prompt: no request. CLAIM it first by an atomic rename: of the parallel prompts exactly
+  # one wins the rename, the others find nothing and print nothing, so the line is printed once. The claimed file
+  # (`announce-<sid>.<pid>`, a name the fast path never takes for an announce) is read only when it is a regular
+  # file, removed at once on every path (whether or not it validates), and a handle is printed only if it passes
+  # handle_ok. A run that dies between the claim and the print loses the announce (acceptable).
+  ann_claim=$ANN.$$
+  mv -f -- "$ANN" "$ann_claim" 2>/dev/null || exit 0
   ann_h=''
-  IFS= read -r ann_h < "$ANN" 2>/dev/null || :
-  rm -f "$ANN" 2>/dev/null
+  if [ -f "$ann_claim" ] && [ ! -L "$ann_claim" ]; then IFS= read -r ann_h < "$ann_claim" 2>/dev/null || :; fi
+  rm -f -- "$ann_claim" 2>/dev/null
   handle_ok "$ann_h" && ensure_line "$ann_h"
   exit 0
 fi

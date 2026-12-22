@@ -128,3 +128,36 @@ def test_task_id_set_and_handle_or_card_targets_skip_alias_lookup(env, monkeypat
     # 3. Positive control: normal alias send DOES call resolve
     ok = sender.call(env.keys.claude, "a2a_send", {"to": "reviewer", "text": "via alias"})
     assert not ok.is_error and calls == ["reviewer"]
+
+
+def test_a_send_to_an_ended_session_carries_a_notice_for_a_handle_and_for_an_alias(env):
+    """Clarify 2026-12-22: still accepted and orphaned, but the reply says so in words, same for both paths."""
+    from coordination import tunables
+
+    app = env.app()
+    env.add_session(H_CLAUDE)
+    env.add_session(H_CLAUDE2)
+    aliases = AliasRegistry(env.engine, env.clock, audit=env.audit_log)
+    run(aliases.set_alias("stale-peer", H_CLAUDE2, actor="admin:uid1000"))
+    env.end_session(H_CLAUDE2)
+
+    sender = _bound(env, env.keys.claude, H_CLAUDE, app)
+    by_alias = sender.call(env.keys.claude, "a2a_send", {"to": "stale-peer", "text": "hello"})
+    by_handle = sender.call(env.keys.claude, "a2a_send", {"to": H_CLAUDE2, "text": "hello"})
+    for res in (by_alias, by_handle):
+        assert not res.is_error, res.text
+        assert res.data["delivery"] == "queued" and res.data["recipient"]["liveness"] == "ended"
+        notice = res.data["notice"]
+        assert "has ended" in notice and f"{tunables.get().submitted_ttl_h} h" in notice and "a2a_cancel" in notice
+        assert notice.isascii()
+    assert by_alias.data["notice"] == by_handle.data["notice"]
+
+
+def test_a_send_to_a_live_session_carries_no_notice(env):
+    app = env.app()
+    env.add_session(H_CLAUDE)
+    env.add_session(H_CLAUDE2)
+    sender = _bound(env, env.keys.claude, H_CLAUDE, app)
+    res = sender.call(env.keys.claude, "a2a_send", {"to": H_CLAUDE2, "text": "hello"})
+    assert not res.is_error, res.text
+    assert "notice" not in res.data

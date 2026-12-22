@@ -256,7 +256,7 @@ def test_only_the_first_line_of_the_key_file_is_the_key(register, stub, hook_env
     assert stub.requests("/sessions")[0].headers["authorization"] == f"Bearer {hook_env.key}"
 
 
-@pytest.mark.parametrize("which", ["register-start", "register-end", "pending"])
+@pytest.mark.parametrize("which", ["register-start", "register-ensure", "register-end", "pending"])
 def test_the_key_is_never_in_argv_or_in_the_environment_of_curl(register, pending, stub, hook_env, which):
     """While curl is mid-request (the stub holds it), no process on the machine has the key in its
     argv, and the curl process has neither the key nor a copy of `A2A_API_KEY` in its environment,
@@ -269,6 +269,7 @@ def test_the_key_is_never_in_argv_or_in_the_environment_of_curl(register, pendin
     env = hook_env(stub.url, A2A_API_KEY=key)  # the harness's own export of the key
     script, args = {
         "register-start": (register, ["start"]),
+        "register-ensure": (register, ["ensure"]),
         "register-end": (register, ["end"]),
         "pending": (pending, []),
     }[which]

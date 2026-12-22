@@ -83,6 +83,14 @@ HOOKS = [
         _json_line("SessionStart"), "hooks.log", "hook=a2a-register",
     ),
     Hook(
+        "register-ensure", "a2a-register", "claude-code", ("ensure",), hook_json("UserPromptSubmit", prompt="hello"),
+        None, "hooks.log", "hook=a2a-register",
+    ),
+    Hook(
+        "register-ensure-stop", "a2a-register", "claude-code", ("ensure",), hook_json("Stop"),
+        None, "hooks.log", "hook=a2a-register",
+    ),
+    Hook(
         "register-end", "a2a-register", "claude-code", ("end",), hook_json("SessionEnd"),
         None, "hooks.log", "hook=a2a-register",
     ),

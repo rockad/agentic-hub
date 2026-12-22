@@ -50,7 +50,7 @@ def test_every_command_goes_through_claude_plugin_root_to_a_script_that_exists_a
     commands = [h["command"] for event in hooks["hooks"] for h in entries(hooks, event)]
     assert commands
     for command in commands:
-        m = re.fullmatch(r'"\$\{CLAUDE_PLUGIN_ROOT\}/bin/(a2a-[a-z]+)"( (start|end|working|idle))?', command)
+        m = re.fullmatch(r'"\$\{CLAUDE_PLUGIN_ROOT\}/bin/(a2a-[a-z]+)"( (start|ensure|end|working|idle))?', command)
         assert m, command
         assert m.group(1) in SCRIPTS
         script = plugin_file(f"bin/{m.group(1)}")
@@ -71,11 +71,23 @@ def test_session_start_registers_first_on_four_sources_and_arms_the_listener_on_
 
 
 def test_stop_and_user_prompt_submit_arm_the_listener_and_the_prompt_hook_reports_the_count_first(hooks):
-    (stop_state, stop) = entries(hooks, "Stop")
+    (stop_state, stop_ensure, stop) = entries(hooks, "Stop")
     assert stop_state["command"].endswith('/bin/a2a-state" idle') and not stop_state.get("asyncRewake") and stop_state["timeout"] == 12
     assert stop["command"].endswith('/bin/a2a-listen"') and stop["asyncRewake"] is True and stop["timeout"] == TIMEOUT_WEEK
+    # `ensure` on Stop: synchronous, silent (Stop stdout never reaches the model), before the async listener, in the
+    # same single matcher group as `a2a-state idle` so the three run in parallel
+    assert stop_ensure["command"].endswith('/bin/a2a-register" ensure') and not stop_ensure.get("asyncRewake") and stop_ensure["timeout"] == 10
+    assert len(hooks["hooks"]["Stop"]) == 1
     prompt_hooks = entries(hooks, "UserPromptSubmit")
-    assert len(prompt_hooks) == 3
+    assert len(prompt_hooks) == 4
+    # the commands of the other three are unchanged; `ensure` is the fourth (parallel in one matcher group)
+    assert sorted(h["command"].rsplit("/bin/", 1)[1] for h in prompt_hooks) == [
+        'a2a-listen"', 'a2a-pending"', 'a2a-register" ensure', 'a2a-state" working',
+    ]
+    ensure = next(h for h in prompt_hooks if h["command"].endswith('/bin/a2a-register" ensure'))
+    # a synchronous command hook with the same 10 s budget as `start` (the registration call is capped at 5 s)
+    assert not ensure.get("asyncRewake") and ensure["timeout"] == 10
+    assert len(hooks["hooks"]["UserPromptSubmit"]) == 1, "one matcher group: the four run in parallel"
     pending = next(h for h in prompt_hooks if h["command"].endswith('/bin/a2a-pending"'))
     prompt_state = next(h for h in prompt_hooks if h["command"].endswith('/bin/a2a-state" working'))
     rearm = prompt_hooks[-1]

@@ -154,6 +154,25 @@ def test_register_end_ends_the_session_on_the_server(scripts, real):
     assert sessions(real, handle=handle)[0]["liveness"] in ("registered", "active")
 
 
+def test_ensure_registers_a_session_that_never_saw_session_start_and_a_second_call_is_a_no_op(scripts, real):
+    """The `/bg` move: a new session id, no SessionStart. `ensure` at the first prompt registers it silently; a
+    later `ensure` makes no request (an ended session shows it: the second call must not revive it)."""
+    assert sessions(real) == []
+    r = run_script(scripts["a2a-register"], ["ensure"], stdin=hook_json("UserPromptSubmit", sid=SID2, prompt="hi"), env=real())
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+    (row,) = sessions(real)
+    assert row["handle"] == f"{CARD_CLAUDE}/{SID2[:8]}~{SID2[:8]}" and row["liveness"] in ("registered", "active")
+    assert (real.state / f"registered-{SID2}").is_file()
+    # end it on the server, then a second ensure: the marker means no request, so it stays ended
+    run_script(scripts["a2a-register"], ["end"], stdin=hook_json("SessionEnd", sid=SID2), env=real())
+    assert sessions(real) == []
+    r = run_script(scripts["a2a-register"], ["ensure"], stdin=hook_json("UserPromptSubmit", sid=SID2, prompt="again"), env=real())
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+    assert sessions(real) == [], "ensure must not revive an ended session"
+    (row,) = sessions(real, include_ended="1")
+    assert row["liveness"] == "ended"
+
+
 def test_a_key_of_another_card_cannot_register_a_claude_session(scripts, real):
     r = run_script(
         scripts["a2a-register"], ["start"], stdin=hook_json("SessionStart"), env=real(harness={"card": CARD_AGY})

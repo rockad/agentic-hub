@@ -148,7 +148,7 @@ def test_every_claude_hook_command_names_an_existing_executable_script_under_the
     commands = claude_commands()
     assert commands, "claude/hooks.json holds no command"
     for _event, command in commands:
-        match = re.fullmatch(r'"\$\{CLAUDE_PLUGIN_ROOT\}/bin/([a-z0-9-]+)"( (?:start|end|working|idle))?', command)
+        match = re.fullmatch(r'"\$\{CLAUDE_PLUGIN_ROOT\}/bin/([a-z0-9-]+)"( (?:start|ensure|end|working|idle))?', command)
         assert match, f"unexpected command shape: {command}"
         assert is_executable(PLUGIN_DIR / "bin" / match.group(1)), f"{command} is missing or not executable"
 

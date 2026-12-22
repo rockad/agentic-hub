@@ -56,6 +56,7 @@ from coordination.identity.handles import AGY_PARENT_KEY
 from coordination.mcp import schema
 from coordination.mcp.cursor import MAX_CURSOR_CHARS, Cursor, CursorCodec, CursorError
 from coordination.mcp.frame import (
+    ENDED_RECIPIENT_NOTICE,
     HELD_HINT,
     UNTRUSTED_NOTICE,
     PageOutOfRange,
@@ -1194,7 +1195,13 @@ class McpTools:
         if wait > 0:
             task = await self._settle(caller, task, wait)
         inc, rec = await self._recipient_for(caller, task)
-        return ok(self._send_summary(task, recipient=rec, include_recipient=inc))
+        summary = self._send_summary(task, recipient=rec, include_recipient=inc)
+        fresh = not args.get("task_id") and task.status.state == pb.TaskState.TASK_STATE_SUBMITTED
+        if fresh and inc and rec is not None and rec.get("liveness") == "ended":
+            # Accepted and orphaned on purpose (spec 5.2, a resumed session can still pick it up), so say it in words.
+            # Only a fresh, still-SUBMITTED send: a follow-up or a task that moved on has other lifetimes and wording.
+            summary["notice"] = ENDED_RECIPIENT_NOTICE.format(hours=tunables.get().submitted_ttl_h)
+        return ok(summary)
 
     async def _settle(self, caller: Caller, task: pb.Task, seconds: int) -> pb.Task:
         """Wait up to `seconds` for the task to finish or need input, then return its latest view

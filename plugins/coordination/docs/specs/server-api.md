@@ -866,7 +866,7 @@ Input:
 }
 ```
 
-Output: `{"task_id", "context_id", "state", "delivery": "queued|offered|accepted", "recipient_listening": <bool>, "recipient": {"handle", "card", "alias", "state", "state_at", "liveness"} | null}`. With `wait_seconds` above 0 the call waits for a terminal or interrupted state, then returns the latest state (the TonPC64 "wait N seconds, else return the id" ergonomics [reported, t1c section 1]). `recipient` is included for local originators (`null` when the task is still queued on a card with no bound handle) and omitted for the recipient session and remote callers.
+Output: `{"task_id", "context_id", "state", "delivery": "queued|offered|accepted", "recipient_listening": <bool>, "recipient": {"handle", "card", "alias", "state", "state_at", "liveness"} | null}`. With `wait_seconds` above 0 the call waits for a terminal or interrupted state, then returns the latest state (the TonPC64 "wait N seconds, else return the id" ergonomics [reported, t1c section 1]). `recipient` is included for local originators (`null` when the task is still queued on a card with no bound handle) and omitted for the recipient session and remote callers. When a fresh send (no `task_id`, state still SUBMITTED) reaches an ended recipient session (a direct send to an ended handle, or an alias whose holder ended; the task is still accepted and orphaned, spec 5.2) the output also carries `"notice"`, a server constant (`ENDED_RECIPIENT_NOTICE`, ASCII, with the live `submitted_ttl_h`): the task waits for that session to be resumed, expires after the TTL, and `a2a_cancel` removes it. A live recipient gets no `notice`.
 
 Behaviour:
 

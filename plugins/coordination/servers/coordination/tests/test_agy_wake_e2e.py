@@ -148,3 +148,59 @@ def test_a_listener_under_an_unknown_conversation_leaves_silently(served, agy_en
     finally:
         kill_quietly(proc)
     assert (proc.returncode, out, err) == (0, "", "")
+
+
+def test_a_clear_stops_the_parked_listener_of_the_old_conversation_and_ends_it(served, agy_env, tmp_path):  # noqa: F811
+    """/clear while a real listener is parked on the real server for the old conversation: the next
+    conversation's SessionStart hook stops that listener (SIGTERM, found through its pid record and its
+    command line), ends the old session, and still finishes quickly."""
+    import shutil
+
+    procdir = tmp_path / "proc"
+    procdir.mkdir()
+    hook_env_ = {**agy_env, "A2A_PROC_DIR": str(procdir)}  # the listener runs without the fake /proc
+    new_conv = "0a1b2c3d-0000-4000-8000-0000000000c3"
+    new_handle = f"{CARD_AGY}/0a1b2c3d~0a1b2c3d"
+
+    def fire(conv: str, n: int) -> str:
+        go = tmp_path / f"go{n}"
+        parent = subprocess.Popen(
+            ["sh", "-c", 'while [ ! -e "$0" ]; do sleep 0.02; done; "$1" "$2"; :', str(go), shutil.which("dash"), str(plugin_file("bin/a2a-agy-session"))],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=hook_env_,
+        )  # fmt: skip
+        for pid, comm, ppid in ((parent.pid, "sh", 900001), (900001, "agy", 0)):
+            (procdir / str(pid)).mkdir(exist_ok=True)
+            (procdir / str(pid) / "comm").write_text(comm + "\n")
+            (procdir / str(pid) / "status").write_text(f"Name:\t{comm}\nPPid:\t{ppid}\n")
+        go.write_text("")
+        out, err = parent.communicate(hook_input(conv, event="SessionStart", root=conv), timeout=30)
+        assert (parent.returncode, err) == (0, "")
+        return out
+
+    def sessions(handle: str) -> list[str]:
+        r = httpx.get(
+            f"{served.url}/sessions", params={"handle": handle, "include_ended": "1"}, headers=bearer(served.env.keys.agy), timeout=30
+        )
+        assert r.status_code == 200, r.text
+        return [row["liveness"] for row in r.json()["sessions"]]
+
+    assert HANDLE in fire(CONV, 0)
+    listener = start_listener(agy_env)
+    record = tmp_path / "state" / "agy-listen" / CONV
+    try:
+        wait_for(lambda: view(served)["listening"] is True, 15, "the listener to park")
+        wait_for(record.exists, 10, "the listener's pid record")
+        assert record.read_text().strip() == str(listener.pid)
+
+        t0 = time.monotonic()
+        assert new_handle in fire(new_conv, 1)
+        assert time.monotonic() - t0 < 6, "the cleanup held the hook"
+
+        out, err = listener.communicate(timeout=15)
+    finally:
+        kill_quietly(listener)
+    assert (listener.returncode, out, err) == (0, "", "")
+    assert not record.exists()
+    assert "signal received" in (tmp_path / "state" / "agy-listen.log").read_text(), "it was stopped by the hook's SIGTERM"
+    assert sessions(HANDLE) == ["ended"]
+    assert sessions(new_handle) == ["active"]

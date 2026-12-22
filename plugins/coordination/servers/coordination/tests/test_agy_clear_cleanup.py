@@ -31,6 +31,7 @@ import os
 import shutil
 import signal
 import subprocess
+import time
 from itertools import count
 from pathlib import Path
 
@@ -148,11 +149,11 @@ class World:
     def listen_file(self, conv: str) -> Path:
         return self.state / "agy-listen" / conv
 
-    def fake_listener(self, conv: str) -> subprocess.Popen:
+    def fake_listener(self, conv: str, *, argv_conv: str | None = None) -> subprocess.Popen:
         """A real, harmless process whose command line contains `a2a-agy-listen` (a sh loop that dies on
         SIGTERM), recorded as the listener of `conv` the way the real listener records itself."""
         p = subprocess.Popen(
-            [shutil.which("dash"), "-c", "while :; do sleep 1; done", "a2a-agy-listen"],
+            [shutil.which("dash"), "-c", "while :; do sleep 1; done", "a2a-agy-listen", conv if argv_conv is None else argv_conv],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )  # fmt: skip
         self.listeners.append(p)
@@ -193,7 +194,7 @@ def killed_by_term(p: subprocess.Popen) -> bool:
 
 
 def test_a_second_root_conversation_under_the_same_agy_ends_the_first(world):
-    code, first_out, err = world.fire(CONV_A, root=None)  # the pre-1.6 shape: no rootConversationId at all
+    code, first_out, err = world.fire(CONV_A)
     assert (code, err) == (0, "") and first_out != ""
     assert world.ends() == [], "nothing to end on the first event"
     assert world.conv_file().read_text() == f"{CONV_A} {CARD}\n"
@@ -254,6 +255,29 @@ def test_a_subagent_event_never_ends_the_parent_and_never_rewrites_the_pairing(w
 def test_a_subagent_event_alone_writes_no_state(world):
     world.fire(CONV_SUB, root=CONV_A)
     assert not (world.state / "agy-conv").exists()
+
+
+
+@pytest.mark.parametrize("root", [None, ""], ids=["key-missing", "empty"])
+def test_a_missing_or_empty_root_conversation_id_is_not_a_root_event(world, root):
+    """Unknown is not a root: with no usable rootConversationId the cleanup fails closed (nothing ended, no
+    listener signalled, the pairing file untouched) and the registration is the ordinary one."""
+    _, reference, _ = world.fire(CONV_A, agy_pid=None)
+    world.put_conv_file(f"{CONV_A} {CARD}\n")
+    listener = world.fake_listener(CONV_A)
+    code, out, err = world.fire(CONV_B, root=root)
+    assert (code, out, err) == (0, reference, "")
+    assert world.ends() == []
+    assert world.conv_file().read_text() == f"{CONV_A} {CARD}\n"
+    assert listener.poll() is None and world.listen_file(CONV_A).exists()
+    assert world.paths().count("/sessions") == 2, "the conversation still registers"
+
+
+@pytest.mark.parametrize("root", [None, ""], ids=["key-missing", "empty"])
+def test_a_missing_or_empty_root_conversation_id_writes_no_state(world, root):
+    world.fire(CONV_A, root=root)
+    world.fire(CONV_B, root=root)
+    assert world.ends() == [] and not (world.state / "agy-conv").exists()
 
 
 def test_without_an_agy_ancestor_nothing_is_ended_and_no_state_is_written(world):
@@ -396,3 +420,112 @@ def test_the_state_files_are_private(world):
     assert oct((world.state / "agy-conv").stat().st_mode & 0o777) == "0o700"
     assert oct(world.conv_file().stat().st_mode & 0o777) == "0o600"
     assert str(os.getuid()) == str(world.conv_file().stat().st_uid)
+
+
+def test_a_listener_of_another_conversation_is_never_signalled(world):
+    """The recorded pid may have been reused by a listener of a DIFFERENT conversation of the same user."""
+    world.fire(CONV_A)
+    other = world.fake_listener(CONV_A, argv_conv=CONV_SUB)  # the record for A points at SUB's listener
+    world.fire(CONV_B)
+    assert other.poll() is None
+    assert world.ends() == [{"card": CARD, "harness_session_id": CONV_A}]
+    assert not world.listen_file(CONV_A).exists()
+
+
+def test_a_command_line_that_only_names_the_listener_script_is_never_signalled(world):
+    """`less bin/a2a-agy-listen`: the script name is there, but no conversation id follows it."""
+    world.fire(CONV_A)
+    viewer = subprocess.Popen(
+        [shutil.which("dash"), "-c", "while :; do sleep 1; done", "bin/a2a-agy-listen"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )  # fmt: skip
+    world.listeners.append(viewer)
+    world.put_listen_file(CONV_A, str(viewer.pid))
+    world.fire(CONV_B)
+    assert viewer.poll() is None
+    assert len(world.ends()) == 1
+
+
+def test_a_listener_whose_conversation_id_only_starts_like_the_old_one_is_never_signalled(world):
+    world.fire(CONV_A)
+    longer = world.fake_listener(CONV_A, argv_conv=CONV_A + "x")
+    world.fire(CONV_B)
+    assert longer.poll() is None
+
+
+# ---- the end call has a small fixed budget ----------------------------------------------------
+
+
+def test_a_stalled_end_call_does_not_hold_the_hook_beyond_its_cap(world):
+    """The hook timeout is 10 s: the extra call gets min(max_time_s, 1.5 s), not the 2 to 4 s of a registration."""
+    update_config(world.env["A2A_CONFIG_FILE"], harnesses={"antigravity": {"max_time_s": 4}})  # the largest allowed
+    world.fire(CONV_A)
+    world.stub.end = Reply(200, "{}", delay=8)
+    t0 = time.monotonic()
+    code, out, err = world.fire(CONV_B)
+    took = time.monotonic() - t0
+    assert (code, err) == (0, "") and out != ""
+    assert len(world.ends()) == 1
+    assert took < 3.2, f"the end call held the hook for {took:.1f} s"
+    assert world.paths().count("/sessions") == 2, "the registration followed"
+
+
+def test_a_smaller_max_time_is_kept_for_the_end_call(world):
+    update_config(world.env["A2A_CONFIG_FILE"], harnesses={"antigravity": {"max_time_s": 0.5}})
+    world.fire(CONV_A)
+    world.stub.end = Reply(200, "{}", delay=8)
+    t0 = time.monotonic()
+    world.fire(CONV_B)
+    assert time.monotonic() - t0 < 2.0
+
+
+# ---- symlinks in the state directory are never followed ---------------------------------------
+
+
+def _elsewhere(world) -> Path:
+    d = world.tmp / "elsewhere"
+    d.mkdir(exist_ok=True)
+    return d
+
+
+def test_an_agy_conv_directory_that_is_a_symlink_is_not_used(world):
+    target = _elsewhere(world)
+    (world.state / "agy-conv").symlink_to(target)
+    world.fire(CONV_A)
+    world.fire(CONV_B)
+    assert world.ends() == [] and list(target.iterdir()) == []
+    assert world.paths().count("/sessions") == 2
+
+
+def test_an_agy_conv_file_that_is_a_symlink_is_not_read_and_not_written_through(world):
+    target = _elsewhere(world) / "victim"
+    target.write_text(f"{CONV_A} {CARD}\n")
+    (world.state / "agy-conv").mkdir(mode=0o700)
+    world.conv_file().symlink_to(target)
+    world.fire(CONV_B)
+    assert world.ends() == []
+    assert target.read_text() == f"{CONV_A} {CARD}\n"
+    assert not world.conv_file().is_symlink() and world.conv_file().read_text() == f"{CONV_B} {CARD}\n"
+
+
+def test_an_agy_listen_directory_that_is_a_symlink_is_not_read(world):
+    world.fire(CONV_A)
+    listener = world.fake_listener(CONV_A)
+    moved = _elsewhere(world) / "agy-listen"
+    (world.state / "agy-listen").rename(moved)
+    (world.state / "agy-listen").symlink_to(moved)
+    world.fire(CONV_B)
+    assert listener.poll() is None and (moved / CONV_A).exists()
+    assert world.ends() == [{"card": CARD, "harness_session_id": CONV_A}], "the old conversation is still ended"
+
+
+def test_a_listener_record_that_is_a_symlink_is_not_read(world):
+    world.fire(CONV_A)
+    listener = world.fake_listener(CONV_A)
+    real = _elsewhere(world) / "record"
+    real.write_text(f"{listener.pid}\n")
+    world.listen_file(CONV_A).unlink()
+    world.listen_file(CONV_A).symlink_to(real)
+    world.fire(CONV_B)
+    assert listener.poll() is None and real.read_text() == f"{listener.pid}\n"
+    assert world.ends() == [{"card": CARD, "harness_session_id": CONV_A}]

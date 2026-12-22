@@ -88,8 +88,8 @@ esac
 [ "${#conv}" -le 128 ] || silent
 
 # rootConversationId (agy 1.6.1, probe 2026-12-22): equal to conversationId on a root conversation (startup or
-# after /clear), the parent's id on an invoke_subagent child. Absent or empty counts as a root. It is only
-# compared with conv below, never sent anywhere, so an odd value just means "not a root event".
+# after /clear), the parent's id on an invoke_subagent child. Absent or empty is unknown, not a root: the /clear
+# cleanup below fails closed on it. It is only compared with conv, never sent anywhere.
 rootconv=$(printf '%s' "$input" | grep -o '"rootConversationId"[[:space:]]*:[[:space:]]*"[^"]*"' | head -n 1 |
   sed 's/^[^:]*:[[:space:]]*"\(.*\)"$/\1/')
 
@@ -199,7 +199,9 @@ agy_card_ok() { # antigravity@<machine>, the machine 1 to 32 of a-z 0-9 and -, s
 }
 
 agy_clear_cleanup() {
-  case $rootconv in '' | "$conv") ;; *) return 0 ;; esac # a subagent event: leave everything alone
+  # Only a root event: rootConversationId present and equal to conversationId. Absent or empty is unknown (an
+  # older agy, a changed payload) and fails closed, and a different one is a subagent: both leave everything alone.
+  [ -n "$rootconv" ] && [ "$rootconv" = "$conv" ] || return 0
   agy_find_pid || return 0
   command -v a2a_state_dir >/dev/null 2>&1 || return 0
   cl_state=${A2A_STATE_DIR:-${XDG_STATE_HOME:-${HOME:-/nonexistent}/.local/state}/a2a-coord}
@@ -220,19 +222,24 @@ agy_clear_cleanup() {
       case $cl_pid in
         '' | *[!0-9]* | 0*) ;;
         *)
-          # only a live process that really is a listener: the pid may have been reused since
+          # only a live process that really is THIS conversation's listener (argv ends with the script name and
+          # the conversation id, NULs shown as blanks): the pid may have been reused since, even by another listener
           if [ "${#cl_pid}" -le 9 ] && kill -0 "$cl_pid" 2>/dev/null; then
             case $(tr '\0' ' ' < "/proc/$cl_pid/cmdline" 2>/dev/null) in
-              *a2a-agy-listen*) kill -TERM "$cl_pid" 2>/dev/null ;;
+              *"a2a-agy-listen $old_conv ") kill -TERM "$cl_pid" 2>/dev/null ;;
             esac
           fi ;;
       esac
       rm -f -- "$cl_lfile"
     fi
+    # A fixed small budget for this extra call: min(max_time_s, 1.5 s) total, min(connect timeout, 1 s) to connect,
+    # so registration (2 calls of up to max_time_s each) plus this one stay inside the 10 s hook timeout.
+    case $MAX_T in 0 | 0.* | 1 | 1.[0-4]*) cl_max=$MAX_T ;; *) cl_max=1.5 ;; esac
+    case $CONNECT_T in 0 | 0.* | 1 | 1.0*) cl_connect=$CONNECT_T ;; *) cl_connect=1 ;; esac
     cl_json=$(printf '{"card":"%s","harness_session_id":"%s"}' "$old_card" "$old_conv")
     printf 'header = "Authorization: Bearer %s"\n' "$key" |
       curl -q -K - --silent --fail --noproxy '*' --proto '=http,https' \
-        --connect-timeout "$CONNECT_T" --max-time "$MAX_T" --max-filesize 65536 \
+        --connect-timeout "$cl_connect" --max-time "$cl_max" --max-filesize 65536 \
         -H 'Accept: application/json' -H 'Content-Type: application/json' \
         --data "$cl_json" "$base/sessions/end" >/dev/null 2>&1 || :
   fi

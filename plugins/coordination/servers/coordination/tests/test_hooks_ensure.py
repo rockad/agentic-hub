@@ -20,7 +20,6 @@ Covered:
 
 from __future__ import annotations
 
-import os
 import time
 
 import pytest
@@ -293,20 +292,3 @@ def test_ensure_with_an_unusable_config_logs_one_line_prints_nothing_and_writes_
     assert stub.requests() == []
     assert not marker(hook_env).exists()
     assert "hook=a2a-register" in (hook_env.state / "hooks.log").read_text()
-
-
-# ======================================= housekeeping ============================================
-
-
-def test_start_prunes_registered_markers_older_than_30_days_and_keeps_the_rest(register, stub, hook_env):
-    hook_env.state.mkdir(mode=0o700)
-    old = hook_env.state / "registered-old-session"
-    young = hook_env.state / "registered-young-session"
-    old.touch()
-    young.touch()
-    forty_days_ago = time.time() - 40 * 86400
-    os.utime(old, (forty_days_ago, forty_days_ago))
-    stub.script("/sessions", session_reply())
-    run_script(register, ["start"], stdin=hook_json("SessionStart", source="startup"), env=hook_env(stub.url))
-    assert not old.exists()
-    assert young.exists() and marker(hook_env).exists()

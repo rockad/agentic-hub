@@ -72,8 +72,7 @@ esac
 # name): written after a successful POST /sessions by `start` and `ensure`, read by `ensure` only. It is NOT
 # removed by `end` (nor by a server-side end): an ended session must never be revived by `ensure`, whose job is
 # to register a session `start` never saw; a resume fires SessionStart, and `start` registers regardless of the
-# marker. `start` prunes markers older than 30 days (a live session older than that is simply registered once
-# more, which is idempotent).
+# marker. The markers are never pruned: a pruned marker of an ended session would let `ensure` revive it.
 REG=$STATE/registered-$sid
 if [ "$mode" = ensure ]; then
   # The fast path, before the config is read: a marker means nothing to do. The state directory must be the
@@ -186,9 +185,6 @@ case $code in 200|201) ;; *) exit 0 ;; esac
 # the next `ensure` retries.
 if a2a_state_dir "$STATE"; then
   ( set -C; : > "$REG" ) 2>/dev/null
-  if [ "$mode" = start ]; then
-    find "$STATE" -maxdepth 1 -type f -name 'registered-*' -mtime +30 -exec rm -f {} + 2>/dev/null
-  fi
 fi
 json=$(printf '%s' "$resp" | sed '$d' | tr '\n' ' ')
 rest=${json#*\"handle\"}

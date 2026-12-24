@@ -46,28 +46,28 @@ Evidence goes to `docs/research/s1-gate-<date>.md`, one section per item below, 
 
 | item | what | who | status |
 | --- | --- | --- | --- |
-| G0 | Preconditions and baselines | PM | open |
+| G0 | Preconditions and baselines | PM | evidenced 2026-12-22 |
 | G1 | Task round trip, both directions | USER | evidenced |
 | G2a | Idle Claude Code session woken | USER | evidenced |
 | G2b | agy sees the pending count at its next model call | USER | evidenced |
 | G3 | No key and wrong-scope key refused on loopback | PM | evidenced |
 | G4 | Quarantine and `a2a-coord review` end to end | USER (PM prepares) | evidenced |
-| G5a | `asyncRewake` re-arm after Esc | USER | open |
-| G5b | GUI-launched Claude Code (D34, D39) | USER | open |
-| G6a | `pg_restore` of a `-Fc` dump into a scratch Postgres | PM | evidenced |
-| G6b | Dump sidecar wrote a dated dump and `last_ok` | PM | evidenced |
-| G6c | `dump_age_h` shows in `status` | PM | evidenced |
+| G5a | `asyncRewake` re-arm after Esc | USER | evidenced 2026-12-22 |
+| G5b | GUI-launched Claude Code (D34, D39) | USER | evidenced 2026-12-24 |
+| G6a | `pg_restore` of a `-Fc` dump into a scratch Postgres | PM | evidenced 2026-12-22 |
+| G6b | Dump sidecar wrote a dated dump and `last_ok` | PM | evidenced 2026-12-22 |
+| G6c | `dump_age_h` shows in `status` | PM | evidenced 2026-12-22 |
 | G6d | Postgres publishes no port | PM | evidenced |
-| G6e | `dump_ro` exists and is read-only | PM | open |
+| G6e | `dump_ro` exists and is read-only | PM | evidenced 2026-12-22 |
 | G7a | Offline suites, S1-SEC and TCK green | CI | evidenced |
 | G7b | TCK deviation allowlist reviewed by the user | USER | evidenced |
-| G8 | Frozen channel hash unchanged | PM | open |
+| G8 | Frozen channel hash unchanged | PM | evidenced 2026-12-22 |
 | G9 | Spec corrections listed for the user | PM | open |
 | G10 | Sign-off | USER | open |
 
 ## 3. G0 Preconditions and baselines
 
-Who: PM (USER for the versions of the harnesses). Status: `open`, a few minutes before anything else.
+Who: PM (USER for the versions of the harnesses). Status: `evidenced` 2026-12-22 on server `0.3.8` (schema `v8`) and plugin `0.3.8`: `postgres` and `coordination` healthy, `/healthz` `{"ok":true}`, `bin/a2a-doctor` `0 FAIL, 0 WARN`, Claude Code `2.1.354`, agy `1.6.1` [verified by the PM; [`../research/s1-gate-2026-12-22.md`](../research/s1-gate-2026-12-22.md)]. A few minutes before anything else.
 
 1. The stack is up and the install is healthy:
 
@@ -233,7 +233,7 @@ Expected: `live1` wakes within 10 seconds. A fail with no `UserPromptSubmit` sta
 
 Evidence: the `listen.log` lines (they carry the session tag and no key) and the wake time.
 
-Status: `open`. No run exists; the repository records `asyncRewake` as honoured in an exit-2 wake on `Stop` in a background session (a 21-second test on 2026-11-28 with Claude Code 2.1.332) but not on `UserPromptSubmit` after Esc [reported in the spec; the tasklist keeps this item among the user's live checks].
+Status: `evidenced` 2026-12-22 (Claude Code `2.1.354`, plugin `0.3.8`, server `0.3.8`): session `live1` ran `sleep 50` and was interrupted with Esc after about 10 s; `listen.log` showed `start event=UserPromptSubmit` for that prompt; a task sent at 11:17:21Z gave `start event=Stop` at 11:17:23Z and the idle session reported one pending a2a message, a wake within about 2 s [verified by the PM; [`../research/s1-gate-2026-12-22.md`](../research/s1-gate-2026-12-22.md)]. Before that the repository recorded `asyncRewake` as honoured in an exit-2 wake on `Stop` in a background session (a 21-second test on 2026-11-28 with Claude Code 2.1.332).
 
 ### G5b GUI-launched Claude Code (D34, D39)
 
@@ -251,7 +251,7 @@ Expected: both pass with no variable exported anywhere.
 
 Evidence: the handle, the `a2a_hello` result, the Claude Code version and how it was launched.
 
-Status: `open`. A plugin `headersHelper` that read a key file delivered its header, and a real `a2a_hello` returned `bound: true` with no `A2A_API_KEY`, in Claude Code 2.1.331 on 2026-11-24 [verified, an experiment recorded in [`../specs/harness-keys.md`](../specs/harness-keys.md); not a GUI launch]. No GUI-launched session is recorded.
+A plugin `headersHelper` that read a key file delivered its header, and a real `a2a_hello` returned `bound: true` with no `A2A_API_KEY`, in Claude Code 2.1.331 on 2026-11-24 [verified, an experiment recorded in [`../specs/harness-keys.md`](../specs/harness-keys.md); not a GUI launch]. Then, on 2026-12-24 [verified]: the USER started Claude Code from VS Code on Windows (the Claude Code extension, connected to WSL, started from the Windows Start menu and not from a WSL shell; Claude Code 2.1.358, plugin 0.3.10). SessionStart registered it (`listen.log`: `start event=SessionStart source=startup`, then the `UserPromptSubmit` and `Stop` listeners, `registered-<sid>` written), `a2a_peers` from another session listed it as `listening`, and its `a2a_hello` returned `bound: true`, `pending: 0`, `writes_enabled: true`, server `0.3.8`, no 401, with no variable exported anywhere. Status: `evidenced` 2026-12-24.
 
 ### G6 S1-BKP: restore test, dump sidecar, `dump_age_h`, no Postgres port, `dump_ro`
 
@@ -292,11 +292,11 @@ docker compose exec -T postgres sh -c 'PGPASSWORD="$(cat /run/secrets/a2a_db_pas
 
 Expected: the dump prints that it verified the file and updated `last_ok`; `pg_restore` exits 0; the restored table count equals the source's (`16 tables` at schema `v8`, where migration `m0008` added `alias_registry` and `task_approvals`; `14 tables` were seen at schema `v4` and `v7` on `2026-11-29`; read the source's `\dt` rather than trusting the count after later migrations); the `api_keys` counts are equal; `status` shows a small age. A restore into the real volume is not part of the gate ([`operations.md`](operations.md) section 7 has it, unverified).
 
-Status G6a: `evidenced` on `0.2.4` (schema `v7`, `2026-11-29`, exit 0, 14 tables) [verified by the PM, per the tasklist section 4.2 and master-plan decision Z29]; earlier, a restore on a throwaway stack exited 0 with 14 tables and an equal `api_keys` count on `2026-11-24` [verified, dry walk-through]. The offline test `servers/coordination/tests/test_backup_pg.py` pins row-count parity against a Postgres container. For `0.3.6` (schema `v8`), a live `v8` scratch restore checking all `16 tables` and `api_keys` row-count parity remains `open` (`[unverified]` live).
+Status G6a: `evidenced` on `0.2.4` (schema `v7`, `2026-11-29`, exit 0, 14 tables) [verified by the PM, per the tasklist section 4.2 and master-plan decision Z29]; earlier, a restore on a throwaway stack exited 0 with 14 tables and an equal `api_keys` count on `2026-11-24` [verified, dry walk-through]. The offline test `servers/coordination/tests/test_backup_pg.py` pins row-count parity against a Postgres container. Live on the current build, `evidenced` 2026-12-22 (server `0.3.8`, schema `v8`): the scratch restore (container with `--network none`) ran `pg_restore --exit-on-error` with exit `0`, 16 tables in the source and in the restore, `api_keys` 5 in both [verified by the PM; [`../research/s1-gate-2026-12-22.md`](../research/s1-gate-2026-12-22.md)].
 
-Status G6b: `evidenced` on `0.2.4` (`2026-11-29`, hand dump with `docker compose --profile backup run --rm --no-deps dump once` and `last_ok` written [verified by the PM, tasklist section 4.2]). The nightly `loop` mode is not running on the dev machine by the user's decision of `2026-11-29`, so gate evidence uses `once` mode. A live `v8` `dump once` run on `0.3.6` remains `open`.
+Status G6b: `evidenced` on `0.2.4` (`2026-11-29`, hand dump with `docker compose --profile backup run --rm --no-deps dump once` and `last_ok` written [verified by the PM, tasklist section 4.2]). The nightly `loop` mode is not running on the dev machine by the user's decision of `2026-11-29`, so gate evidence uses `once` mode. Live on the current build, `evidenced` 2026-12-22 (server `0.3.8`, schema `v8`): `dump once` (with `A2A_UID=0 A2A_GID=0`) wrote `a2a-20261222T111153Z.dump` (253082 bytes), verified, `last_ok` written [verified by the PM].
 
-Status G6c: `evidenced` on `0.2.4` (`2026-11-29`, `a2a-coord status` read `backup: last good dump 4.71 h ago` and `expose check` passed `backup_dump_fresh`); re-read on `0.3.6` after the `v8` `dump once` run remains `open`.
+Status G6c: `evidenced` on `0.2.4` (`2026-11-29`, `a2a-coord status` read `backup: last good dump 4.71 h ago` and `expose check` passed `backup_dump_fresh`). Live on the current build, `evidenced` 2026-12-22 (server `0.3.8`, schema `v8`): `status` read `backup: last good dump 0.0 h ago` after that dump [verified by the PM].
 
 #### G6d: Postgres publishes no port
 
@@ -320,7 +320,7 @@ SQL
 
 Expected: `t|f|f|f|f|t` (can log in, not a superuser, cannot create databases or roles, no replication, member of `pg_read_all_data`), the same assertion as `servers/coordination/tests/test_backup_pg.py`. The dump of G6b is itself proof that the role can read.
 
-Status: `open`. The role exists on the dev stack (created on `2026-11-29`, and the `0.2.4` dump ran as that role [verified by the PM, tasklist section 4.2]); its read-only bounds are asserted by `test_backup_pg.py` on a throwaway Postgres, and no live query of the role's flags on the running `v8` dev Postgres or attempted write as `dump_ro` is recorded (`[unverified]`).
+Status: `evidenced` 2026-12-22 (server `0.3.8`, schema `v8`): the flags of `dump_ro` were read live on the running dev Postgres and came back `t|f|f|f|f|t` [verified by the PM; [`../research/s1-gate-2026-12-22.md`](../research/s1-gate-2026-12-22.md)]. The role was created on `2026-11-29` and the `0.2.4` dump ran as that role [verified by the PM, tasklist section 4.2]; its read-only bounds are also asserted by `test_backup_pg.py` on a throwaway Postgres.
 
 ### G7 Offline suites, S1-SEC and TCK green; the allowlist is the reviewed one
 
@@ -341,7 +341,7 @@ Expected: every one of these is `success` for the gate commit:
 
 S1-SEC lives in `servers/coordination/tests/security/` and runs inside the two `Coordination suite` jobs. A local run, if wanted, from `servers/coordination`: `uv run pytest -q -p no:cacheprovider tests/security` (needs Docker for the data tests; `A2A_TEST_REQUIRE_DOCKER=1` turns a missing Docker into a failure).
 
-Status G7a: `evidenced`. All four workflows (`CI`, `Coordination suite`, `Coordination TCK`, `Coordination image`) passed on `main` commit `83e03ea` (`0.3.6`, schema `v8`), `s1-sec-opus-review.md` (`2026-11-29`) and the WS5 Opus security gate (`PR #188` / `PR #189`, `316` tests in `tests/security/`) are complete (historically, all four workflows also passed on `6e6a843` and `d6cae41` on `2026-11-29`). For the live sitting, the PM records `gh run list` on the gate commit (`83e03ea` or newer).
+Status G7a: `evidenced`. All four workflows (`CI`, `Coordination suite`, `Coordination TCK`, `Coordination image`) passed on `main` commit `83e03ea` (`0.3.6`, schema `v8`), and all four workflows passed on main `531c35d4` (2026-12-24); the result for the head of PR #205 is to be recorded when its CI finishes. `s1-sec-opus-review.md` (`2026-11-29`) and the WS5 Opus security gate (`PR #188` / `PR #189`, `316` tests in `tests/security/`) are complete (historically, all four workflows also passed on `6e6a843` and `d6cae41` on `2026-11-29`). For the live sitting, the PM records `gh run list` on the gate commit (`83e03ea` or newer).
 
 G7b, the allowlist. `servers/coordination/tests/tck/allowlist.yaml` holds 13 deviations, all `review: reviewed`, reviewed by the user on 2026-11-16 (decision Z16), and the file has not changed since that day (`git log` of the file ends on 2026-11-16). The gate run is `A2A_TCK_DIR=<checkout of the pinned commit> A2A_TCK_REQUIRE=1 A2A_TEST_REQUIRE_DOCKER=1 uv run pytest tests/test_a2a_tck.py tests/test_a2a_tck_gate.py -s` in `servers/coordination`, which the `Coordination TCK` job does. The user reads the list once more at sign-off and confirms it is still the one reviewed.
 
@@ -365,7 +365,7 @@ At gate start record the size N and the hash. At gate end repeat. Expected: the 
 
 Evidence: both sizes and hashes.
 
-Status: `open`. No baseline hash is recorded in the repository (only the size, 146056 bytes, in an inventory of the channel files in the master plan, section 9). Record the baseline in G0.
+Status: `evidenced` 2026-12-22 (server `0.3.8`): at the start of the sitting (11:11Z) and at its end (14:34Z) the file was `146056` bytes with SHA-256 `89599f3d41432d6e4cdc804d6a292f8153d7bc6804011b935782930689ce999d` both times, unchanged [verified by the PM; [`../research/s1-gate-2026-12-22.md`](../research/s1-gate-2026-12-22.md)].
 
 ### G9 Spec corrections found during S1, listed for the user
 
@@ -404,11 +404,11 @@ These are live checks the field test did not settle. None is a hard gate item by
   1. Update the plugin and verify `bin/a2a-config validate` passes first.
   2. Start `claude --bg "Reply ready and stop."` with no opt-in variable set.
   3. In `~/.local/state/a2a-coord/listen.log`, expect `start event=SessionStart` with `owner=<pid>` and `round=1 http=...`, with no `background session:` line and no `guard:` line.
-  4. From another session `a2a_send` to its handle: it must wake within 10 seconds, and after the reply a new `start event=Stop` line must appear; leave it idle past one 900 s round to observe `round=2` `[unverified]`.
-  5. Move test: start an attended session, arm it, then move it to the background (`/bg`) and send again; the new process's listener must take over and the old listener must exit with `409` `[unverified]`.
-  6. End the job: verify `owner ... gone` appears and the session becomes `ended` `[unverified]`.
-  7. Inherited `CLAUDE_PID` check: from a tool shell of a running session start `claude -p "hi"` and read its `owner=`; record whether it matches the parent session's pid (if it does, a child killed early leaves its listener until the parent exits) `[unverified]`.
-  Historical `0.2.x` runs (not current `0.3.6` Z39 evidence): on `2026-11-29` (Claude Code 2.1.332, `A2A_LISTEN_BACKGROUND=1`), job `65c0cdf3` logged `background session: A2A_LISTEN_BACKGROUND=1`, armed at SessionStart/UserPromptSubmit/Stop, woke within 1 s, and read its inbox (stopped at `blocked` without a standing reply instruction; `owner ... gone` not seen). On `2026-12-06` (Claude Code 2.1.337, server and plugin `0.2.13`, job `4e284c84`), `A2A_LISTEN_BACKGROUND=1` showed `owner=4152894 round=900s`, 409 hand-overs, wake on a released task, and `signal received, exit 0` on end (`owner ... gone` again not seen). Status on `0.3.1+` / `0.3.6`: `open` `[unverified]`.
+  4. From another session `a2a_send` to its handle: it must wake within 10 seconds, and after the reply a new `start event=Stop` line must appear; leave it idle past one 900 s round (observed 2026-12-22: the listener logged `round=1 http=408 dur=900s` and kept running, the same process) `[verified by the PM]`.
+  5. The `/bg` move: superseded by live check L10 (#202, plugin `0.3.10`): the moved job registers on its first prompt or Stop and announces its new handle; there is no 409 hand-over.
+  6. End the job (`claude stop <id>`): expect `signal received, exit 0` in `listen.log` and the handle gone from `a2a_peers`. The `owner ... gone` line was not seen in three runs (the signal path ends the listener first) `[verified by the PM, 2026-12-22]`.
+  7. Inherited `CLAUDE_PID` check: from a tool shell of a running session start `claude -p "hi"` and read its `owner=`; record whether it matches the parent session's pid (if it does, a child killed early leaves its listener until the parent exits). Observed 2026-12-22: the child's listener logged `owner=` its own pid, not the parent's `[verified by the PM]`.
+  Historical `0.2.x` runs (not current `0.3.6` Z39 evidence): on `2026-11-29` (Claude Code 2.1.332, `A2A_LISTEN_BACKGROUND=1`), job `65c0cdf3` logged `background session: A2A_LISTEN_BACKGROUND=1`, armed at SessionStart/UserPromptSubmit/Stop, woke within 1 s, and read its inbox (stopped at `blocked` without a standing reply instruction; `owner ... gone` not seen). On `2026-12-06` (Claude Code 2.1.337, server and plugin `0.2.13`, job `4e284c84`), `A2A_LISTEN_BACKGROUND=1` showed `owner=4152894 round=900s`, 409 hand-overs, wake on a released task, and `signal received, exit 0` on end (`owner ... gone` again not seen). Status on `0.3.1+`: `evidenced 2026-12-22` on server and plugin `0.3.8` for steps 1 to 4, 6 and 7 (Claude Code `2.1.354`; start without `background session:` or `guard:` lines, wake in about 1 s, the 900 s round, `claude stop`, own-pid `owner=`), with step 5 under L10 on plugin `0.3.10` [verified by the PM; [`../research/s1-gate-2026-12-22.md`](../research/s1-gate-2026-12-22.md)].
 - **L9, the job id reaches the hook** (decision Z27; USER, the same job as L8). After the job registered, `a2a_peers` from another session must show `"job": "<id>"` for its handle, where `<id>` is the 8-hex id of `claude agents`. Then `claude respawn <id>` and check the new handle shows the same `job`. `job: null` means the hook did not inherit `CLAUDE_JOB_DIR`. Nothing else depends on it.
   Status: `evidenced` on 2026-11-29 for the first part: the job `65c0cdf3` registered as `<machine card>/65c0cdf3~65c0cdf3` and `a2a_peers` showed `"job": "65c0cdf3"`, the id of `claude agents`. Not tested: `claude respawn <id>` keeping the same `job` on the new handle.
   Second part `evidenced` on 2026-12-06 (job `4e284c84`): `a2a_peers` showed `"job": "4e284c84"`; after `claude respawn 4e284c84` the same handle (derived from the session id) stayed `listening` with `"job": "4e284c84"`, and the listener log showed `SessionStart source=resume owner=23685` (a new owner pid; the old listener `signal received, exit 0`). Both halves pass [verified by the PM; [`../research/s1-gate-2026-12-06.md`](../research/s1-gate-2026-12-06.md)].
@@ -416,7 +416,7 @@ These are live checks the field test did not settle. None is a hard gate item by
 - **`asyncRewake` after Esc** (G5a). Status: `evidenced` 2026-12-22 (see [`../research/s1-gate-2026-12-22.md`](../research/s1-gate-2026-12-22.md)).
 - **A8c (agy `.mcp.json`, `uninstall`, signed-out `R3`; BP25)** (USER). Status: `waived for S1` by the USER on 2026-12-22 (not an S1 gate); the settings cleanup (stale `trustedWorkspaces` entries, retired `18120` cache) was done the same day.
 - **The `/bg` move (L8 step 5)** (USER decision). Observed 2026-12-22: after `/bg` the old listener exits and the new background job is not registered or listening until its next hook event. Status: `evidenced` 2026-12-22 after the fix of #202 (plugin `0.3.10`): the moved job registers on its first prompt (or Stop) and announces its new handle; see live check L10 in [`../specs/claude-hooks.md`](../specs/claude-hooks.md) and [`../research/s1-gate-2026-12-22.md`](../research/s1-gate-2026-12-22.md).
-- **The handle after `/clear`** (USER; live check L5 and decision BP11). In a Claude session run `/clear`: the old handle must end, a new one register, and no "wake listener stopped" notice appear in the cleared session. In an agy session run `/clear`: `SessionStart` fires after `/clear` [verified in the SP2 agy half, `2026-11-08`] and the conversation gets a new `conversationId` and handle; however, the `2026-12-11` agy `/clear` handle abandonment spike recorded that `/clear` keeps the agy CLI process alive while minting a new `conversationId`, leaving the prior `a2a-agy-listen` process parked (`liveness: "listening"`) on the superseded handle while bound-handle scoping blocks the cleared session from reading `INPUT_REQUIRED` tasks on the old handle (agy `hooks.json` still has no `SessionEnd`, pending a user decision on R2 Mitigation A). Check with `a2a_peers`. Status: `open`.
+- **The handle after `/clear`** (USER; live check L5 and decision BP11). In a Claude session run `/clear`: the old handle must end, a new one register, and no "wake listener stopped" notice appear in the cleared session. In an agy session run `/clear`: `SessionStart` fires after `/clear` [verified in the SP2 agy half, `2026-11-08`] and the conversation gets a new `conversationId` and handle; however, the `2026-12-11` agy `/clear` handle abandonment spike recorded that `/clear` keeps the agy CLI process alive while minting a new `conversationId`, leaving the prior `a2a-agy-listen` process parked (`liveness: "listening"`) on the superseded handle while bound-handle scoping blocks the cleared session from reading `INPUT_REQUIRED` tasks on the old handle (agy `hooks.json` still has no `SessionEnd`, pending a user decision on R2 Mitigation A). Check with `a2a_peers`. Status: `evidenced 2026-12-22`: Claude on plugin `0.3.8` (the old listener logged `410 again, marker present, exit 0`, the new handle registered with `start event=SessionStart source=clear`, `a2a_peers` listed only the new handle; `/exit` ended the listener with `signal received, exit 0`) and agy on plugin `0.3.9` (PR #199: after `/clear` and one prompt the listener of the old conversation logged `signal received, exit 0`, its record was removed and `a2a_peers` listed only the new handle). The agy cleanup is Linux-only; macOS does nothing, a `ps` fallback is a follow-up [verified by the PM; [`../research/s1-gate-2026-12-22.md`](../research/s1-gate-2026-12-22.md)].
 - **`Z41` (`0.3.3`), live sent-answer wake (`[a2a] M answers to your sent tasks. Call a2a_get.`)** (USER). Send a task in Claude Code and in agy, let the peer answer via `a2a_respond`, and verify the sent-answer notice fires on the next `UserPromptSubmit` / `PreInvocation` hook and clears once read via `a2a_get`. Status: `open` `[unverified]`.
 - **`WS3` (`0.3.6`), live `bin/a2a-state` `working` / `idle` and parallel hook execution** (USER + PM). Verify in a live Claude Code session on `0.3.6` that `UserPromptSubmit` posts `state: "working"`, `Stop` posts `state: "idle"`, and running `a2a-state` alongside `a2a-pending` / `a2a-listen` adds no serial prompt delay. Note: `state: "idle"` from `0.3.6` was observed live via `a2a_peers` on `2026-12-15`; `working` and zero serial delay remain to be formally recorded (`[unverified]`). Status: `open`.
 - **`WS4` (`0.3.6`), live `/coordination:to` and bare `/to` walk-through** (USER). Exercise `/coordination:to` and bare `/to`, verifying `disable-model-invocation: true`, candidate ordering and `alias:` vs `name:"..."` rendering, `client.a2a_route` (`shortest` vs `a2a-first`) cross-harness fallback rules, and agy `ask_question` 4-option limit. Status: `open` `[unverified]`.

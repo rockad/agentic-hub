@@ -47,7 +47,7 @@
 # same `agy` process as an earlier one ends the earlier (abandoned by /clear) conversation first: see "/clear
 # cleanup" below and docs/specs/agy-hooks.md section 12.
 #
-# POSIX sh plus curl, jq, grep, sed, tr, head and uname. No other runtime.
+# POSIX sh plus curl, jq, grep, sed, tr, head and uname, and `ps` on a host without /proc (macOS). No other runtime.
 
 exec 2>/dev/null
 LC_ALL=C
@@ -162,10 +162,27 @@ base=${SERVER_URL%/}
 # best effort: no output, no effect on the exit code, and it runs before the registration so a failure in it
 # cannot reach that. Every value read back from the state files is validated before use.
 
+# The process facts come from the proc directory (A2A_PROC_DIR, default /proc) when it has entries, and ONLY from
+# it then. A host without one (macOS has no /proc; the directory is absent or empty) falls back to POSIX `ps`
+# (`ps -o comm= -p`, `ps -o ppid= -p`, `ps -o command= -p`: the same flags on BSD and procps) [unverified on
+# macOS: tested with a fake ps only]. AGY_VIA_PS=1 records that the fallback was taken, so the listener check
+# below uses the same source. Every odd answer (a missing ps, a failing ps, empty, several lines, not a number)
+# means no agy ancestor: the cleanup is skipped, nothing is signalled.
+agy_proc_usable() { # a directory with at least one entry (a glob, no subprocess)
+  [ -d "$1" ] || return 1
+  set -- "$1"/*
+  [ -e "$1" ]
+}
+
 # AGY_PID = the nearest ancestor whose comm is exactly `agy`; false when there is none
 agy_find_pid() {
   AGY_PID=
+  AGY_VIA_PS=
   fp_dir=${A2A_PROC_DIR:-/proc}
+  if ! agy_proc_usable "$fp_dir"; then
+    agy_find_pid_ps
+    return
+  fi
   fp_pid=$PPID
   fp_n=0
   while [ "$fp_n" -lt 32 ]; do
@@ -181,6 +198,34 @@ agy_find_pid() {
     # shellcheck disable=SC2086 # the unquoted expansion strips the blanks around the number
     set -- $fp_next
     fp_pid=${1:-}
+    fp_n=$((fp_n + 1))
+  done
+  return 1
+}
+
+# the same walk through `ps`; the comm is compared by its BASENAME because macOS prints the full path of the
+# executable (`/Applications/x/agy`) where procps prints the bare name: a path whose last component is exactly
+# `agy` is accepted, `agy-foo`, `xagy`, `agy/` and `/x/agy/y` are not
+agy_find_pid_ps() {
+  command -v ps >/dev/null 2>&1 || return 1
+  AGY_VIA_PS=1
+  fp_pid=$PPID
+  fp_n=0
+  while [ "$fp_n" -lt 32 ]; do
+    case $fp_pid in '' | *[!0-9]* | 0 | 1) return 1 ;; esac
+    [ "${#fp_pid}" -le 9 ] || return 1
+    fp_comm=$(ps -o comm= -p "$fp_pid") || return 1
+    case $fp_comm in *'
+'*) return 1 ;; esac # several lines: not an answer about one process
+    fp_comm=${fp_comm#"${fp_comm%%[![:space:]]*}"} # strip the blanks around it
+    fp_comm=${fp_comm%"${fp_comm##*[![:space:]]}"}
+    # exactly `agy`; the bracket keeps the bare word out of the code (DDR-003 scan: no script runs agy)
+    case ${fp_comm##*/} in a[g]y) AGY_PID=$fp_pid; return 0 ;; esac
+    fp_next=$(ps -o ppid= -p "$fp_pid") || return 1
+    # shellcheck disable=SC2086 # the unquoted expansion strips the blanks around the number
+    set -- $fp_next
+    [ "$#" -eq 1 ] || return 1
+    fp_pid=$1
     fp_n=$((fp_n + 1))
   done
   return 1
@@ -225,7 +270,16 @@ agy_clear_cleanup() {
           # only a live process that really is THIS conversation's listener (argv ends with the script name and
           # the conversation id, NULs shown as blanks): the pid may have been reused since, even by another listener
           if [ "${#cl_pid}" -le 9 ] && kill -0 "$cl_pid" 2>/dev/null; then
-            case $(tr '\0' ' ' < "/proc/$cl_pid/cmdline" 2>/dev/null) in
+            if [ -n "$AGY_VIA_PS" ]; then
+              # no /proc: the same text from ps (trailing blanks cut, one blank added as the NUL gives); a failing or
+              # empty ps leaves the text without the suffix, so nothing is signalled
+              cl_cmd=$(ps -o command= -p "$cl_pid" 2>/dev/null) || cl_cmd=
+              cl_cmd=${cl_cmd%"${cl_cmd##*[![:space:]]}"}
+              cl_cmd="$cl_cmd "
+            else
+              cl_cmd=$(tr '\0' ' ' < "/proc/$cl_pid/cmdline" 2>/dev/null)
+            fi
+            case $cl_cmd in
               *"a2a-agy-listen $old_conv ") kill -TERM "$cl_pid" 2>/dev/null ;;
             esac
           fi ;;

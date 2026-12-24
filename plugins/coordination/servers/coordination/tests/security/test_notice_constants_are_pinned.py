@@ -58,7 +58,7 @@ def test_scope_texts_are_byte_identical_and_ascii():
     from coordination.approval import scopes
 
     assert scopes.SCOPE_TEXTS == {
-        "reply": "answer the question or give an opinion in a2a_respond; no tool actions beyond reading",
+        "reply": "answer the question or give an opinion in a2a_respond; no other tool actions, not even reading",
         "read": "reply, plus read files and state in its own workspace",
         "verify": "read, plus run the project's own build, test and lint commands",
         "edit": (

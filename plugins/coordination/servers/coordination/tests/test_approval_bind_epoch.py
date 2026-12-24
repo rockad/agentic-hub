@@ -131,12 +131,15 @@ def test_concurrent_binds_by_different_sessions_are_each_counted_once(pg_db):
 
 
 def test_an_approval_stores_the_epoch_of_the_bound_session_and_of_the_sender(pg_db):
-    env, _app, review, _c_target, _c_sender, tid, nonce = _pending(pg_db)
+    env, _app, review, _c_target, _c_sender, tid, _nonce = _pending(pg_db)
     assert (_epoch(env, H_CLAUDE), _epoch(env, H_CLAUDE2)) == (1, 1)  # one a2a_hello each
+    _bump(env, H_CLAUDE)  # the target is bound again, so the two epochs differ and a swapped column cannot pass
+    assert (_epoch(env, H_CLAUDE), _epoch(env, H_CLAUDE2)) == (2, 1)
+    nonce = run(review.show({"task_id": tid, "page": 1}))["nonce"]  # the bind made the first view stale: view again
     _approve(review, tid, nonce)  # the happy path still approves
     row = _approval(env, tid)
     assert row.ended_at is None
-    assert (row.bound_epoch, row.peer_epoch) == (1, 1)
+    assert (row.bound_epoch, row.peer_epoch) == (2, 1)
 
 
 def test_an_approval_of_epoch_n_is_refused_at_n_plus_1_for_the_bound_session_with_no_timestamp_moved(pg_db):

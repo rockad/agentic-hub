@@ -107,6 +107,7 @@ def test_nothing_the_server_must_not_keep_is_accepted_or_stored(env):
         "wake_opted_in",  # AW1 (Z23): a timestamp flag, not data the server must not keep
         "job_id",  # Z27 (B15): a short display token, never a path, pid or hostname
         "state", "state_at", "revived_at", "rebound_at", "bound_mcp_sid_sha256",  # WS1 (Z36)
+        "bind_epoch",  # #170 point 4: a counter, the approval predicate compares it
     }
     assert row.job_id is None  # nothing but the hook sets it
     assert row.wake_opted_in is None  # a registration never opts in

@@ -29,6 +29,10 @@ class ApprovalRow:
     approved_by: str
     ended_at: datetime | None
     end_reason: str | None
+    #: #170 point 4: `sessions.bind_epoch` of the bound session, and of the original sender (None: no sender handle,
+    #: or no session row), as read under the row locks of `approve`. The live predicate checks equality.
+    bound_epoch: int
+    peer_epoch: int | None
 
 
 def _from_row(row: sa.Row | sa.RowMapping) -> ApprovalRow:
@@ -49,6 +53,8 @@ def _from_row(row: sa.Row | sa.RowMapping) -> ApprovalRow:
         approved_by=row.approved_by,
         ended_at=row.ended_at,
         end_reason=row.end_reason,
+        bound_epoch=row.bound_epoch,
+        peer_epoch=row.peer_epoch,
     )
 
 

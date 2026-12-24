@@ -41,6 +41,8 @@ class Session:
     revived_at: datetime | None = None
     rebound_at: datetime | None = None
     bound_mcp_sid_sha256: str | None = None
+    #: #170 point 4: the bind counter the approval predicate compares (see `sessions.bind_epoch`).
+    bind_epoch: int = 0
 
     @property
     def ended(self) -> bool:
@@ -141,4 +143,5 @@ def _session(row: sa.Row) -> Session:
         revived_at=getattr(row, "revived_at", None),
         rebound_at=getattr(row, "rebound_at", None),
         bound_mcp_sid_sha256=getattr(row, "bound_mcp_sid_sha256", None),
+        bind_epoch=getattr(row, "bind_epoch", 0),
     )

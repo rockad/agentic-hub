@@ -235,7 +235,7 @@ class _ApprovalView:
     history_len: int
     total_pages: int
     bound_mcp_sid_sha256: str
-    revived_at: datetime | None
+    bind_epoch: int
     created_at_m: float
     pages: set[int] = field(default_factory=set)
     nonce: str | None = None
@@ -298,7 +298,7 @@ class ReviewAdmin:
         *,
         history_len: int | None = None,
         sid_sha: str | None = None,
-        revived_at: datetime | None = None,
+        bind_epoch: int | None = None,
     ) -> _ApprovalView | None:
         view = self._views.get(task_id)
         if view is None:
@@ -313,7 +313,7 @@ class ReviewAdmin:
         if sid_sha is not None and view.bound_mcp_sid_sha256 != sid_sha:
             self._views.pop(task_id, None)
             return None
-        if history_len is not None and view.revived_at != _as_utc(revived_at):
+        if bind_epoch is not None and view.bind_epoch != bind_epoch:  # a bind or revive since `show` (#170 point 4)
             self._views.pop(task_id, None)
             return None
         return view
@@ -337,6 +337,7 @@ class ReviewAdmin:
         sid_sha = srow.bound_mcp_sid_sha256 if srow is not None else None
         revived_at = _as_utc(srow.revived_at) if srow is not None else None
         rebound_at = _as_utc(srow.rebound_at) if srow is not None else None
+        bind_epoch = srow.bind_epoch if srow is not None else None
 
         blocker: str | None = None
         if not bound_handle:
@@ -362,6 +363,7 @@ class ReviewAdmin:
             "sid_sha": sid_sha or "",
             "revived_at": revived_at,
             "rebound_at": rebound_at,
+            "bind_epoch": bind_epoch,
             "alias": alias,
             "blocker": blocker,
         }
@@ -453,14 +455,15 @@ class ReviewAdmin:
 
         sid_sha: str = ctx_info["sid_sha"]
         revived_at: datetime | None = ctx_info["revived_at"]
-        view = self._active_view(task.id, history_len=len(task.history), sid_sha=sid_sha, revived_at=revived_at)
+        bind_epoch: int | None = ctx_info["bind_epoch"]
+        view = self._active_view(task.id, history_len=len(task.history), sid_sha=sid_sha, bind_epoch=bind_epoch)
         if not every and not peek:
             if view is None:
                 view = _ApprovalView(
                     history_len=len(task.history),
                     total_pages=decision.total_pages,
                     bound_mcp_sid_sha256=sid_sha,
-                    revived_at=revived_at,
+                    bind_epoch=bind_epoch if bind_epoch is not None else 0,
                     created_at_m=self._clock.monotonic(),
                 )
                 self._views[task.id] = view
@@ -543,18 +546,20 @@ class ReviewAdmin:
 
         stored = await self._tasks.get(task_id)
         history_len = len(stored.task.history) if stored is not None else None
-        revived_at: datetime | None = None
+        bind_epoch: int | None = None
         if stored is not None and self._engine is not None:
             index = await self._tasks.get_index(task_id)
             if index is not None and index.to_handle:
                 async with self._engine.connect() as conn:
-                    row_revived = (
+                    bind_epoch = (
                         await conn.execute(
-                            sa.select(sessions.c.revived_at).where(sessions.c.handle == index.to_handle)
+                            sa.select(sessions.c.bind_epoch).where(sessions.c.handle == index.to_handle)
                         )
                     ).scalar_one_or_none()
-                    revived_at = _as_utc(row_revived)
-        view = self._active_view(task_id, history_len=history_len, revived_at=revived_at)
+        # A bind by another Mcp-Session-Id or a revive since `show` drops the view, and with it the nonce: the
+        # administrator approves the session they looked at or nothing (#170 point 4, B4). The same counter is
+        # compared again inside the approve transaction (`ApproveGate`), under the session row lock.
+        view = self._active_view(task_id, history_len=history_len, bind_epoch=bind_epoch)
         phrase = args.get("phrase")
         if view is None or view.nonce is None or len(view.pages) < view.total_pages:
             if isinstance(phrase, str):
@@ -575,7 +580,7 @@ class ReviewAdmin:
             history_len=consumed.history_len,
             total_pages=consumed.total_pages,
             bound_mcp_sid_sha256=consumed.bound_mcp_sid_sha256,
-            revived_at=consumed.revived_at,
+            bind_epoch=consumed.bind_epoch,
         )
         task_view, row = await self._service.approve(
             task_id, scope=scope, to_handle=to_handle, actor=actor, gate=gate

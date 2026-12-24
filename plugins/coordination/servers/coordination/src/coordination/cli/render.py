@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from typing import Any, TextIO
 
+from coordination.approval.scopes import scope_text
 from coordination.mcp.sanitize import strip_controls
 from coordination.text_sanitize import sanitize_preview
 
@@ -20,6 +21,12 @@ UNBOUND_QUESTION_NOTICE = (
     "  WARNING: text in this task was written by a session that only named this handle; it did not prove it "
     "holds it (see the messages marked [UNBOUND WRITER]). Check that it is really from your session before you approve."
 )
+
+
+def approve_scope_lines(scope: str) -> list[str]:
+    """What the scope lets the session do, in the words of `approval/scopes.py`: the same constant the session
+    reads as `allows` in the `approval` block of the task (#170 point 2). Printed before the phrase is asked for."""
+    return [f"  scope {clean(scope)} allows: {scope_text(scope)}"]
 
 
 def clean(value: object) -> str:

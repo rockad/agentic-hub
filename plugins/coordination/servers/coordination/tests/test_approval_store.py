@@ -37,6 +37,8 @@ def test_approval_store_crud_and_replacement(config):
                 approved_by="admin:uid1",
                 ended_at=None,
                 end_reason=None,
+                bound_epoch=0,
+                peer_epoch=None,
             )
 
             async with engine.begin() as conn:
@@ -75,6 +77,8 @@ def test_approval_store_crud_and_replacement(config):
                 approved_by="admin:uid1",
                 ended_at=None,
                 end_reason=None,
+                bound_epoch=0,
+                peer_epoch=None,
             )
             async with engine.begin() as conn:
                 await store.insert_in(conn, row2)
@@ -109,6 +113,8 @@ def test_approval_store_helpers(config):
                 approved_by="admin",
                 ended_at=None,
                 end_reason=None,
+                bound_epoch=0,
+                peer_epoch=None,
             )
             r2 = ApprovalRow(
                 task_id="t2",
@@ -127,6 +133,8 @@ def test_approval_store_helpers(config):
                 approved_by="admin",
                 ended_at=None,
                 end_reason=None,
+                bound_epoch=0,
+                peer_epoch=None,
             )
 
             async with engine.begin() as conn:
@@ -166,6 +174,8 @@ def test_evaluate_live_predicate(config):
         approved_by="admin",
         ended_at=None,
         end_reason=None,
+        bound_epoch=0,
+        peer_epoch=None,
     )
 
     task = pb.Task()

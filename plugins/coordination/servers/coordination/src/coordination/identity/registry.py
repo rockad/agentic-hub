@@ -360,7 +360,15 @@ class SessionRegistry:
         stmt = (
             sa.update(sessions)
             .where(sessions.c.handle == handle, sessions.c.ended_at.is_not(None))
-            .values(ended_at=None, last_seen_at=now, state=None, state_at=now, revived_at=now)
+            .values(
+                ended_at=None,
+                last_seen_at=now,
+                state=None,
+                state_at=now,
+                revived_at=now,
+                # #170 point 4: a counter written in this statement, not a clock, tells an approval it came back.
+                bind_epoch=sessions.c.bind_epoch + 1,
+            )
         )
         async with self._engine.begin() as conn:
             result = await conn.execute(stmt)
@@ -392,6 +400,9 @@ class SessionRegistry:
             .values(
                 bound_mcp_sid_sha256=sid_sha256,
                 rebound_at=sa.case((diff, now), else_=sessions.c.rebound_at),
+                # #170 point 4: the counter an approval compares, written under the row lock this statement holds
+                # (`prev` is `FOR UPDATE`), so it is right whatever order the clocks of two transactions have.
+                bind_epoch=sessions.c.bind_epoch + sa.case((diff, 1), else_=0),
                 state=sa.case((diff, None), else_=sessions.c.state),
                 state_at=sa.case((diff, now), else_=sessions.c.state_at),
             )
@@ -490,4 +501,5 @@ def _session(row: sa.Row) -> Session:
         revived_at=getattr(row, "revived_at", None),
         rebound_at=getattr(row, "rebound_at", None),
         bound_mcp_sid_sha256=getattr(row, "bound_mcp_sid_sha256", None),
+        bind_epoch=getattr(row, "bind_epoch", 0),
     )

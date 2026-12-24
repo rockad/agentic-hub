@@ -114,6 +114,10 @@ sessions = sa.Table(
     sa.Column("revived_at", sa.DateTime(timezone=True), nullable=True),
     sa.Column("rebound_at", sa.DateTime(timezone=True), nullable=True),
     sa.Column("bound_mcp_sid_sha256", sa.String(64), nullable=True),
+    #: #170 point 4 (m0009): goes up by one, in the same statement as the bind or the revive, on every bind by a
+    #: different `Mcp-Session-Id` and on every revive. The approval predicate compares it for equality; the
+    #: timestamps above are for display only.
+    sa.Column("bind_epoch", sa.Integer, nullable=False, server_default="0"),
     sa.UniqueConstraint("card_id", "harness_session_id", name="uq_sessions_card_hsid"),
 )
 
@@ -150,6 +154,10 @@ task_approvals = sa.Table(
     sa.Column("approved_by", sa.String(255), nullable=False),
     sa.Column("ended_at", sa.DateTime(timezone=True), nullable=True),
     sa.Column("end_reason", sa.String(24), nullable=True),
+    #: #170 point 4 (m0009): `sessions.bind_epoch` of the bound session, and of the original sender (NULL when the
+    #: approval records no sender handle or that session has no row), read under the row locks of `approve`.
+    sa.Column("bound_epoch", sa.Integer, nullable=False),
+    sa.Column("peer_epoch", sa.Integer, nullable=True),
 )
 sa.Index("ix_task_approvals_bound_handle", task_approvals.c.bound_handle)
 

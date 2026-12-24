@@ -330,6 +330,8 @@ class _Cli:
         blocker = render.approve_blocker(info, a.task_id)
         if blocker:
             return self.fail(blocker)
+        for line in render.approve_scope_lines(a.scope):
+            print(line, file=self.out)
         prompt = f"Type 'approve {a.task_id[-PHRASE_CHARS:]} {a.scope} <nonce>' to approve this task: "
         typed = self.terminal.read_confirmation(prompt)
         if typed is None:

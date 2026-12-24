@@ -208,7 +208,7 @@ class ApproveGate:
     history_len: int
     total_pages: int
     bound_mcp_sid_sha256: str
-    revived_at: datetime | None
+    bind_epoch: int
 
 
 @dataclass(frozen=True)

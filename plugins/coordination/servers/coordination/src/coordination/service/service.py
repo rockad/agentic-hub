@@ -42,7 +42,7 @@ import logging
 import uuid
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import sqlalchemy as sa
@@ -51,7 +51,7 @@ from google.protobuf import json_format
 from a2a.types import a2a_pb2 as pb
 from coordination import tunables
 from coordination.approval.digest import UnapprovableTask, first_message_digest
-from coordination.approval.scopes import valid_scope
+from coordination.approval.scopes import scope_text, valid_scope
 from coordination.approval.service import evaluate_live_predicate, has_active_key_for_principal
 from coordination.approval.store import ApprovalRow, ApprovalStore
 from coordination.audit.events import AuditRow
@@ -570,9 +570,8 @@ class CoordinationService:
                     end_reason = "foreign_followup"
                 else:
                     sender_sess = await self._dir.session(sender_handle)
-                    if sender_sess is None or (
-                        sender_sess.rebound_at is not None and _as_utc(sender_sess.rebound_at) > _as_utc(row.approved_at)
-                    ):
+                    # the epoch the sender session had when the approval was created (#170 point 4)
+                    if sender_sess is None or sender_sess.bind_epoch != row.peer_epoch:
                         end_reason = "peer_rebound"
                     else:
                         user_msgs = sum(1 for m in after.history if m.role == pb.Role.ROLE_USER)
@@ -1306,11 +1305,24 @@ class CoordinationService:
         raw_from = C.coord_get(stored.task).get("from")
         peer_handle = raw_from if (isinstance(raw_from, str) and "/" in raw_from) else None
         granted_row: ApprovalRow | None = None
+        bound_epoch: int | None = None
+        peer_epoch: int | None = None
 
         async def tx_pre(session: Any, before: pb.Task) -> None:
-            srow = (
-                await session.execute(sa.select(sessions).where(sessions.c.handle == bound_handle).with_for_update())
-            ).one_or_none()
+            nonlocal bound_epoch, peer_epoch
+            # One statement, rows in handle order: the bound session and the original sender are locked together, so
+            # a bind of either waits until this transaction ends and its epoch bump is seen by the predicate (#170
+            # point 4). Two approvals that name each other's sessions cannot lock them in opposite orders.
+            wanted = {bound_handle} if peer_handle is None else {bound_handle, peer_handle}
+            locked_rows = {
+                r.handle: r
+                for r in (
+                    await session.execute(
+                        sa.select(sessions).where(sessions.c.handle.in_(wanted)).order_by(sessions.c.handle).with_for_update()
+                    )
+                ).all()
+            }
+            srow = locked_rows.get(bound_handle)
             if srow is None or srow.ended_at is not None:
                 raise ApprovalRefused("session_ended", "bound session is not live")
             if srow.state != "awaiting_human":
@@ -1326,9 +1338,12 @@ class CoordinationService:
             if (
                 len(before.history) != gate.history_len
                 or srow.bound_mcp_sid_sha256 != gate.bound_mcp_sid_sha256
-                or _as_utc(srow.revived_at) != _as_utc(gate.revived_at)
+                or srow.bind_epoch != gate.bind_epoch
             ):
                 raise ReviewStale("the task or session binding changed since it was shown")
+            bound_epoch = srow.bind_epoch
+            peer_row = locked_rows.get(peer_handle) if peer_handle is not None else None
+            peer_epoch = peer_row.bind_epoch if peer_row is not None else None
             if gate.total_pages > 1:
                 seen = C.review_view_pages(before, gate.history_len, gate.total_pages)
                 if len(seen) != gate.total_pages:
@@ -1342,6 +1357,7 @@ class CoordinationService:
 
         async def tx_post(session: Any, before: pb.Task, _after: pb.Task) -> Sequence[AuditRow]:
             nonlocal granted_row
+            assert bound_epoch is not None  # set by `tx_pre`, which runs first in the same transaction
             row = ApprovalRow(
                 task_id=task_id,
                 body_sha256=body_sha256,
@@ -1359,6 +1375,8 @@ class CoordinationService:
                 approved_by=actor,
                 ended_at=None,
                 end_reason=None,
+                bound_epoch=bound_epoch,
+                peer_epoch=peer_epoch,
             )
             await self._approvals.insert_in(session, row)
             granted_row = row
@@ -1487,6 +1505,9 @@ class CoordinationService:
         row = await self._approvals.get(task.id)
         if row is None or row.ended_at is not None:
             return None, None
+        if not valid_scope(row.scope):  # fail closed: a scope the code does not know has no text to show
+            log.warning("approval with an unknown scope is not shown")
+            return None, None
         now = self._clock.now()
         sess = await self._dir.session(row.bound_handle)
         async with self._dir._engine.connect() as conn:  # noqa: SLF001
@@ -1510,6 +1531,9 @@ class CoordinationService:
         return (
             {
                 "scope": row.scope,
+                # The words the administrator was shown for this scope (#170 point 2): a constant of
+                # `approval/scopes.py` picked by the validated scope name, never text of a request or a message.
+                "allows": scope_text(row.scope),
                 "approved_by": row.approved_by,
                 "mode": row.mode,
                 "expires_at": row.expires_at.isoformat(),
@@ -1878,9 +1902,3 @@ def _artifact(spec: Mapping[str, str]) -> pb.Artifact:
 def _require_actor(actor: str) -> None:
     if not isinstance(actor, str) or not actor.strip():
         raise InvalidParams("an admin action names its human actor")
-
-
-def _as_utc(dt: datetime | None) -> datetime | None:
-    if dt is None:
-        return None
-    return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)

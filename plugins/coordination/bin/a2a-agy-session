@@ -203,9 +203,13 @@ agy_find_pid() {
   return 1
 }
 
-# the same walk through `ps`; the comm is compared by its BASENAME because macOS prints the full path of the
-# executable (`/Applications/x/agy`) where procps prints the bare name: a path whose last component is exactly
-# `agy` is accepted, `agy-foo`, `xagy`, `agy/` and `/x/agy/y` are not
+# the same walk through `ps`; the comm is compared by its BASENAME because macOS `ps -o comm` prints argv[0] as the
+# process was started (a bare name or a path, `/Applications/x/agy`) where procps prints the kernel's executable
+# name: a path whose last component is exactly `agy` is accepted, `agy-foo`, `xagy`, `agy/` and `/x/agy/y` are not.
+# On macOS the pairing key is therefore argv[0], which any process can set for itself (harmless here: only the
+# ancestors of the hook are walked), and an agy started through a wrapper or shebang launcher that sets another
+# argv[0] behaves differently from Linux `comm`: the result is a silent skip, as before the ps fallback
+# [unverified on macOS].
 agy_find_pid_ps() {
   command -v ps >/dev/null 2>&1 || return 1
   AGY_VIA_PS=1

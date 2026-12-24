@@ -8,7 +8,7 @@ from __future__ import annotations
 SCOPES: tuple[str, ...] = ("reply", "read", "verify", "edit")
 
 SCOPE_TEXTS: dict[str, str] = {
-    "reply": "answer the question or give an opinion in a2a_respond; no tool actions beyond reading",
+    "reply": "answer the question or give an opinion in a2a_respond; no other tool actions, not even reading",
     "read": "reply, plus read files and state in its own workspace",
     "verify": "read, plus run the project's own build, test and lint commands",
     "edit": (

@@ -543,7 +543,7 @@ Scope names and their texts are constants in `coordination/approval/scopes.py`, 
 
 | Scope | First build | What the text tells the session it may do for this task |
 | --- | --- | --- |
-| `reply` | yes | answer the question or give an opinion in `a2a_respond`; no tool actions beyond reading |
+| `reply` | yes | answer the question or give an opinion in `a2a_respond`; no other tool actions, not even reading |
 | `read` | yes | `reply`, plus read files and state in its own workspace |
 | `verify` | yes | `read`, plus run the project's own build, test and lint commands |
 | `edit` | yes | `verify`, plus edit files in its own workspace; no commit, no push; **never covers VCS hooks, CI config, harness or agent settings, MCP or hook files, or build, test or lint configuration and runner scripts (for example `Makefile`, `package.json` scripts, `conftest.py`, `tox`/`nox`, pre-commit config)** |

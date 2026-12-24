@@ -198,6 +198,8 @@ REJECTED = [
     "   ",
     "\x01\x02garbage\x7f",
     "agy\nagy",  # two lines: an odd answer
+    "node\n/x/agy",  # several lines whose LAST line is a valid agy path: still not an answer about one process
+    "x\nagy",
     "node",
 ]
 
@@ -249,6 +251,43 @@ def test_an_odd_parent_pid_answer_skips_the_cleanup(psworld, ppid):
     code, out, err = w.fire(CONV_A)
     assert (code, out, err) == (0, reference, "")
     assert not (w.state / "agy-conv").exists() and w.ends() == []
+
+
+def _first_ppid_answer(w: PsWorld, text: str) -> None:
+    """The hook's parent (the first process asked about) answers its parent pid with `text`."""
+    orig = w.fake_process
+
+    def broken(pid, comm, ppid_):
+        orig(pid, comm, ppid_)
+        if comm == "sh":
+            w.answer(pid, "ppid", text)
+
+    w.fake_process = broken  # type: ignore[method-assign]
+
+
+def test_a_parent_pid_answer_of_several_tokens_is_a_skip_even_when_the_first_is_agy(psworld):
+    """The first token is a real `agy` of the table: only the one-token guard keeps it from being taken."""
+    w = psworld
+    _, reference, _ = w.fire(CONV_A, agy_pid=None)
+    w.chain = ["agy"]  # 910000 is agy
+    _first_ppid_answer(w, "910000 5\n")
+    code, out, err = w.fire(CONV_A)
+    assert (code, out, err) == (0, reference, "")
+    assert not (w.state / "agy-conv").exists() and w.ends() == []
+
+
+def test_a_ten_digit_parent_pid_is_a_skip_even_when_its_comm_is_agy(psworld):
+    """A pid of 10 digits is refused before any lookup (the walk takes at most 9 digits)."""
+    w = psworld
+    _, reference, _ = w.fire(CONV_A, agy_pid=None)
+    w.chain = ["tmux"]
+    w.answer(1234567890, "comm", "agy\n")
+    w.answer(1234567890, "ppid", "0\n")
+    _first_ppid_answer(w, "1234567890\n")
+    code, out, err = w.fire(CONV_A)
+    assert (code, out, err) == (0, reference, "")
+    assert not (w.state / "agy-conv").exists() and w.ends() == []
+    assert not any(line.split()[-1] == "1234567890" for line in calls(w.table)), "refused before asking ps about it"
 
 
 def test_pid_zero_and_one_are_never_a_pairing_key(psworld):

@@ -53,7 +53,7 @@ Evidence goes to `docs/research/s1-gate-<date>.md`, one section per item below, 
 | G3 | No key and wrong-scope key refused on loopback | PM | evidenced |
 | G4 | Quarantine and `a2a-coord review` end to end | USER (PM prepares) | evidenced |
 | G5a | `asyncRewake` re-arm after Esc | USER | open |
-| G5b | GUI-launched Claude Code (D34, D39) | USER | open |
+| G5b | GUI-launched Claude Code (D34, D39) | USER | evidenced 2026-12-24 |
 | G6a | `pg_restore` of a `-Fc` dump into a scratch Postgres | PM | evidenced |
 | G6b | Dump sidecar wrote a dated dump and `last_ok` | PM | evidenced |
 | G6c | `dump_age_h` shows in `status` | PM | evidenced |
@@ -251,7 +251,7 @@ Expected: both pass with no variable exported anywhere.
 
 Evidence: the handle, the `a2a_hello` result, the Claude Code version and how it was launched.
 
-Status: `open`. A plugin `headersHelper` that read a key file delivered its header, and a real `a2a_hello` returned `bound: true` with no `A2A_API_KEY`, in Claude Code 2.1.331 on 2026-11-24 [verified, an experiment recorded in [`../specs/harness-keys.md`](../specs/harness-keys.md); not a GUI launch]. No GUI-launched session is recorded.
+Status: `open`. A plugin `headersHelper` that read a key file delivered its header, and a real `a2a_hello` returned `bound: true` with no `A2A_API_KEY`, in Claude Code 2.1.331 on 2026-11-24 [verified, an experiment recorded in [`../specs/harness-keys.md`](../specs/harness-keys.md); not a GUI launch]. Then, on 2026-12-24 [verified]: the USER started Claude Code from VS Code on Windows (the Claude Code extension, connected to WSL, started from the Windows Start menu and not from a WSL shell; Claude Code 2.1.358, plugin 0.3.10). SessionStart registered it (`listen.log`: `start event=SessionStart source=startup`, then the `UserPromptSubmit` and `Stop` listeners, `registered-<sid>` written), `a2a_peers` from another session listed it as `listening`, and its `a2a_hello` returned `bound: true`, `pending: 0`, `writes_enabled: true`, server `0.3.8`, no 401, with no variable exported anywhere. Status: `evidenced` 2026-12-24.
 
 ### G6 S1-BKP: restore test, dump sidecar, `dump_age_h`, no Postgres port, `dump_ro`
 

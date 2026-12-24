@@ -30,6 +30,8 @@ Master plan section "S1-SEC: security invariants suite" and `docs/specs/server-a
 - `test_sbx_never_reaches_the_service.py`: compose topology and the reachability probe.
 - `test_readme_maps_every_api9_bullet.py`: this table is complete and every test named in it exists.
 - `test_alias_cannot_displace_a_live_holder.py`: admin alias rebind never displaces a live holder and handle takeover carries the alias.
+- `test_approval_allows_is_a_constant.py`: the `approval` block carries `allows`, the constant text of the scope (never message text), on every read path, and `review approve` prints the same words before the phrase (#170 point 2).
+- `test_approval_bind_epoch_race_pg.py`: a bind whose clock was read before `approve` but whose statement reached the session row after it still ends the approval, forced deterministically on Postgres (#170 point 4).
 - `test_approval_body_swap.py`: mutating `history[0]` ends an active approval with `body_mismatch`.
 - `test_approval_counts_only_originator_messages.py`: only originator `ROLE_USER` messages count against approval follow-up limits.
 - `test_approval_ends_when_the_handle_is_taken_over.py`: handle takeover, idle expiry, server restart, or reconnect ends an active approval.
@@ -50,7 +52,7 @@ Master plan section "S1-SEC: security invariants suite" and `docs/specs/server-a
 - `test_bind_order_and_lock.py`: session bind lock ordering and DB write before in-memory state update.
 - `test_config_security_keys_are_file_only.py`: security-flagged config keys are file-only and terminal-gated on the host.
 - `test_key_revoke_ends_approvals.py`: key revocation vs remaining active card keys and rotation grace windows.
-- `test_notice_constants_are_pinned.py`: notice constants and approval scope texts are pinned against drift.
+- `test_notice_constants_are_pinned.py`: notice constants and approval scope texts are pinned against drift, byte for byte, and the fields of the `approval` block are fixed.
 - `test_phrase_nonce_rules.py`: view-bound nonce validation, scope/phrase confirmation, and `phrase_locked` rules.
 - `test_recipient_is_never_shown_to_remote_peers.py`: `recipient`, `alias`, `state`, and `state_at` are never exposed to remote peers on `/a2a/v1`.
 - `test_release_refuses_a_plain_question.py`: `review release` refuses a non-held plain `INPUT_REQUIRED` question.

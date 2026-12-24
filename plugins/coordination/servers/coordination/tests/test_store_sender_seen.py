@@ -56,6 +56,7 @@ def test_migration_6_marks_existing_tasks_as_seen_at_their_current_version(confi
             async with engine.begin() as conn:
                 await conn.execute(sa.text("ALTER TABLE task_index DROP COLUMN sender_seen_version"))
                 await conn.execute(sa.text("ALTER TABLE sessions DROP COLUMN job_id"))  # migration 7 ran in the fixture
+                await conn.execute(sa.text("ALTER TABLE sessions DROP COLUMN bind_epoch"))  # migration 9 ran in the fixture
                 await conn.execute(sa.text("DROP TABLE IF EXISTS task_approvals"))  # migration 8 ran in the fixture
                 await conn.execute(sa.text("DROP TABLE IF EXISTS alias_registry"))
                 await conn.execute(
@@ -73,7 +74,7 @@ def test_migration_6_marks_existing_tasks_as_seen_at_their_current_version(confi
             return applied, rows, versions, await store.count_sent_answered(HANDLE, CARD), (done, moved)
 
     applied, rows, versions, count, (done, moved) = run(go())
-    assert applied == [6, 7, 8]  # migrations 7 and 8 come after it and do not touch tasks
+    assert applied == [6, 7, 8, 9]  # migrations 7 to 9 come after it and do not touch tasks
     assert rows == {done.id: 1, moved.id: 3}  # the version each task had when the step ran
     assert [v._value for v in versions.values()] == [1, 3]
     assert count == 0  # nothing old is announced after the upgrade

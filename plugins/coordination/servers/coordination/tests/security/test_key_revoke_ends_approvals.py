@@ -136,6 +136,8 @@ def test_revoking_remote_peer_key_ends_approvals_for_peer_principal_immediately(
         approved_by="admin:uid1000",
         ended_at=None,
         end_reason=None,
+        bound_epoch=0,
+        peer_epoch=None,
     )
     store = ApprovalStore(env.engine)
 

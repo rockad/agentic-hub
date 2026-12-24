@@ -36,6 +36,7 @@ from coordination.store.migrations import (
     m0006_task_index_sender_seen_version,
     m0007_sessions_job_id,
     m0008_addressing_and_approvals,
+    m0009_bind_epoch,
 )
 from coordination.store.tables import coord_schema_version
 
@@ -84,6 +85,7 @@ STEPS: tuple[Step, ...] = (
         m0008_addressing_and_approvals.NAME,
         m0008_addressing_and_approvals.upgrade,
     ),
+    Step(m0009_bind_epoch.VERSION, m0009_bind_epoch.NAME, m0009_bind_epoch.upgrade),
 )
 
 LATEST: int = STEPS[-1].version

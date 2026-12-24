@@ -72,10 +72,9 @@ def evaluate_live_predicate(
     if session is None or session.ended_at is not None:
         return "session_ended"
 
-    # 4. Session revived or rebound after approval (F14, M-1)
-    if hasattr(session, "revived_at") and session.revived_at is not None and session.revived_at > row.approved_at:
-        return "rebound"
-    if hasattr(session, "rebound_at") and session.rebound_at is not None and session.rebound_at > row.approved_at:
+    # 4. Session revived, or bound by a different Mcp-Session-Id, since the approval (F14, M-1). A counter, not a
+    #    clock: `bind_epoch` is written in the bind/revive statement under the row lock (#170 point 4).
+    if session.bind_epoch != row.bound_epoch:
         return "rebound"
 
     # 5. Handle matching

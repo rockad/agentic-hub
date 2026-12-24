@@ -71,7 +71,7 @@ def test_approve_refuses_raced_followup_takeover_or_revive_and_rejects_held_task
                 tid,
                 scope="verify",
                 actor="admin:uid1000",
-                gate=ApproveGate(history_len=len(t1_before.history), total_pages=1, bound_mcp_sid_sha256=sid1_sha, revived_at=None),
+                gate=ApproveGate(history_len=len(t1_before.history), total_pages=1, bound_mcp_sid_sha256=sid1_sha, bind_epoch=0),
             )
         )
     assert _count_approvals(env) == 0
@@ -98,7 +98,7 @@ def test_approve_refuses_raced_followup_takeover_or_revive_and_rejects_held_task
                 tid2,
                 scope="verify",
                 actor="admin:uid1000",
-                gate=ApproveGate(history_len=len(t2_before.history), total_pages=1, bound_mcp_sid_sha256=sid2_sha, revived_at=None),
+                gate=ApproveGate(history_len=len(t2_before.history), total_pages=1, bound_mcp_sid_sha256=sid2_sha, bind_epoch=0),
             )
         )
     assert _count_approvals(env2) == 0
@@ -123,7 +123,7 @@ def test_approve_refuses_raced_followup_takeover_or_revive_and_rejects_held_task
                 tid3,
                 scope="verify",
                 actor="admin:uid1000",
-                gate=ApproveGate(history_len=len(t3_before.history), total_pages=1, bound_mcp_sid_sha256=sid3_sha, revived_at=None),
+                gate=ApproveGate(history_len=len(t3_before.history), total_pages=1, bound_mcp_sid_sha256=sid3_sha, bind_epoch=0),
             )
         )
     assert _count_approvals(env3) == 0
@@ -182,7 +182,7 @@ def test_approve_refuses_a_held_task_whatever_its_stored_state(pg_db):
                     history_len=len(local_before.history),
                     total_pages=1,
                     bound_mcp_sid_sha256=local_sid_sha,
-                    revived_at=None,
+                    bind_epoch=0,
                 ),
             )
         )

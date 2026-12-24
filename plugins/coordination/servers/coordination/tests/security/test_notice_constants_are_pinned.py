@@ -50,3 +50,45 @@ def test_approval_sentence_and_scope_constants_are_pinned_and_ascii():
     edit_text = scope_map["edit"]
     for excluded in ("VCS hooks", "CI config", "MCP", "Makefile", "package.json", "conftest.py", "pre-commit"):
         assert excluded in edit_text
+
+
+def test_scope_texts_are_byte_identical_and_ascii():
+    """#170 point 2: the text of a scope is what the session reads as `allows` and what `review approve` prints
+    before the phrase, so a drift in it changes what an approval means. Pinned in full, as the notices are."""
+    from coordination.approval import scopes
+
+    assert scopes.SCOPE_TEXTS == {
+        "reply": "answer the question or give an opinion in a2a_respond; no tool actions beyond reading",
+        "read": "reply, plus read files and state in its own workspace",
+        "verify": "read, plus run the project's own build, test and lint commands",
+        "edit": (
+            "verify, plus edit files in its own workspace; no commit, no push; "
+            "edit never covers VCS hooks, CI config, harness or agent settings, MCP or hook files, "
+            "or build, test or lint configuration and runner scripts (for example Makefile, package.json scripts, "
+            "conftest.py, tox/nox, pre-commit config). "
+            "No scope covers: push, publish, send, delete, reading or revealing secrets, spending, changing settings."
+        ),
+    }
+    for name, text in scopes.SCOPE_TEXTS.items():
+        assert text.isascii() and "\n" not in text and "{" not in text and "`" not in text, name
+        assert scopes.scope_text(name) is text  # the one accessor the frame and the CLI use
+
+
+def test_the_approval_block_has_exactly_these_fields_in_this_order():
+    """The frame block of an active approval is built server-side from the row and constants (#170 point 2: `allows`
+    is a constant picked by the scope name). Any new field must be added here on purpose."""
+    import inspect
+
+    from coordination.service.service import CoordinationService
+
+    source = inspect.getsource(CoordinationService.approval_stamp)
+    fields = [
+        '"scope": row.scope',
+        '"allows": scope_text(row.scope)',
+        '"approved_by": row.approved_by',
+        '"mode": row.mode',
+        '"expires_at": row.expires_at.isoformat()',
+        '"follow_up": follow_up',
+    ]
+    positions = [source.index(f) for f in fields]
+    assert positions == sorted(positions)

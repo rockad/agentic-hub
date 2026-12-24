@@ -17,7 +17,7 @@ Labels: **spec** is written in `server-api.md`. **[design]** is a choice made wh
 - `coordination/identity/errors.py`: constant-coded errors shared by the routes and the tools.
 - `coordination/mcp/tools.py`, `server.py`, `__init__.py`: `a2a_hello` (`name` mode) and the agy conversation binding now call `IdentityService`; `build_endpoint` takes an optional `identity`; `McpEndpoint.identity` exposes it.
 - `coordination/app.py`: `create_app(..., identity=...)` adds the three routes and keeps the service on `app.state.identity`; `build_server_app` passes the one `/mcp` uses.
-- `coordination/store/`: migration m0003 (`session_aliases`, `session_conversations`) and migration m0008 (`sessions` state/binder columns, `alias_registry`, `task_approvals`; section 7).
+- `coordination/store/`: migration m0003 (`session_aliases`, `session_conversations`) migration m0008 (`sessions` state/binder columns, `alias_registry`, `task_approvals`) and migration m0009 (`sessions.bind_epoch`, the approval epochs; section 7).
 
 ## 2. Handle grammar (spec 5.1, X1)
 
@@ -131,7 +131,7 @@ Admin-managed routing aliases live in `alias_registry` (`coordination/identity/a
 - `release_alias(alias, *, actor)`: deletes the row even if the holder is live. Writes `alias_released` audit row.
 - `list_aliases()`: joins `alias_registry` with `sessions` and computes `liveness` and `display_state` for each holder.
 
-## 7. Schema (migrations m0003 and m0008)
+## 7. Schema (migrations m0003, m0008 and m0009)
 
 - `session_aliases(handle, alias, card_id, created_at)`, primary key (handle, alias), index (card_id, alias) (migration m0003).
 - `session_conversations(card_id, conversation_id, handle, root_conversation_id, parent_conversation_id, first_seen_at)`, primary key (card_id, conversation_id), index (handle) (migration m0003).
@@ -139,8 +139,9 @@ Admin-managed routing aliases live in `alias_registry` (`coordination/identity/a
   - `sessions` nullable columns: `state` (`VARCHAR(16)`), `state_at`, `revived_at`, `rebound_at` (`TIMESTAMPTZ`), and `bound_mcp_sid_sha256` (`VARCHAR(64)`).
   - `alias_registry(alias, card_id, handle, created_at, bound_at, created_by)` with primary key `alias` and unique constraint `uq_alias_registry_handle` on `handle`.
   - `task_approvals(task_id, body_sha256, scope, bound_handle, peer_principal, peer_handle, origin, mode, covered_messages, covered_user_messages, approved_at, expires_at, max_followups, approved_by, ended_at, end_reason)` with primary key `task_id` and index `ix_task_approvals_bound_handle` on `bound_handle` (schema added here for WS2).
+- Migration m0009 (`store/migrations/m0009_bind_epoch.py`, #170 point 4) adds `sessions.bind_epoch INTEGER NOT NULL DEFAULT 0` (a counter written in the bind or revive statement), and `task_approvals.bound_epoch INTEGER NOT NULL` and `peer_epoch INTEGER NULL`. Approvals still active at the step are ended with `end_reason = cap` (no compatibility code before 1.0). `revived_at` and `rebound_at` remain, for display only. See `addressing-and-peer-trust.md` 4.5.
 - The frozen DDLs live in `store/migrations/` and match the head schema in `store/tables.py`; `tests/test_store_migrations.py` verifies they agree.
-- `coord_schema_version` goes to 8. An older server refuses this database (`SchemaTooNew`), as designed.
+- `coord_schema_version` goes to 9 (8 for migration m0008, 9 for m0009). An older server refuses this database (`SchemaTooNew`), as designed.
 
 ## 8. Liveness (spec 5.5)
 

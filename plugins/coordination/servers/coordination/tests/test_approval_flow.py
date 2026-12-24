@@ -42,6 +42,7 @@ from coordination.admin.review import (
 )
 from coordination.admin.wiring import build_admin
 from coordination.app import create_app
+from coordination.approval.scopes import SCOPE_TEXTS
 from coordination.auth import SqlApiKeyStore
 from coordination.cli import main as cli_main
 from coordination.mcp import build_endpoint
@@ -83,6 +84,11 @@ async def _bind_session(env, handle: str, sid: str = "mcp-sid-1") -> str:
             )
         )
     return sid_sha
+
+
+async def _bind_epoch(env, handle: str) -> int:
+    async with env.engine.connect() as conn:
+        return (await conn.execute(sa.select(sessions.c.bind_epoch).where(sessions.c.handle == handle))).scalar_one()
 
 
 async def _set_session_state(env, handle: str, state: str) -> None:
@@ -221,7 +227,7 @@ def test_approve_preconditions_and_not_connected(pg_db):
     )
 
     async def check_refusals():
-        gate = ApproveGate(history_len=len(task.history), total_pages=1, bound_mcp_sid_sha256=sid_sha, revived_at=None)
+        gate = ApproveGate(history_len=len(task.history), total_pages=1, bound_mcp_sid_sha256=sid_sha, bind_epoch=0)
 
         # Remote task refused
         remote_task = await env.service.send_message(peer_caller(), CARD_CLAUDE, msg("from peer"))
@@ -326,7 +332,7 @@ def test_nonce_single_use_peek_expiry_and_phrase_locked_r_m3(pg_db):
         await env.service.inbox(rec)
         await env.service.respond(rec, t2.id, "input_required", text="q2")
         await _set_session_state(env, H_CLAUDE, "awaiting_human")
-        gate2 = ApproveGate(history_len=len(t2.history) + 1, total_pages=1, bound_mcp_sid_sha256=sid_sha, revived_at=None)
+        gate2 = ApproveGate(history_len=len(t2.history) + 1, total_pages=1, bound_mcp_sid_sha256=sid_sha, bind_epoch=0)
         await env.service.approve(t2.id, scope="reply", actor="admin:test", gate=gate2)
 
         for _ in range(7):
@@ -388,15 +394,15 @@ def test_approve_gate_rejects_rebind_and_enforces_quota_under_session_lock(pg_db
 
         async def check():
             # Stale binder sha -> ReviewStale
-            stale_gate = ApproveGate(history_len=2, total_pages=1, bound_mcp_sid_sha256="0" * 64, revived_at=None)
+            stale_gate = ApproveGate(history_len=2, total_pages=1, bound_mcp_sid_sha256="0" * 64, bind_epoch=0)
             with pytest.raises(ReviewStale):
                 await env.service.approve(t1.id, scope="edit", actor="admin:test", gate=stale_gate)
 
             # Concurrent approve against quota=1 serialized by FOR UPDATE on sessions row: exactly 1 wins
             t1_now = await env.store.get(t1.id)
             t2_now = await env.store.get(t2.id)
-            g1 = ApproveGate(history_len=len(t1_now.task.history), total_pages=1, bound_mcp_sid_sha256=sid_sha, revived_at=None)
-            g2 = ApproveGate(history_len=len(t2_now.task.history), total_pages=1, bound_mcp_sid_sha256=sid_sha, revived_at=None)
+            g1 = ApproveGate(history_len=len(t1_now.task.history), total_pages=1, bound_mcp_sid_sha256=sid_sha, bind_epoch=0)
+            g2 = ApproveGate(history_len=len(t2_now.task.history), total_pages=1, bound_mcp_sid_sha256=sid_sha, bind_epoch=0)
             results = await asyncio.gather(
                 env.service.approve(t1.id, scope="edit", actor="admin:test", gate=g1),
                 env.service.approve(t2.id, scope="read", actor="admin:test", gate=g2),
@@ -467,7 +473,12 @@ def _run_mcp_inbox_wait_get_stamping_partition_and_followup_ends(env):
 
     async def grant_and_check():
         stored = await env.store.get(t_app_id)
-        gate = ApproveGate(history_len=len(stored.task.history), total_pages=1, bound_mcp_sid_sha256=sid_sha, revived_at=None)
+        gate = ApproveGate(
+            history_len=len(stored.task.history),
+            total_pages=1,
+            bound_mcp_sid_sha256=sid_sha,
+            bind_epoch=await _bind_epoch(env, H_CLAUDE),  # a2a_hello bound the session: epoch 1
+        )
         await env.service.approve(t_app_id, scope="edit", actor="admin:test", gate=gate)
 
     run(grant_and_check())
@@ -570,7 +581,9 @@ def test_foreign_followup_peer_rebound_and_bound_takeover(pg_db):
             t_a_id,
             scope="read",
             actor="admin:test",
-            gate=ApproveGate(history_len=2, total_pages=1, bound_mcp_sid_sha256=sid_rec, revived_at=None),
+            gate=ApproveGate(
+                history_len=2, total_pages=1, bound_mcp_sid_sha256=sid_rec, bind_epoch=run(_bind_epoch(env, H_CLAUDE))
+            ),
         )
     )
     c_mac2.initialize(env.keys.mac)
@@ -588,7 +601,9 @@ def test_foreign_followup_peer_rebound_and_bound_takeover(pg_db):
             t_b_id,
             scope="read",
             actor="admin:test",
-            gate=ApproveGate(history_len=2, total_pages=1, bound_mcp_sid_sha256=sid_rec, revived_at=None),
+            gate=ApproveGate(
+                history_len=2, total_pages=1, bound_mcp_sid_sha256=sid_rec, bind_epoch=run(_bind_epoch(env, H_CLAUDE))
+            ),
         )
     )
     env.clock.advance(seconds=10)
@@ -610,7 +625,9 @@ def test_foreign_followup_peer_rebound_and_bound_takeover(pg_db):
             t_c_id,
             scope="read",
             actor="admin:test",
-            gate=ApproveGate(history_len=2, total_pages=1, bound_mcp_sid_sha256=sid_rec, revived_at=None),
+            gate=ApproveGate(
+                history_len=2, total_pages=1, bound_mcp_sid_sha256=sid_rec, bind_epoch=run(_bind_epoch(env, H_CLAUDE))
+            ),
         )
     )
     env.clock.advance(seconds=10)
@@ -681,6 +698,7 @@ def test_key_revoke_hook_sweep_and_cli_commands(pg_db, tmp_path):
     term2 = FakeTerminal(typed=phrase)
     assert cli_main(["review", "approve", task.id, "--scope", "edit"], environ={}, terminal=term2, client_factory=lambda _s: client, out=out2, err=err2) == 0, err2.getvalue()
     assert "rebound_at:" in out2.getvalue()
+    assert f"scope edit allows: {SCOPE_TEXTS['edit']}" in out2.getvalue()  # #170 point 2: the words the session reads
     assert PERMISSION_MODE_NOTICE in out2.getvalue()
 
     # CLI review approvals --json
@@ -760,7 +778,7 @@ def test_concurrent_followups_respect_max_followups_limit(pg_db):
                 history_len=len(stored.task.history),
                 total_pages=1,
                 bound_mcp_sid_sha256=sid_sha,
-                revived_at=None,
+                bind_epoch=0,
             )
             await env.service.approve(t.id, scope="edit", actor="admin:test", gate=gate)
             await env.service.respond(rec, t.id, "working", text="Started")
@@ -840,7 +858,7 @@ def test_review_admin_show_and_approve_after_session_revive(pg_db):
     c_rec.initialize(env.keys.claude)
     c_rec.call(env.keys.claude, "a2a_hello", {"handle": H_CLAUDE})
 
-    # End session, advance clock, then revive so sessions.revived_at is non-NULL
+    # End session, advance clock, then revive so sessions.revived_at is non-NULL (and bind_epoch has moved)
     run(mcp_ep.identity.end(CARD_CLAUDE, handle=H_CLAUDE, key_id=env.keys.ids["claude"]))
     env.clock.advance(minutes=5)
     c_rec2 = McpClient(TestClient(app, base_url=f"http://{HOST}"))
@@ -879,7 +897,9 @@ def test_review_admin_show_and_approve_after_session_revive(pg_db):
         env.clock.advance(seconds=5)
         async with env.engine.begin() as conn:
             await conn.execute(
-                sa.update(sessions).where(sessions.c.handle == H_CLAUDE).values(revived_at=env.clock.now())
+                sa.update(sessions)
+                .where(sessions.c.handle == H_CLAUDE)
+                .values(revived_at=env.clock.now(), bind_epoch=sessions.c.bind_epoch + 1)
             )
         with pytest.raises(AdminError) as exc:
             await review.approve(
@@ -931,7 +951,7 @@ def test_review_admin_show_multipage_and_approve_local_task(pg_db):
                 history_len=cur_hist_len,
                 total_pages=p1["total_pages"],
                 bound_mcp_sid_sha256=sid_sha,
-                revived_at=None,
+                bind_epoch=0,
             )
             with pytest.raises(ReviewIncomplete):
                 await env.service.approve(t.id, scope="edit", actor="admin:test", gate=incomplete_gate)
@@ -1136,6 +1156,8 @@ def test_sweep_pages_past_500_active_approvals(pg_db):
                 "approved_by": "admin:test",
                 "ended_at": None,
                 "end_reason": None,
+                "bound_epoch": 0,
+                "peer_epoch": None,
             }
             for i in range(501)
         ]
@@ -1157,6 +1179,8 @@ def test_sweep_pages_past_500_active_approvals(pg_db):
                 "approved_by": "admin:test",
                 "ended_at": None,
                 "end_reason": None,
+                "bound_epoch": 0,
+                "peer_epoch": None,
             }
         )
         async with env.engine.begin() as conn:

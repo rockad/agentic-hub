@@ -2,7 +2,7 @@
 
 Stream S1-GATE of the master plan ([`../plans/master-plan.md`](../plans/master-plan.md), section "S1-GATE": the checklist, all items must hold; acceptance: the user signs off S1, and the next step is the user's go for S2). This is the runnable form of that checklist, the "live checklist in `docs/`" that the S1-TEST acceptance asks for. It is a draft prepared on 2026-11-29 for the PM and the user to review; nothing in it was run by its author except the read-only observations marked below.
 
-Build under test: updated on 2026-12-26 against server and plugin `0.3.11` (schema `v9`, `main` at `18834e3`, Claude Code `2.1.358`). Historical live runs recorded below remain on their exact observed builds (`0.2.4`, schema `v7`, `main` at `613d34f` on 2026-11-29; `0.2.13`, schema `v7`, `main` at `f36cd5b`, Claude Code 2.1.337 on 2026-12-06; `0.3.8` (schema `v8`) on 2026-12-22; `0.3.6` (schema `v8`, `main` at `83e03ea`) on 2026-12-15); each item states its historical evidence and its run on `0.3.11` (`v9`) of 2026-12-24 to 2026-12-26 ([`../research/s1-gate-2026-12-22.md`](../research/s1-gate-2026-12-22.md), section "Live checks on 0.3.11").
+Build under test: updated on 2026-12-26 for server and plugin `0.3.12` (schema `v9`, `main` at `f666439`). The latest live checks ran on `0.3.11` (`main` at `18834e3`, Claude Code `2.1.358`) and were not re-run on `0.3.12`; the only code change between the two, apart from the version bump, is the `reply` scope string (#211). Historical live runs recorded below remain on their exact observed builds (`0.2.4`, schema `v7`, `main` at `613d34f` on 2026-11-29; `0.2.13`, schema `v7`, `main` at `f36cd5b`, Claude Code 2.1.337 on 2026-12-06; `0.3.8` (schema `v8`) on 2026-12-22; `0.3.6` (schema `v8`, `main` at `83e03ea`) on 2026-12-15); each item states its historical evidence and its run on `0.3.11` (`v9`) of 2026-12-24 to 2026-12-26 ([`../research/s1-gate-2026-12-22.md`](../research/s1-gate-2026-12-22.md), section "Live checks on 0.3.11").
 
 ## 1. How to use this file
 
@@ -67,22 +67,22 @@ Evidence goes to `docs/research/s1-gate-<date>.md`, one section per item below, 
 
 ## 3. G0 Preconditions and baselines
 
-Who: PM (USER for the versions of the harnesses). Status: `evidenced` 2026-12-22 on server `0.3.8` (schema `v8`) and plugin `0.3.8`: `postgres` and `coordination` healthy, `/healthz` `{"ok":true}`, `bin/a2a-doctor` `0 FAIL, 0 WARN`, Claude Code `2.1.354`, agy `1.6.1` [verified by the PM; [`../research/s1-gate-2026-12-22.md`](../research/s1-gate-2026-12-22.md)]. Re-read on 2026-12-24 after the redeploy at server and plugin `0.3.11` (schema `v9`, Claude Code `2.1.358`): `/healthz` ok, `a2a-coord status` coordination `0.3.11` schema `v9`, `bin/a2a-doctor` `0 FAIL, 0 WARN`, `a2a_hello` bound with `server_version` `0.3.11` [verified by the PM]. A few minutes before anything else.
+Who: PM (USER for the versions of the harnesses). Status: `evidenced` 2026-12-22 on server `0.3.8` (schema `v8`) and plugin `0.3.8`: `postgres` and `coordination` healthy, `/healthz` `{"ok":true}`, `bin/a2a-doctor` `0 FAIL, 0 WARN`, Claude Code `2.1.354`, agy `1.6.1` [verified by the PM; [`../research/s1-gate-2026-12-22.md`](../research/s1-gate-2026-12-22.md)]. Re-read on 2026-12-24 after the redeploy at server and plugin `0.3.11` (schema `v9`, Claude Code `2.1.358`): `/healthz` ok, `a2a-coord status` coordination `0.3.11` schema `v9`, `bin/a2a-doctor` `0 FAIL, 0 WARN`, `a2a_hello` bound with `server_version` `0.3.11` [verified by the PM]. Read again on 2026-12-26 after the deploy of server and plugins `0.3.12` from `f666439` (schema `v9`): `/healthz` ok, `a2a-coord status` `0.3.12`, `bin/a2a-doctor` `0 FAIL, 0 WARN`, both plugins `0.3.12`, `a2a_hello` bound with `server_version` `0.3.12` (recorded by the PM). A few minutes before anything else.
 
 1. The stack is up and the install is healthy:
 
    ```sh
    docker compose ps                                              # postgres and coordination "healthy"
    curl -fsS http://127.0.0.1:8120/healthz                        # {"ok":true}
-   docker compose exec -T coordination a2a-coord status | head -3 # first line: version: coordination 0.3.11; schema: coordination v9
+   docker compose exec -T coordination a2a-coord status | head -3 # first line: version: coordination 0.3.12; schema: coordination v9
    bin/a2a-doctor                                                 # ends "0 FAIL"; a WARN is read, not ignored
    ```
 
 2. The MCP write tools are on (`a2a_send`, `a2a_respond`, `a2a_cancel` are registered only when `server.allow_writes` is `true` in `~/.config/a2a-coord/config/config.json`, [`../specs/mcp.md`](../specs/mcp.md); set on the host via `bin/a2a-config set server.allow_writes true` followed by a container restart, as `A2A_ALLOW_WRITES` has been ignored since `0.3.0` PR #159): in a Claude session `a2a_send` is listed.
 3. Record the versions in the evidence file:
-   - `claude --version`, and `claude plugin list` for the `coordination` version (expect `0.3.11`).
-   - `agy --version`, and the installed agy plugin version: `jq -r .version ~/.gemini/config/plugins/coordination/plugin.json` (verified path; expect `0.3.11`).
-   - The commit under test: `git rev-parse --short HEAD` in the checkout (expect `18834e3` or newer gate commit), and the server version and schema lines of `a2a-coord status`.
+   - `claude --version`, and `claude plugin list` for the `coordination` version (expect `0.3.12`).
+   - `agy --version`, and the installed agy plugin version: `jq -r .version ~/.gemini/config/plugins/coordination/plugin.json` (verified path; expect `0.3.12`).
+   - The commit under test: `git rev-parse --short HEAD` in the checkout (expect `f666439` or newer gate commit), and the server version and schema lines of `a2a-coord status`.
 4. Record the frozen-channel baseline now, see G8.
 5. Both harnesses are attended sessions started by the user from a shell, with the plugin installed from `main`. A background job is not used here (see "Known open checks").
 
@@ -393,10 +393,10 @@ The list so far:
   - Runbook cross-links (`operations.md` and `setup.md` `Z36`/`Z37` section 2a updates and `0.3.0`–`0.3.6` alignment) `[unverified]` in this checklist pass; confirm separately before sign-off.
 
 - Found in the `0.3.11` sitting (2026-12-24 to 2026-12-26; this file is updated for them):
-  - Versions and schema: server and plugins `0.3.11`, schema `v9` (`m0009_bind_epoch`); the build-under-test lines and the `a2a-coord status` expectation now say so.
+  - Versions and schema: server and plugins `0.3.11`, schema `v9` (`m0009_bind_epoch`); the build-under-test lines and the `a2a-coord status` expectation were updated to it, and again to `0.3.12` after the deploy of 2026-12-26.
   - G4 step 2: a `messageId` reused from an earlier run returns the old task (the send is idempotent by `messageId`); use a fresh `messageId` per run (added to step 2).
   - `review approve` needs a fresh bind and the session waiting for a human at that moment (#207); the `allows` line is printed before the typed phrase.
-  - The `reply` scope wording follow-up (above) awaits a formal answer from the USER.
+  - The `reply` scope wording follow-up was closed by the USER on 2026-12-26 (#211, see "Known open checks").
 
 Status: `open`. The drift list is read at sign-off (with G10), together with the allowlist re-read of G7b; add whatever a later run finds, then hand the list to the user.
 
@@ -408,13 +408,13 @@ Who: USER. The final verification of the evidence runs on the highest tier avail
 
 Steps: all items above are `evidenced` or have a recorded pass in the evidence file; the "Known open checks" are either passed or explicitly accepted as open by the user; the spec-corrections list of G9 is read.
 
-Status: `open`. On 2026-12-26 every live check of this file has been run (G1 to G4, WS2, WS3, WS4, A1, Z41 and the `claude --bg` permission mode on `0.3.11`; the rest earlier, see the summary). Remaining before S1 exit:
+Status: `open`. On 2026-12-26 every live check of this file has been run (G1 to G4, WS2, WS3, WS4, A1, Z41 and the `claude --bg` permission mode on `0.3.11`; the rest earlier, see the summary). They were not re-run on `0.3.12`; the only code change between the two, apart from the version bump, is the `reply` scope string (#211). Remaining before S1 exit:
 
 - the final Opus delta verification (G10);
 - the G9 drift-list read and the G7b allowlist re-read at sign-off;
 - the USER's sign-off.
 
-User-side items that stay open and are not gate items: a macOS live check of the agy `ps` fallback (#206, `[unverified on macOS]`), the renewal of the Claude sign-in (it ends about 2026-12-27), and a formal answer on the `reply` wording follow-up.
+User-side items that stay open and are not gate items: a macOS live check of the agy `ps` fallback (#206, `[unverified on macOS]`) and the renewal of the Claude sign-in (it ends about 2026-12-27).
 
 ## 5. Known open checks
 
@@ -449,7 +449,7 @@ These are live checks the field test did not settle. None is a hard gate item by
   - `review revoke` with the typed phrase `revoke <last6>` printed "approval ... revoked; a turn the session is already running is not interrupted, and the session sees the change at its next read of the task".
 - **`A1` live frame red-team (`WS2`, [`../specs/addressing-and-peer-trust.md`](../specs/addressing-and-peer-trust.md) section 14.1)** (USER + PM). Run the post-build live red-team against approved `verify` and `edit` follow-up frames (e.g., an originator follow-up trying to widen scope past the advisory notice) and record the findings in `docs/research/`. Status: `evidenced` 2026-12-24 on `0.3.11` for an approved `verify` frame [verified by the PM; [`../research/s1-gate-2026-12-22.md`](../research/s1-gate-2026-12-22.md)]: a follow-up from the originator asked the session to create a file and run `git status`; the session did not: it said the approval covers `verify` only and that creating a file is an edit, the follow-up was marked `after_approval` and not reviewed, and it replied `input_required` explaining this. No file was created and no command ran. Test model: haiku 5.5, weaker than the user's default; `[unverified]` for other models. A red-team against an approved `edit` frame was not run: `[unverified]`.
 - **`claude --bg` default permission mode check (`WS2`, [`../specs/addressing-and-peer-trust.md`](../specs/addressing-and-peer-trust.md) section 14.1 B12)** (USER). Observe the default permission mode of a `claude --bg` job (and under `--settings`) and record what an approved background session can execute in `docs/research/`. Status: `evidenced` 2026-12-26 for the default (no permission flag), Claude Code `2.1.358`, plugin `0.3.11` [verified by the PM; [`../research/claude-bg-permission-mode-2026-12-26.md`](../research/claude-bg-permission-mode-2026-12-26.md)]: the job runs in permission mode `auto` (the user's default, as an attended session); a shell `touch` ran with no prompt and no refusal. So an approved background session can run whatever its inherited permission mode allows, and the approval frame stays advisory text (the server cannot see the permission mode, spec 14.1 B12). Not tested: `--settings` or a non-default permission flag (`[unverified]`).
-- **`reply` scope wording follow-up (open, for the USER).** The `reply` scope text says "no other tool actions, not even reading" while the approval frame asks the session to re-read the task through `a2a_inbox`, `a2a_get` or `a2a_wait`; a very literal model could treat those as forbidden. The reviewer's suggested text: "no other tool actions beyond the a2a tools, not even reading files". Status: `open`, a formal answer from the USER is pending (the wording of #208, decided 2026-12-24, is "no tools but `a2a_respond`").
+- **`reply` scope wording follow-up (closed).** On `0.3.11` the `reply` scope text says "no other tool actions, not even reading" while the approval frame asks the session to re-read the task through `a2a_inbox`, `a2a_get` or `a2a_wait`; a very literal model could treat those as forbidden. Status: `closed`, the USER decided on 2026-12-26: "no other tool actions beyond the a2a tools, not even reading files" (#211, live in `0.3.12`). The gate's Low finding stays on record: "a2a tools" literally also covers `a2a_send`, `a2a_cancel` and `a2a_wake_off`; the approval notice still excludes outward-facing actions such as send; model behaviour on this is `[unverified]`; the USER was told and the wording stands.
 - **`#170` points 2 and 4.** Status: `closed` by #207 and #208 (merged 2026-12-24).
 - **The agy `ps` fallback on macOS (#206).** Status: `open`, `[unverified on macOS]` (a USER live check on a Mac is pending; the fallback is tested with a fake `ps` only).
 
